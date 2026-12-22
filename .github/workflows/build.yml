@@ -139,15 +139,15 @@ jobs:
         env:
           WINDOWS_CERT: ${{ secrets.WINDOWS_CERT }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
-        run: npm run build:exe
+        run: npm run dist:win
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
         with:
           name: MuseLEHA-windows
           path: |
-            desktop/dist/*.zip
-            desktop/dist/**/*.exe
+            desktop/dist/MuseLEHA-Setup-*.exe
+            desktop/dist/MuseLEHA-*-win64.zip
           if-no-files-found: error
 
   release:
@@ -187,10 +187,10 @@ jobs:
           {
             echo "## MuseLEHA $VERSION"
             echo
-            echo "Android APK and Windows portable build attached."
-            echo "The Windows .exe needs its sibling DLLs and resources:"
-            echo "download and unzip the MuseLEHA-Desktop zip, then run"
-            echo "MuseLEHA.exe from the extracted folder."
+            echo "Android APK, Windows Setup installer and portable zip attached."
+            echo "Windows: run MuseLEHA-Setup-*.exe to install, or unzip"
+            echo "the portable MuseLEHA-*-win64.zip and run MuseLEHA.exe."
+            echo "Build both with one command: npm run dist:win (in desktop/)."
             echo
             echo "### Changes"
             git log "$RANGE" --no-merges --pretty=format:'- %s' \
