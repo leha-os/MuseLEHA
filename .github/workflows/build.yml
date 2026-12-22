@@ -139,7 +139,9 @@ jobs:
         env:
           WINDOWS_CERT: ${{ secrets.WINDOWS_CERT }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
-        run: npm run dist:win
+        run: |
+          unset ELECTRON_BUILDER_ALLOW_UNRESOLVED_DEPENDENCIES
+          npm run dist:win
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
