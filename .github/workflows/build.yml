@@ -58,8 +58,10 @@ jobs:
       - name: Install SDK platform and build-tools
         shell: bash
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-34" "build-tools;35.0.0"
+          SDKMANAGER="$(command -v sdkmanager || find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}" -name sdkmanager -type f 2>/dev/null | head -1)"
+          echo "sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" "platforms;android-34" "build-tools;35.0.0"
 
       - name: Unit tests
         shell: bash
