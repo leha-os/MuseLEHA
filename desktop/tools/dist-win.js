@@ -79,6 +79,7 @@ function report(file) {
 function main() {
   fs.rmSync(DIST, { recursive: true, force: true });
   const env = { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: 'false' };
+  delete env.ELECTRON_BUILDER_ALLOW_UNRESOLVED_DEPENDENCIES;
   if (process.platform === 'win32') {
     run(builderBin(), ['--win', 'nsis', 'zip', '--x64', '--publish', 'never'], { env });
   } else {
