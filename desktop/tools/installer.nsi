@@ -3,7 +3,7 @@
 Unicode True
 !include "MUI2.nsh"
 !ifndef VERSION
-  !define VERSION "1.8.0"
+  !define VERSION "1.8.1"
 !endif
 !ifndef SRC_DIR
   !define SRC_DIR "..\dist\win-unpacked"

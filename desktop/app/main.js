@@ -1,6 +1,6 @@
 'use strict';
 /**
- * MuseLEHA Desktop 1.8.0 main process.
+ * MuseLEHA Desktop 1.8.1 main process.
  * Copyright 2026 Le Ha. SPDX-License-Identifier: Apache-2.0
  *
  * Fifteen isolated Muse accounts, shared connectors with an approval
@@ -29,7 +29,32 @@ let win = null;
 let tray = null;
 let quitting = false;
 let activeSlot = 0;
-let bounds = { x: 0, y: 112, width: 1280, height: 700 };
+let bounds = { x: 176, y: 44, width: 1104, height: 776 };
+let layoutMeta = { sidebarWidth: 176, panelWidth: 0 };
+const TOOLBAR_H = 44; // toolbar 42 + progress 2
+// Recompute web-view bounds from the real window content size and the
+// last known sidebar/panel widths. This is the authoritative fallback
+// on resize/maximize/restore, so the native view can never overflow
+// the window (hiding the composer) or cover the settings panel.
+function computeBounds() {
+  if (!win || win.isDestroyed()) return bounds;
+  const [cw, ch] = win.getContentSize();
+  const sidebar = Math.round(layoutMeta.sidebarWidth ||
+    (config.settings.sidebarCollapsed ? 56 : 176));
+  const panel = Math.round(layoutMeta.panelWidth || 0);
+  const x = Math.min(sidebar, Math.max(0, cw - 200));
+  const width = Math.max(50, cw - x - panel);
+  return { x, y: TOOLBAR_H, width, height: Math.max(50, ch - TOOLBAR_H) };
+}
+function clampBounds(b) {
+  if (!win || win.isDestroyed()) return b;
+  const [cw, ch] = win.getContentSize();
+  const x = Math.max(0, Math.min(Math.round(b.x), Math.max(0, cw - 50)));
+  const y = Math.max(0, Math.min(Math.round(b.y), Math.max(0, ch - 50)));
+  return { x, y,
+    width: Math.max(50, Math.min(Math.round(b.width), cw - x)),
+    height: Math.max(50, Math.min(Math.round(b.height), ch - y)) };
+}
 const views = new Map(); // slot -> {view, lastUsed}
 let pendingRestore = null; // {zipPath, tmpDir, summary}
 let schedulerTimer = null;
@@ -370,6 +395,7 @@ function layoutViews() {
   // Warm views stay visible and stacked under the active one: hiding or
   // moving them offscreen makes the page think it was left and reload/
   // refetch (and lose the draft) when the user comes back.
+  bounds = clampBounds(bounds);
   for (const [slot, rec] of views) {
     rec.view.setBounds(bounds);
     rec.view.setVisible(true);
@@ -923,7 +949,24 @@ function registerIpc() {
     return { ok: true, url: wc.getURL() };
   });
   ipcMain.on('view-bounds', (_e, b) => {
-    if (b && b.width > 50 && b.height > 50) { bounds = b; layoutViews(); }
+    if (!b || !(b.width > 50 && b.height > 50)) return;
+    if (b.sidebarWidth) layoutMeta.sidebarWidth = b.sidebarWidth;
+    layoutMeta.panelWidth = b.panelWidth || 0;
+    // A stale measure (viewport no longer matches the window, e.g.
+    // mid-maximize) is replaced by the computed bounds.
+    const [cw, ch] = win && !win.isDestroyed() ? win.getContentSize() : [0, 0];
+    const stale = b.viewport &&
+      (Math.abs(b.viewport.width - cw) > 2 || Math.abs(b.viewport.height - ch) > 2);
+    bounds = stale ? computeBounds()
+      : clampBounds({ x: b.x, y: b.y, width: b.width, height: b.height });
+    // Panel open: the web view must end before the panel starts.
+    if (layoutMeta.panelWidth > 0 && cw) {
+      const maxRight = cw - Math.round(layoutMeta.panelWidth);
+      if (bounds.x + bounds.width > maxRight) {
+        bounds = { ...bounds, width: Math.max(50, maxRight - bounds.x) };
+      }
+    }
+    layoutViews();
   });
   // Dialogs and menus are DOM; the native account view would cover
   // them, so it is hidden (never reloaded) while an overlay is open.
@@ -1267,6 +1310,18 @@ function createWindow(startHidden) {
     },
   });
   win.loadFile(path.join(__dirname, 'index.html'));
+  const relayout = () => {
+    bounds = computeBounds();
+    layoutViews();
+    sendUi({ type: 'layout-request' });
+    setTimeout(() => { bounds = computeBounds(); layoutViews(); }, 120);
+  };
+  win.on('resize', relayout);
+  win.on('maximize', relayout);
+  win.on('unmaximize', relayout);
+  win.on('restore', relayout);
+  win.on('enter-full-screen', relayout);
+  win.on('leave-full-screen', relayout);
   win.on('close', (e) => {
     if (!quitting && config.settings.closeToTray) {
       e.preventDefault();

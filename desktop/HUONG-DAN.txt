@@ -1,10 +1,10 @@
-MuseLEHA Desktop 1.8.0 — by Le Ha
+MuseLEHA Desktop 1.8.1 — by Le Ha
 Apache-2.0, Copyright 2026 Le Ha (see LICENSE).
 
 INSTALL / CAI DAT
-- Run MuseLEHA-Setup-1.8.0.exe, or unzip MuseLEHA-1.8.0-win64.zip
+- Run MuseLEHA-Setup-1.8.1.exe, or unzip MuseLEHA-1.8.1-win64.zip
   and run MuseLEHA.exe. Unsigned: SmartScreen > More info > Run anyway.
-- Chay MuseLEHA-Setup-1.8.0.exe, hoac giai nen ban portable va chay
+- Chay MuseLEHA-Setup-1.8.1.exe, hoac giai nen ban portable va chay
   MuseLEHA.exe. Chua ky so: SmartScreen > More info > Run anyway.
 
 USE / SU DUNG

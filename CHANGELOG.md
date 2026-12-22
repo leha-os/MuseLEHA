@@ -6,6 +6,16 @@ versioning for the Android app (`android/version.properties`).
 
 <!-- CHANGELOG:INSERT -->
 
+## [1.8.1] - 2026-12-22
+
+- Desktop: web view now follows window resize/maximize/restore and
+  sidebar/panel changes; composer stays visible.
+- Desktop: settings/quick panel is never covered by the web layer.
+- Desktop: narrower left sidebar (176px, 56px collapsed), icon-only
+  menu button.
+
+
+
 ## [1.8.0] - 2026-12-22
 
 Desktop public-grade rebuild: collapsible left account sidebar,

@@ -1,4 +1,4 @@
-# MuseLEHA Desktop 1.8.0
+# MuseLEHA Desktop 1.8.1
 
 Windows desktop app by Le Ha for running 15 isolated Muse accounts
 side by side, with shared connectors and team coordination workflows.
@@ -57,8 +57,8 @@ npm run dist:win
 ```
 
 One command builds both Windows artifacts with electron-builder
-into `dist/`: the NSIS installer `MuseLEHA-Setup-1.8.0.exe` and the
-portable `MuseLEHA-1.8.0-win64.zip` (unzip and run `MuseLEHA.exe`).
+into `dist/`: the NSIS installer `MuseLEHA-Setup-1.8.1.exe` and the
+portable `MuseLEHA-1.8.1-win64.zip` (unzip and run `MuseLEHA.exe`).
 The binaries are unsigned, so Windows SmartScreen may warn on first
 launch ("More info" then "Run anyway").
 

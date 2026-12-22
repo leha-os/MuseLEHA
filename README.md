@@ -1,7 +1,7 @@
 # MuseLEHA
 
 [![CI](https://github.com/OWNER/REPO/actions/workflows/build.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/build.yml)
-![Version](https://img.shields.io/badge/version-<!--VERSION-->1.8.0<!--/VERSION-->-blue)
+![Version](https://img.shields.io/badge/version-<!--VERSION-->1.8.1<!--/VERSION-->-blue)
 ![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-3DDC84?logo=android&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-x64-0078D6?logo=windows&logoColor=white)
 ![License](https://img.shields.io/badge/license-Apache--2.0-green)
@@ -16,7 +16,7 @@ profile and process, switchable in place from the account sidebar (desktop) / to
 no reload, no lost draft. One account equals one Muse: there is no
 side rail, no pinning and no separate saved-chat list.
 
-Current release: **<!--VERSION-->1.8.0<!--/VERSION-->** (Desktop 1.8.0;
+Current release: **<!--VERSION-->1.8.1<!--/VERSION-->** (Desktop 1.8.1;
 Android 1.7.5, versionCode 16, package `com.leha.museleha`).
 
 ## Overview
@@ -72,7 +72,7 @@ approval gate.
   reused by "+ Add". Connectors can be deleted with their session.
 - **Compact professional UI** - icon plus label on every button and
   menu, grouped menus (Page / Automation / Data / Manage), bundled
-  font, no text-only menus. Desktop 1.8.0 adds a collapsible left
+  font, no text-only menus. Desktop 1.8.x adds a collapsible left
   account sidebar, Light / Dark / System theme, full English /
   Vietnamese UI, a Ctrl+K command palette, Ctrl+Tab account
   switching, a status dashboard, settings export/import and an

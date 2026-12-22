@@ -63,12 +63,42 @@ function toast(msg, isError) {
   $('#toasts').appendChild(el);
   setTimeout(() => el.remove(), isError ? 8000 : 4500);
 }
+let boundsRaf = 0;
 function reportBounds() {
-  const r = $('#content').getBoundingClientRect();
-  window.api.setBounds({ x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) });
+  // Measure after layout settles, then again on the next frames: panel,
+  // sidebar and window-maximize transitions change #content in steps,
+  // and a single synchronous measure can capture a stale rect that lets
+  // the native web view cover the panel or overflow the composer.
+  cancelAnimationFrame(boundsRaf);
+  boundsRaf = requestAnimationFrame(() => {
+    boundsRaf = requestAnimationFrame(() => {
+      const r = $('#content').getBoundingClientRect();
+      let { x, y, width, height } = r;
+      const find = $('#find-bar');
+      if (find && !find.classList.contains('hidden')) {
+        const fh = find.getBoundingClientRect().height + 8;
+        y += fh; height -= fh;
+      }
+      // Clamp inside the viewport so the page bottom (composer) is
+      // always on screen, whatever the window state.
+      x = Math.max(0, Math.floor(x)); y = Math.max(0, Math.floor(y));
+      width = Math.max(50, Math.min(Math.floor(width), innerWidth - x));
+      height = Math.max(50, Math.min(Math.floor(height), innerHeight - y));
+      const panel = $('#panel');
+      const panelOpen = panel && !panel.classList.contains('hidden');
+      window.api.setBounds({ x, y, width, height,
+        sidebarWidth: $('#sidebar').getBoundingClientRect().width,
+        panelWidth: panelOpen ? panel.getBoundingClientRect().width : 0,
+        viewport: { width: innerWidth, height: innerHeight } });
+    });
+  });
 }
-new ResizeObserver(reportBounds).observe($('#content'));
+const boundsObserver = new ResizeObserver(reportBounds);
+for (const el of ['#content', '#sidebar', '#panel', '#main-col', '#app']) {
+  const node = $(el); if (node) boundsObserver.observe(node);
+}
 window.addEventListener('resize', reportBounds);
+if (window.visualViewport) window.visualViewport.addEventListener('resize', reportBounds);
 
 /* ---- Left account sidebar ---- */
 function renderStrip() {
@@ -631,6 +661,8 @@ function setPanel(name) {
     renderPanel();
   }
   reportBounds();
+  setTimeout(reportBounds, 60);
+  setTimeout(reportBounds, 250);
 }
 function menuRow(iconName, label, sub, id) {
   return `<button class="menu-row" id="${id}">${icon(iconName)}
@@ -1348,6 +1380,8 @@ $('#btn-collapse').onclick = async () => {
   await window.api.saveSettings({ sidebarCollapsed: collapsed });
   state = await window.api.getState();
   applyAppearance();
+  reportBounds();
+  setTimeout(reportBounds, 60);
 };
 $('#btn-theme').onclick = async () => {
   const order = ['system', 'light', 'dark'];
@@ -1390,12 +1424,13 @@ $('#tb-zoom-out').onclick = () => window.api.nav('zoom-out');
 const findBar = $('#find-bar');
 $('#find-input').addEventListener('input', (e) => window.api.nav('find:' + e.target.value));
 $('#find-input').addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') { findBar.classList.add('hidden'); window.api.nav('find:'); }
+  if (e.key === 'Escape') { findBar.classList.add('hidden'); reportBounds(); window.api.nav('find:'); }
 });
-$('#find-close').onclick = () => { findBar.classList.add('hidden'); window.api.nav('find:'); };
+$('#find-close').onclick = () => { findBar.classList.add('hidden'); reportBounds(); window.api.nav('find:'); };
 
 window.api.onEvent((ev) => {
-  if (ev.type === 'state') { state = ev.state; applyAppearance(); renderStrip(); renderPanel(); }
+  if (ev.type === 'layout-request') { reportBounds(); setTimeout(reportBounds, 80); }
+  else if (ev.type === 'state') { state = ev.state; applyAppearance(); renderStrip(); renderPanel(); }
   else if (ev.type === 'nav-state' && state && ev.slot === state.activeSlot) {
     $('#url-text').textContent = ev.url || 'muse.ai';
     $('#tb-back').disabled = !ev.canBack;
@@ -1406,7 +1441,7 @@ window.api.onEvent((ev) => {
     if (ev.state === 'completed') toast('Đã tải: ' + ev.filename);
     else if (ev.state === 'interrupted' || ev.state === 'cancelled') toast('Tải file ' + ev.state + ': ' + ev.filename, true);
   } else if (ev.type === 'find-open') {
-    findBar.classList.remove('hidden');
+    findBar.classList.remove('hidden'); reportBounds();
     $('#find-input').focus();
     $('#find-input').select();
   } else if (ev.type === 'logs') {
