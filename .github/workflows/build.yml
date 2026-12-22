@@ -1,0 +1,233 @@
+# MuseLEHA CI: build and test Android + Windows on push/PR;
+# publish a GitHub Release and refresh README/CHANGELOG on v* tags.
+# Copyright Le Ha. SPDX-License-Identifier: Apache-2.0
+name: Build
+
+"on":
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  hygiene:
+    name: Repository hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Secret scan (no keys or credentials in the tree)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bad="$(find . -path ./desktop/node_modules -prune -o -type f \
+            \( -name '*.keystore' -o -name '*.jks' -o -name '*.p12' \
+               -o -name '*.pfx' -o -name 'credentials.properties' \
+               -o -name '.env' \) -print)"
+          if [ -n "$bad" ]; then
+            echo "Secret files must never be committed:" >&2
+            echo "$bad" >&2
+            exit 1
+          fi
+          if grep -RInE --exclude-dir=.git --exclude-dir=node_modules \
+               --exclude-dir=dist --exclude-dir=build \
+               'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY' . ; then
+            echo "Private key material found in the repository" >&2
+            exit 1
+          fi
+          echo "Secret scan clean."
+
+  android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install SDK platform and build-tools
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-34" "build-tools;35.0.0"
+
+      - name: Unit tests
+        shell: bash
+        run: bash android/test.sh
+
+      - name: Decode release keystore (when the secret is configured)
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode \
+              > "$RUNNER_TEMP/release.keystore"
+            chmod 600 "$RUNNER_TEMP/release.keystore"
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+            echo "Release signing: keystore secret decoded."
+          else
+            echo "No KEYSTORE_BASE64 secret: ephemeral debug signing."
+          fi
+
+      - name: Build APK
+        shell: bash
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: bash android/build.sh
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MuseLEHA-android-apk
+          path: dist/*.apk
+          if-no-files-found: error
+
+  windows:
+    name: Windows executable
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install desktop dependencies
+        shell: bash
+        working-directory: desktop
+        run: |
+          set -euo pipefail
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Desktop tests
+        shell: bash
+        working-directory: desktop
+        run: npm test --if-present
+
+      - name: Ensure zip/unzip for the packaging script
+        shell: bash
+        run: |
+          if ! command -v zip >/dev/null 2>&1 || \
+             ! command -v unzip >/dev/null 2>&1; then
+            choco install zip unzip -y --no-progress
+          fi
+
+      - name: Build Windows executable
+        shell: bash
+        working-directory: desktop
+        env:
+          WINDOWS_CERT: ${{ secrets.WINDOWS_CERT }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: npm run build:exe
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MuseLEHA-windows
+          path: |
+            desktop/dist/*.zip
+            desktop/dist/**/*.exe
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release
+    needs: [hygiene, android, windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
+      - name: Create GitHub Release with APK and Windows build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p release-files
+          find release-assets -name '*.apk' -exec cp {} release-files/ \;
+          find release-assets -name '*.zip' -exec cp {} release-files/ \;
+          find release-assets -name '*.exe' -exec cp {} release-files/ \;
+          ls -l release-files
+          test -n "$(find release-files -name '*.apk' -print -quit)"
+          test -n "$(find release-files \( -name '*.zip' -o -name '*.exe' \) -print -quit)"
+          (cd release-files && sha256sum * > SHA256SUMS.txt)
+          PREV_TAG="$(git tag --sort=-v:refname | grep -vx "$GITHUB_REF_NAME" | head -1 || true)"
+          if [ -n "$PREV_TAG" ]; then RANGE="$PREV_TAG..$GITHUB_REF_NAME"; else RANGE="$GITHUB_REF_NAME"; fi
+          {
+            echo "## MuseLEHA $VERSION"
+            echo
+            echo "Android APK and Windows portable build attached."
+            echo "The Windows .exe needs its sibling DLLs and resources:"
+            echo "download and unzip the MuseLEHA-Desktop zip, then run"
+            echo "MuseLEHA.exe from the extracted folder."
+            echo
+            echo "### Changes"
+            git log "$RANGE" --no-merges --pretty=format:'- %s' \
+              | grep -v '\[skip ci\]' || true
+            echo
+          } > release-notes.md
+          gh release create "$GITHUB_REF_NAME" release-files/* \
+            --title "MuseLEHA $VERSION" \
+            --notes-file release-notes.md \
+            --verify-tag
+
+      - name: Update README version and CHANGELOG, commit back
+        shell: bash
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin "$DEFAULT_BRANCH"
+          git checkout "$DEFAULT_BRANCH"
+          bash scripts/update-readme.sh "$VERSION"
+          if grep -q "^## \[$VERSION\]" CHANGELOG.md; then
+            echo "CHANGELOG already has a $VERSION entry; leaving it."
+          else
+            PREV_TAG="$(git tag --sort=-v:refname \
+              | grep -vx "$GITHUB_REF_NAME" | head -1 || true)"
+            bash scripts/changelog-from-commits.sh --insert \
+              "$PREV_TAG" "$VERSION"
+          fi
+          git add README.md CHANGELOG.md
+          if git diff --cached --quiet; then
+            echo "README and CHANGELOG already up to date."
+          else
+            git commit -m "docs: release $VERSION [skip ci]"
+            git push origin "$DEFAULT_BRANCH"
+          fi
