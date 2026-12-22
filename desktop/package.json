@@ -16,7 +16,7 @@
   "build:exe": "node tools/build-exe.js",
   "dist:win": "node tools/dist-win.js"
  },
- "version": "1.8.1",
+ "version": "1.8.3",
  "author": "Le Ha",
  "build": {
   "appId": "com.leha.museleha.desktop",

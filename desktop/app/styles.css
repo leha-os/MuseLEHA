@@ -306,3 +306,105 @@ body.collapsed .side-row{flex-direction:column}
 #main-col{overflow:hidden}
 #content{overflow:hidden}
 #sidebar{overflow:hidden}
+
+/* ---- 1.8.2: DOM webview layout, snap-friendly fluid widths ---- */
+#content{position:relative;flex:1;min-width:0;min-height:0}
+#webviews{position:absolute;inset:0}
+webview.account-view{position:absolute;inset:0;width:100%;height:100%;display:none;border:none}
+webview.account-view.active{display:flex}
+#empty{z-index:1}
+#panel{position:relative;z-index:60}
+#find-bar{z-index:70}
+#connector-overlay{position:fixed;inset:0;z-index:150;display:flex;flex-direction:column;background:var(--bg)}
+#connector-overlay.hidden{display:none}
+#connector-head{height:42px;flex:0 0 42px;display:flex;align-items:center;gap:6px;padding:0 10px 0 16px;background:var(--panel);border-bottom:1px solid var(--line)}
+#connector-title{flex:1;font-size:14px;font-weight:720;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#connector-head button{width:32px;height:32px;border:none;border-radius:8px;background:transparent;color:var(--muted);cursor:pointer;display:flex;align-items:center;justify-content:center}
+#connector-head button:hover{background:var(--panel2);color:var(--text)}
+#connector-head svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+#connector-body{flex:1;position:relative;min-height:0}
+webview.connector-view{position:absolute;inset:0;width:100%;height:100%;display:flex;border:none}
+/* Auto-collapsed sidebar (Snap half/quarter, narrow window) */
+body.auto-collapsed #sidebar{width:56px;flex-basis:56px;padding:10px 8px}
+body.auto-collapsed .brand-name,body.auto-collapsed .side-label,body.auto-collapsed .acc-label,
+body.auto-collapsed #btn-add span,body.auto-collapsed .side-btn span,body.auto-collapsed .side-btn kbd{display:none}
+body.auto-collapsed #brand{justify-content:center}
+body.auto-collapsed .acc-item{justify-content:center;padding:5px 0}
+body.auto-collapsed .side-btn{justify-content:center;padding:0}
+body.auto-collapsed .side-row{flex-direction:column}
+/* Panel becomes a full-height overlay on narrow windows */
+@media (max-width:700px){
+  #panel{position:fixed;top:0;right:0;bottom:0;width:min(360px,100vw);flex:none;z-index:120;box-shadow:var(--shadow)}
+  #toolbar{padding:0 4px}
+  #url-box{margin:0 3px;padding:6px 10px}
+}
+
+/* Chrome-like per-account tab strip */
+#tabstrip{height:36px;flex:0 0 36px;display:flex;align-items:flex-end;gap:4px;
+  padding:4px 8px 0;background:var(--panel2);border-bottom:1px solid var(--line)}
+#tabs{flex:1;display:flex;gap:4px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;min-width:0}
+#tabs::-webkit-scrollbar{display:none}
+.tab{display:flex;align-items:center;gap:7px;min-width:120px;max-width:220px;height:32px;
+  padding:0 6px 0 10px;border-radius:9px 9px 0 0;background:transparent;color:var(--muted);
+  cursor:pointer;font-size:12.5px;flex:1 1 160px}
+.tab:hover{background:var(--panel)}
+.tab.active{background:var(--panel);color:var(--text);box-shadow:0 -1px 4px rgba(16,24,40,.08)}
+.tab-fav{width:16px;height:16px;flex:0 0 16px;display:flex;align-items:center;justify-content:center}
+.tab-fav .logo-mark{width:15px;height:15px}
+img.tab-fav{object-fit:contain}
+.tab-title{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:550}
+.tab-close{width:20px;height:20px;flex:0 0 20px;border:none;border-radius:6px;background:transparent;
+  color:var(--muted);cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0}
+.tab-close:hover{background:var(--panel2);color:var(--text)}
+.tab-close svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round}
+#tab-add{width:28px;height:28px;flex:0 0 28px;margin-bottom:2px;border:none;border-radius:8px;
+  background:transparent;color:var(--muted);cursor:pointer;display:flex;align-items:center;justify-content:center}
+#tab-add:hover{background:var(--panel);color:var(--text)}
+#tab-add svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+@media (max-width:700px){.tab{min-width:96px}}
+
+#tb-zoom-label{min-width:46px;height:32px;flex:0 0 auto;border:none;border-radius:8px;
+  background:transparent;color:var(--muted);cursor:pointer;font-size:12px;font-weight:650;
+  font-variant-numeric:tabular-nums;padding:0 4px}
+#tb-zoom-label:hover{background:var(--panel2);color:var(--text)}
+
+.about{text-align:center;padding:10px 0 4px}
+.about .empty-mark{margin:0 auto 12px}
+.about h2{font-size:24px;font-weight:800;letter-spacing:-.3px;margin:0}
+.about-version{color:var(--muted);font-size:13px;margin-top:4px}
+.about-tagline{font-size:14px;font-weight:600;margin-top:12px}
+.about-legal{color:var(--muted);font-size:12.5px;line-height:1.6;margin-top:14px}
+.about-actions{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:20px}
+
+.segmented{flex-wrap:wrap}
+
+/* ---- 1.8.3: full-frame grid shell ----
+   The shell is pinned to the window frame (fixed, inset 0, 100dvh)
+   and laid out as a grid: sidebar | main column, and inside the main
+   column tab strip / toolbar / progress / page. The page area is the
+   single 1fr row and the <webview> is absolutely pinned to it, so the
+   guest page fills the remaining frame exactly at any window size,
+   Snap layout or DPI scale. The side panel is an overlay drawer; it
+   never squeezes the page. UI scale zooms the chrome only. */
+:root{--chrome-zoom:1}
+html,body{width:100%;height:100%;margin:0;padding:0;overflow:hidden}
+#app{position:fixed;inset:0;width:100vw;height:100dvh;max-width:none;max-height:none;
+  display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-rows:minmax(0,1fr);
+  overflow:hidden}
+#sidebar{grid-column:1;grid-row:1;height:100%;min-height:0;zoom:var(--chrome-zoom)}
+#main-col{grid-column:2;grid-row:1;display:grid;min-width:0;min-height:0;height:100%;
+  grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto auto minmax(0,1fr);
+  overflow:hidden}
+#tabstrip{grid-row:1;zoom:var(--chrome-zoom)}
+#toolbar{grid-row:2;zoom:var(--chrome-zoom)}
+#progress{grid-row:3}
+#content{grid-row:4;position:relative;min-width:0;min-height:0;overflow:hidden}
+#webviews{position:absolute;inset:0}
+webview.account-view{position:absolute;inset:0;width:100%;height:100%}
+#empty{position:absolute;inset:0}
+#panel{position:fixed;top:0;right:0;bottom:0;height:calc(100dvh / var(--chrome-zoom));width:min(360px,100vw);
+  flex:none;z-index:120;box-shadow:var(--shadow);zoom:var(--chrome-zoom)}
+#find-bar{position:fixed;top:calc(84px * var(--chrome-zoom));right:12px;z-index:130}
+@media (max-width:700px){
+  #panel{width:min(360px,100vw)}
+}

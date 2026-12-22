@@ -6,6 +6,33 @@ versioning for the Android app (`android/version.properties`).
 
 <!-- CHANGELOG:INSERT -->
 
+## [1.8.3] - 2026-12-22
+
+### Fixed
+- Desktop full-frame layout: the app now uses a fixed grid shell
+  (sidebar + tab strip + toolbar + page) pinned to the window frame,
+  the account page fills the remaining area exactly at every window
+  size, Snap layout and DPI scale, and the side panel overlays the
+  page instead of squeezing it. UI scale now zooms the app chrome
+  only, never the page area.
+
+## [1.8.2] - 2026-12-22
+
+- Desktop architecture fix: account pages are now DOM `<webview>`
+  elements in the flex layout (`persist:accNN`, connectors
+  `persist:vault`) instead of a native view layer with manual bounds,
+  so the Muse page always fills the window, the composer stays
+  visible, and panels/dialogs overlay above the page.
+- Windows Snap / split-screen: standard resizable frame, fluid
+  layout at half/quarter widths, sidebar auto-collapses below 900px,
+  panel overlays full-height below 700px, DPI scaling handled by
+  Chromium layout.
+- Existing logins migrate automatically from the old partition names.
+- Chrome-like per-account tab strip (restore, Ctrl+T/W/Tab, drag
+  reorder), page zoom 50-200% per account (Ctrl+=/-/0, pinch),
+  interface scale 80-150%, redesigned About dialog and a
+  professional copywriting sweep (EN/VI).
+
 ## [1.8.1] - 2026-12-22
 
 - Desktop: web view now follows window resize/maximize/restore and

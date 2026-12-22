@@ -33,7 +33,6 @@ function run(cmd, args, opts) {
 }
 
 function builderArgs(args) {
-  // Spawn the JS entry directly: Node >= 20 refuses .cmd shims (EINVAL).
   const cli = path.join(ROOT, 'node_modules', 'electron-builder', 'out', 'cli', 'cli.js');
   return [cli, ...args];
 }

@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <!--
-  MuseLEHA Desktop 1.8.1 shell.
+  MuseLEHA Desktop 1.8.3 shell.
   Copyright 2026 Le Ha. SPDX-License-Identifier: Apache-2.0
 -->
 <html lang="vi">
@@ -30,6 +30,9 @@
     </div>
   </aside>
   <div id="main-col">
+    <div id="tabstrip"><div id="tabs" role="tablist"></div>
+      <button id="tab-add" title="Tab mới (Ctrl+T)" aria-label="Tab mới"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+    </div>
     <div id="toolbar">
       <button class="icon-btn" id="tb-back" title="Quay lại (Alt+←)" aria-label="Quay lại"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
       <button class="icon-btn" id="tb-forward" title="Tiến (Alt+→)" aria-label="Tiến"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
@@ -39,15 +42,17 @@
       <button class="icon-btn" id="tb-copy" title="Sao chép liên kết" aria-label="Sao chép liên kết"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg></button>
       <button class="icon-btn" id="tb-browser" title="Mở bằng trình duyệt" aria-label="Mở bằng trình duyệt"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4L11 13M9 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3"/></svg></button>
       <button class="icon-btn" id="tb-zoom-out" title="Thu nhỏ" aria-label="Thu nhỏ"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+      <button id="tb-zoom-label" title="Thu phóng trang (Ctrl+= / Ctrl+- / Ctrl+0)" aria-label="Thu phóng trang">100%</button>
       <button class="icon-btn" id="tb-zoom-in" title="Phóng to" aria-label="Phóng to"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
       <button id="btn-menu" class="menu-btn icon-btn" title="Menu" aria-label="Menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
     </div>
     <div id="progress"><div id="progress-bar"></div></div>
     <main id="content">
+      <div id="webviews"></div>
       <div id="empty">
         <div class="empty-mark"><svg class="logo-mark" viewBox="0 0 48 48" aria-hidden="true"><path fill="#0E7C86" d="M24 3 L27.4 20.8 L20.6 20.8 Z"/><path fill="#1299A8" d="M38.8 9.2 L28.7 24.1 L23.9 19.3 Z"/><path fill="#1B7FB8" d="M45 24 L27.2 27.4 L27.2 20.6 Z"/><path fill="#2E6FD8" d="M38.8 38.8 L23.9 28.7 L28.7 23.9 Z"/><path fill="#0E7C86" d="M24 45 L20.6 27.2 L27.4 27.2 Z"/><path fill="#1299A8" d="M9.2 38.8 L19.3 23.9 L24.1 28.7 Z"/><path fill="#1B7FB8" d="M3 24 L20.8 20.6 L20.8 27.4 Z"/><path fill="#2E6FD8" d="M9.2 9.2 L24.1 19.3 L19.3 24.1 Z"/><circle cx="24" cy="24" r="3.4" fill="#0E7C86"/></svg></div>
         <h1>MuseLEHA</h1>
-        <p class="empty-sub">Quản lý nhiều tài khoản Muse trong một ứng dụng</p>
+        <p class="empty-sub">Không gian làm việc Muse đa tài khoản</p>
         <button class="btn primary btn-lg" id="empty-add">
           <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
           <span>Thêm tài khoản</span>
@@ -67,6 +72,14 @@
     <input id="find-input" placeholder="Tìm trong trang">
     <button id="find-close" aria-label="Đóng tìm kiếm"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </div>
+</div>
+<div id="connector-overlay" class="hidden">
+  <div id="connector-head">
+    <span id="connector-title">Kết nối</span>
+    <button id="connector-reload" title="Tải lại" aria-label="Tải lại"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 3v5h-5"/></svg></button>
+    <button id="connector-close" title="Đóng kết nối" aria-label="Đóng kết nối"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
+  <div id="connector-body"></div>
 </div>
 <div id="toasts"></div>
 <div id="ctx-menu" class="hidden"></div>

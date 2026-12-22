@@ -9,6 +9,11 @@
 (function () {
   const EN = {
     'Thêm': 'Add', 'Menu': 'Menu', 'Tài khoản': 'Accounts',
+    'Tab mới': 'New tab', 'Đóng tab': 'Close tab', 'Muse': 'Muse',
+    'Thu phóng trang': 'Page zoom', 'Tỷ lệ giao diện': 'Interface scale',
+    'Phiên bản': 'Version',
+    'Không gian làm việc Muse đa tài khoản': 'Multi-account Muse workspace',
+    'Website': 'Website', 'GitHub': 'GitHub',
     'Thêm tài khoản': 'Add account', 'Đóng': 'Close', 'Huỷ': 'Cancel',
     'Lưu': 'Save', 'Xoá': 'Delete', 'Sửa': 'Edit', 'Mở': 'Open',
     'Quay lại': 'Back', 'Tiến': 'Forward', 'Tải lại': 'Reload',
@@ -17,8 +22,7 @@
     'Phóng to': 'Zoom in', 'Tìm trong trang': 'Find in page',
     'Đóng tìm kiếm': 'Close find', 'Về Menu': 'Back to menu',
     'Đóng panel': 'Close panel', 'Panel': 'Panel',
-    'Quản lý nhiều tài khoản Muse trong một ứng dụng':
-      'Manage multiple Muse accounts in one app',
+    'Không gian làm việc Muse đa tài khoản': 'Multi-account Muse workspace',
     'Đổi tên': 'Rename', 'Cài đặt tài khoản': 'Account settings',
     'Lịch gửi việc': 'Scheduled tasks', 'Đóng tài khoản': 'Close account',
     'Xoá tài khoản': 'Delete account', 'Tên tài khoản': 'Account name',

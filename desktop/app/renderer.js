@@ -63,42 +63,261 @@ function toast(msg, isError) {
   $('#toasts').appendChild(el);
   setTimeout(() => el.remove(), isError ? 8000 : 4500);
 }
-let boundsRaf = 0;
-function reportBounds() {
-  // Measure after layout settles, then again on the next frames: panel,
-  // sidebar and window-maximize transitions change #content in steps,
-  // and a single synchronous measure can capture a stale rect that lets
-  // the native web view cover the panel or overflow the composer.
-  cancelAnimationFrame(boundsRaf);
-  boundsRaf = requestAnimationFrame(() => {
-    boundsRaf = requestAnimationFrame(() => {
-      const r = $('#content').getBoundingClientRect();
-      let { x, y, width, height } = r;
-      const find = $('#find-bar');
-      if (find && !find.classList.contains('hidden')) {
-        const fh = find.getBoundingClientRect().height + 8;
-        y += fh; height -= fh;
-      }
-      // Clamp inside the viewport so the page bottom (composer) is
-      // always on screen, whatever the window state.
-      x = Math.max(0, Math.floor(x)); y = Math.max(0, Math.floor(y));
-      width = Math.max(50, Math.min(Math.floor(width), innerWidth - x));
-      height = Math.max(50, Math.min(Math.floor(height), innerHeight - y));
-      const panel = $('#panel');
-      const panelOpen = panel && !panel.classList.contains('hidden');
-      window.api.setBounds({ x, y, width, height,
-        sidebarWidth: $('#sidebar').getBoundingClientRect().width,
-        panelWidth: panelOpen ? panel.getBoundingClientRect().width : 0,
-        viewport: { width: innerWidth, height: innerHeight } });
-    });
+/* ---- Account <webview> manager (1.8.2 DOM layout) ----
+ * Pages live inside the flex layout: width/height 100% of #content.
+ * Resize, Windows Snap and DPI scaling are pure CSS; panels and
+ * dialogs are DOM overlays with z-index above the webview. Switching
+ * accounts only toggles display, so pages never reload. */
+function reportBounds() { /* DOM layout: nothing to measure. */ }
+const webviews = new Map(); // slot:tabId -> <webview>
+let connectorView = null;
+let connectorViewId = '';
+/* Per-account Chrome-like tabs: each tab is its own <webview> on the
+ * account partition; tab list + active tab persist per account and
+ * are restored on restart / account switch. Switching tabs only
+ * toggles display, so pages never reload. */
+const tabState = new Map(); // slot -> {tabs:[{id,url,title,favicon}], activeId}
+const newTabId = () => 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+function tabsOf(slot) {
+  let ts = tabState.get(slot);
+  if (ts) return ts;
+  const a = state && state.accounts[slot - 1];
+  const saved = (a && Array.isArray(a.tabs) && a.tabs.length) ? a.tabs : null;
+  const tabs = saved
+    ? saved.map((t) => ({ id: t.id || newTabId(), url: t.url || 'https://muse.ai/', title: t.title || 'Muse' }))
+    : [{ id: newTabId(), url: accountStartUrl(a), title: 'Muse' }];
+  ts = { tabs, activeId: (a && tabs.some((t) => t.id === a.activeTabId)) ? a.activeTabId : tabs[0].id };
+  tabState.set(slot, ts);
+  return ts;
+}
+let saveTabsTimer = 0;
+function persistTabs(slot) {
+  clearTimeout(saveTabsTimer);
+  saveTabsTimer = setTimeout(() => {
+    const ts = tabState.get(slot);
+    if (ts) window.api.saveTabs(slot, ts.tabs.map(({ id, url, title }) => ({ id, url, title })), ts.activeId);
+  }, 300);
+}
+function accountStartUrl(a) {
+  return a && a.lastUrl && /muse\.ai/i.test(a.lastUrl) ? a.lastUrl : 'https://muse.ai/';
+}
+function ensureTabWebview(slot, tab) {
+  const key = slot + ':' + tab.id;
+  let wv = webviews.get(key);
+  if (wv) return wv;
+  wv = document.createElement('webview');
+  wv.className = 'account-view';
+  wv.dataset.slot = slot;
+  wv.dataset.tab = tab.id;
+  wv.setAttribute('partition', 'persist:acc' + String(slot).padStart(2, '0'));
+  if (state && state.preloadPageUrl) wv.setAttribute('preload', state.preloadPageUrl);
+  if (state && state.userAgent) wv.setAttribute('useragent', state.userAgent);
+  wv.setAttribute('allowpopups', '');
+  wv.src = tab.url || 'https://muse.ai/';
+  const isActive = () => state && slot === state.activeSlot && tabsOf(slot).activeId === tab.id;
+  wv.addEventListener('dom-ready', () => {
+    try { window.api.registerWebview({ kind: 'account', slot, tabId: tab.id,
+      active: isActive(), id: wv.getWebContentsId() }); } catch (_) {}
   });
+  wv.addEventListener('did-navigate', (e) => {
+    tab.url = e.url || tab.url;
+    if (isActive()) $('#url-text').textContent = e.url || 'muse.ai';
+    persistTabs(slot);
+  });
+  wv.addEventListener('did-navigate-in-page', (e) => {
+    if (e.isMainFrame) { tab.url = e.url || tab.url; persistTabs(slot); }
+  });
+  wv.addEventListener('page-title-updated', (e) => {
+    tab.title = (e.title || 'Muse').slice(0, 80);
+    if (slot === (state && state.activeSlot)) renderTabs();
+    persistTabs(slot);
+  });
+  wv.addEventListener('page-favicon-updated', (e) => {
+    if (e.favicons && e.favicons[0]) {
+      tab.favicon = e.favicons[0];
+      if (slot === (state && state.activeSlot)) renderTabs();
+    }
+  });
+  wv.addEventListener('did-start-loading', () => {
+    if (isActive()) $('#progress-bar').style.width = '70%';
+  });
+  wv.addEventListener('did-stop-loading', () => {
+    if (isActive()) $('#progress-bar').style.width = '0';
+  });
+  wv.addEventListener('crashed', () => { try { wv.reload(); } catch (_) {} });
+  wv.addEventListener('zoom-changed', (e) => {
+    // Pinch / trackpad zoom gesture inside the guest page.
+    if (isActive()) zoomStep(e.zoomDirection === 'in' ? 1 : -1);
+  });
+  wv.addEventListener('dom-ready', () => applyZoom(slot));
+  $('#webviews').appendChild(wv);
+  webviews.set(key, wv);
+  return wv;
 }
-const boundsObserver = new ResizeObserver(reportBounds);
-for (const el of ['#content', '#sidebar', '#panel', '#main-col', '#app']) {
-  const node = $(el); if (node) boundsObserver.observe(node);
+function ensureWebview(slot) {
+  const ts = tabsOf(slot);
+  const tab = ts.tabs.find((t) => t.id === ts.activeId) || ts.tabs[0];
+  return ensureTabWebview(slot, tab);
 }
-window.addEventListener('resize', reportBounds);
-if (window.visualViewport) window.visualViewport.addEventListener('resize', reportBounds);
+function renderTabs() {
+  const bar = $('#tabs');
+  if (!bar || !state) return;
+  bar.innerHTML = '';
+  const slot = state.activeSlot;
+  $('#tabstrip').style.display = slot ? 'flex' : 'none';
+  if (!slot) return;
+  const ts = tabsOf(slot);
+  for (const tab of ts.tabs) {
+    const el = document.createElement('div');
+    el.className = 'tab' + (tab.id === ts.activeId ? ' active' : '');
+    el.draggable = true;
+    el.title = tab.title || 'Muse';
+    el.innerHTML = (tab.favicon
+      ? `<img class="tab-fav" src="${esc(tab.favicon)}" alt="">`
+      : `<span class="tab-fav tab-logo">${LOGO_MARK}</span>`) +
+      `<span class="tab-title">${esc(tab.title || 'Muse')}</span>` +
+      `<button class="tab-close" title="Đóng tab" aria-label="Đóng tab">` +
+      `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>`;
+    el.onclick = () => activateTab(slot, tab.id);
+    el.querySelector('.tab-close').onclick = (e) => { e.stopPropagation(); closeTab(slot, tab.id); };
+    el.ondragstart = (e) => e.dataTransfer.setData('text/plain', tab.id);
+    el.ondragover = (e) => e.preventDefault();
+    el.ondrop = (e) => {
+      e.preventDefault();
+      const fromId = e.dataTransfer.getData('text/plain');
+      const from = ts.tabs.findIndex((t) => t.id === fromId);
+      const to = ts.tabs.findIndex((t) => t.id === tab.id);
+      if (from < 0 || to < 0 || from === to) return;
+      const [moved] = ts.tabs.splice(from, 1);
+      ts.tabs.splice(to, 0, moved);
+      renderTabs(); persistTabs(slot);
+    };
+    bar.appendChild(el);
+    if (tab.id === ts.activeId) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+}
+function activateTab(slot, tabId) {
+  const ts = tabsOf(slot);
+  if (!ts.tabs.some((t) => t.id === tabId)) return;
+  ts.activeId = tabId;
+  ensureWebview(slot);
+  syncWebviews();
+  renderTabs();
+  window.api.setActiveTab({ slot, tabId });
+  persistTabs(slot);
+}
+function newTab(slot) {
+  slot = slot || (state && state.activeSlot);
+  if (!slot) return;
+  const ts = tabsOf(slot);
+  const tab = { id: newTabId(), url: 'https://muse.ai/', title: 'Muse' };
+  ts.tabs.push(tab);
+  activateTab(slot, tab.id);
+}
+function closeTab(slot, tabId) {
+  const ts = tabsOf(slot);
+  const idx = ts.tabs.findIndex((t) => t.id === tabId);
+  if (idx < 0) return;
+  const key = slot + ':' + tabId;
+  const wv = webviews.get(key);
+  if (wv) { wv.remove(); webviews.delete(key); }
+  ts.tabs.splice(idx, 1);
+  if (!ts.tabs.length) ts.tabs.push({ id: newTabId(), url: 'https://muse.ai/', title: 'Muse' });
+  if (ts.activeId === tabId) {
+    ts.activeId = ts.tabs[Math.min(idx, ts.tabs.length - 1)].id;
+    ensureWebview(slot);
+    window.api.setActiveTab({ slot, tabId: ts.activeId });
+  }
+  syncWebviews(); renderTabs(); persistTabs(slot);
+}
+function cycleTab(shift) {
+  const slot = state && state.activeSlot;
+  if (!slot) return;
+  const ts = tabsOf(slot);
+  if (ts.tabs.length < 2) return;
+  const idx = ts.tabs.findIndex((t) => t.id === ts.activeId);
+  const next = ts.tabs[(idx + (shift ? -1 : 1) + ts.tabs.length) % ts.tabs.length];
+  activateTab(slot, next.id);
+}
+/* Page zoom: 50-200% per account, persisted; toolbar % resets. */
+const ZOOM_STEPS = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200];
+function accountZoom(slot) {
+  const a = state && state.accounts[slot - 1];
+  return Math.min(200, Math.max(50, Number(a && a.settings && a.settings.zoom) || 100));
+}
+function applyZoom(slot) {
+  const pct = accountZoom(slot);
+  for (const wv of webviews.values()) {
+    if (Number(wv.dataset.slot) === slot) {
+      try { wv.setZoomFactor(pct / 100); } catch (_) {}
+    }
+  }
+  if (state && slot === state.activeSlot) {
+    const label = $('#tb-zoom-label');
+    if (label) label.textContent = pct + '%';
+  }
+}
+async function setZoom(slot, pct) {
+  pct = Math.min(200, Math.max(50, Math.round(pct)));
+  const a = state && state.accounts[slot - 1];
+  if (a) { a.settings = a.settings || {}; a.settings.zoom = pct; }
+  applyZoom(slot);
+  await window.api.updateAccount(slot, { settings: { zoom: pct } });
+}
+function zoomStep(dir) {
+  const slot = state && state.activeSlot;
+  if (!slot) return;
+  const cur = accountZoom(slot);
+  const next = dir > 0
+    ? ZOOM_STEPS.find((z) => z > cur) || 200
+    : [...ZOOM_STEPS].reverse().find((z) => z < cur) || 50;
+  setZoom(slot, next);
+}
+function syncWebviews() {
+  if (!state) return;
+  if (state.activeSlot) ensureWebview(state.activeSlot);
+  for (const [key, wv] of webviews) {
+    const slot = Number(wv.dataset.slot);
+    const acc = state.accounts[slot - 1];
+    if (!acc || !acc.created) { wv.remove(); webviews.delete(key); continue; }
+    const show = slot === state.activeSlot && tabsOf(slot).activeId === wv.dataset.tab;
+    wv.classList.toggle('active', show);
+  }
+  const acc = activeAcc();
+  $('#empty').style.display = acc ? 'none' : 'flex';
+  if (state.activeSlot) applyZoom(state.activeSlot);
+  renderTabs();
+}
+function destroyWebview(slot) {
+  for (const [key, wv] of [...webviews]) {
+    if (Number(wv.dataset.slot) === slot) { wv.remove(); webviews.delete(key); }
+  }
+  tabState.delete(slot);
+}
+function openConnectorOverlay(connector) {
+  connectorViewId = connector.id;
+  $('#connector-title').textContent = connector.name;
+  const body = $('#connector-body');
+  if (!connectorView) {
+    connectorView = document.createElement('webview');
+    connectorView.className = 'connector-view';
+    connectorView.setAttribute('partition', 'persist:vault');
+    if (state && state.userAgent) connectorView.setAttribute('useragent', state.userAgent);
+    connectorView.setAttribute('allowpopups', '');
+    connectorView.addEventListener('dom-ready', () => {
+      try { window.api.registerWebview({ kind: 'connector', id: connectorView.getWebContentsId() }); } catch (_) {}
+    });
+    body.appendChild(connectorView);
+  }
+  connectorView.src = connector.url;
+  $('#connector-overlay').classList.remove('hidden');
+}
+function closeConnectorOverlay() {
+  $('#connector-overlay').classList.add('hidden');
+  if (connectorView) { connectorView.remove(); connectorView = null; }
+  if (connectorViewId) window.api.connectorViewClosed(connectorViewId);
+  connectorViewId = '';
+}
 
 /* ---- Left account sidebar ---- */
 function renderStrip() {
@@ -118,10 +337,8 @@ function renderStrip() {
   }
   const created = state.accounts.filter((a) => a.created).length;
   $('#btn-add').style.display = created >= 15 ? 'none' : '';
-  const acc = activeAcc();
-  $('#empty').style.display = acc ? 'none' : 'flex';
-  if (!acc) $('#url-text').textContent = 'muse.ai';
-  reportBounds();
+  if (!activeAcc()) $('#url-text').textContent = 'muse.ai';
+  syncWebviews();
 }
 function showMenu(x, y, items, alignRight) {
   const menu = $('#ctx-menu');
@@ -166,9 +383,7 @@ document.addEventListener('click', (e) => {
 });
 
 /* ---- Modal helpers ---- */
-function setOverlay(open) {
-  if (window.api.setOverlay) window.api.setOverlay(open);
-}
+function setOverlay(_open) { /* DOM overlays sit above webviews by z-index. */ }
 function modal(html) {
   setOverlay(true);
   const root = $('#modal-root');
@@ -223,9 +438,7 @@ function renameFlow(a) {
 }
 async function deleteAccountFlow(a) {
   const ok = await confirmModal('Xoá tài khoản?',
-    `Tài khoản <b>${esc(a.name)}</b> sẽ bị xoá hẳn: phiên đăng nhập, lịch gửi việc ` +
-    `và quyền kết nối của tài khoản này đều bị xoá, ô tài khoản được giải phóng ` +
-    `để thêm tài khoản khác. Không khôi phục lại được (trừ khi có bản sao lưu).`,
+    `Xoá <b>${esc(a.name)}</b> cùng phiên đăng nhập, lịch gửi việc và quyền kết nối? Không thể hoàn tác.`,
     'Xoá tài khoản', true);
   if (ok) {
     await window.api.deleteAccount(a.slot);
@@ -569,13 +782,26 @@ function settingsModal() {
   };
 }
 function aboutModal() {
+  const repo = (state.settings && state.settings.updateRepo) || '';
   const m = modal(`<div class="about">
     <div class="empty-mark">${ASTERISK}</div>
-    <h2>MuseLEHA Desktop ${esc(state.version)}</h2>
-    <p class="muted-text">15 tài khoản Muse · by Le Ha</p>
-    <p class="muted-text" style="margin-top:10px">Sao lưu Windows không khôi phục sang Android và ngược lại.</p>
+    <h2>MuseLEHA</h2>
+    <p class="about-version">Phiên bản ${esc(state.version)}</p>
+    <p class="about-tagline">Không gian làm việc Muse đa tài khoản</p>
+    <p class="about-legal">Copyright © 2026 Le Ha<br>Apache License 2.0</p>
     </div>
-    <div class="modal-actions"><button class="btn primary" id="ab-close">Đóng</button></div>`);
+    <div class="about-actions">
+      <button class="btn" id="ab-web">${icon('external')}<span>Website</span></button>
+      <button class="btn" id="ab-github">${icon('external')}<span>GitHub</span></button>
+      <button class="btn" id="ab-update">${icon('refresh')}<span>Kiểm tra cập nhật</span></button>
+      <button class="btn primary" id="ab-close">Đóng</button>
+    </div>`);
+  const open = (url) => { const a = document.createElement('a');
+    a.href = url; a.target = '_blank'; a.rel = 'noreferrer'; a.click(); };
+  m.querySelector('#ab-web').onclick = () => open('https://muse.ai');
+  m.querySelector('#ab-github').onclick = () =>
+    open(repo ? 'https://github.com/' + repo : 'https://github.com');
+  m.querySelector('#ab-update').onclick = () => checkForUpdate(repo);
   m.querySelector('#ab-close').onclick = closeModal;
 }
 
@@ -633,7 +859,7 @@ async function restoreFlow() {
   if (!prep.ok) { toast('Không khôi phục được: ' + prep.error, true); await window.api.restoreCancel(); return; }
   const s = prep.summary;
   const ok = await confirmModal('Khôi phục sao lưu?',
-    `Bản sao lưu ${esc(s.createdAt || '')} gồm <b>${s.accounts} tài khoản</b>${s.names && s.names.length ? ' (' + esc(s.names.join(', ')) + ')' : ''}. Dữ liệu hiện tại sẽ bị ghi đè và app khởi động lại.`,
+    `Khôi phục <b>${s.accounts} tài khoản</b> từ bản sao lưu ${esc(s.createdAt || '')}? Dữ liệu hiện tại sẽ bị ghi đè.`,
     'Khôi phục', true);
   if (!ok) { await window.api.restoreCancel(); return; }
   const r = await window.api.restoreApply();
@@ -643,8 +869,8 @@ async function restoreFlow() {
 
 /* ---- Grouped menu panel (right drawer) ----
  * The panel is DOM beside the content area: opening it shrinks the
- * content, the ResizeObserver reports new bounds, and the account
- * view is resized only, never destroyed or reloaded. */
+ * content shrinks beside it; the account webview is
+ * resized by CSS only, never destroyed or reloaded. */
 let activePanel = 'closed';
 const PANEL_TITLES = {
   menu: 'Menu', connectors: 'Kết nối', team: 'Đội Muse phối hợp',
@@ -845,6 +1071,7 @@ function panelConnectors(body) {
   };
   body.querySelectorAll('.cn-open').forEach((b) => b.onclick = async () => {
     const r = await window.api.connectorOpen(b.dataset.id, 0);
+    if (r && r.ok && r.connector) openConnectorOverlay(r.connector);
     if (!r.ok) toast(r.error, true);
   });
   body.querySelectorAll('.cn-mark').forEach((b) => b.onclick = async () => {
@@ -877,7 +1104,7 @@ function panelConnectors(body) {
   body.querySelectorAll('.cn-del').forEach((b) => b.onclick = async () => {
     const c = state.connectors.find((x) => x.id === b.dataset.id);
     const ok = await confirmModal('Xoá kết nối?',
-      `Kết nối <b>${esc(c.name)}</b> và phiên đăng nhập của nó sẽ bị xoá hẳn.`,
+      `Xoá kết nối <b>${esc(c.name)}</b>?`,
       'Xoá hẳn', true);
     if (!ok) return;
     await window.api.connectorDelete(b.dataset.id);
@@ -920,6 +1147,7 @@ function panelConnectors(body) {
   });
   body.querySelectorAll('.gr-open').forEach((b) => b.onclick = async () => {
     const r = await window.api.connectorOpen(b.dataset.id, +b.dataset.slot);
+    if (r && r.ok && r.connector) openConnectorOverlay(r.connector);
     if (!r.ok) toast(r.error, true);
   });
   body.querySelectorAll('.gr-revoke').forEach((b) => b.onclick = async () => {
@@ -1034,7 +1262,7 @@ function panelTeam(body) {
   body.querySelectorAll('.wf-del').forEach((b) => b.onclick = async () => {
     const wf = state.workflows.find((x) => x.id === b.dataset.id);
     const ok = await confirmModal('Xoá quy trình?',
-      `Quy trình <b>${esc(wf.name)}</b> sẽ bị xoá. Các lệnh đã xếp trong Lịch gửi việc vẫn giữ nguyên.`,
+      `Xoá quy trình <b>${esc(wf.name)}</b>?`,
       'Xoá', true);
     if (!ok) return;
     await window.api.workflowDelete(b.dataset.id);
@@ -1126,6 +1354,9 @@ function panelSettings(body, acc) {
       <div class="segmented">${seg('theme', 'light', 'Sáng', s.theme || 'system')}${seg('theme', 'dark', 'Tối', s.theme || 'system')}${seg('theme', 'system', 'Hệ thống', s.theme || 'system')}</div>
       <div class="row-item"><span class="grow">Ngôn ngữ</span></div>
       <div class="segmented">${seg('language', 'vi', 'Tiếng Việt', s.language || 'vi')}${seg('language', 'en', 'English', s.language || 'vi')}</div>
+      <div class="row-item"><span class="grow">Tỷ lệ giao diện</span></div>
+      <div class="segmented">${[80, 90, 100, 110, 125, 150].map((v) =>
+        `<button class="seg-btn ${Number(s.uiScale || 100) === v ? 'on' : ''}" data-set="uiScale" data-v="${v}">${v}%</button>`).join('')}</div>
       <div class="row-item clickable" id="ps-shortcuts">${icon('list')}<span class="grow">Phím tắt</span><span class="chev">›</span></div>
       <div class="row-item clickable" id="ps-export">${icon('download')}<span class="grow">Xuất cài đặt</span><span class="chev">›</span></div>
       <div class="row-item clickable" id="ps-import">${icon('archive')}<span class="grow">Nhập cài đặt</span><span class="chev">›</span></div>
@@ -1214,6 +1445,12 @@ function applyAppearance() {
   const ll = $('#lang-label');
   if (ll) ll.textContent = lang.toUpperCase();
   document.body.classList.toggle('collapsed', !!s.sidebarCollapsed);
+  // UI scale: zoom the app chrome only. The guest page area is never
+  // scaled, so it always fills the remaining window frame exactly.
+  const uiScale = [80, 90, 100, 110, 125, 150].includes(Number(s.uiScale))
+    ? Number(s.uiScale) : 100;
+  document.documentElement.style.setProperty('--chrome-zoom', String(uiScale / 100));
+  document.documentElement.style.fontSize = (14 * uiScale / 100) + 'px';
   if (window.MuseI18n) window.MuseI18n.setLanguage(lang);
   reportBounds();
 }
@@ -1315,7 +1552,8 @@ function openPalette() {
 /* ---- Shortcuts, settings export/import, update check ---- */
 function shortcutsModal() {
   const rows = [
-    ['Ctrl+K', 'Tìm kiếm nhanh'], ['Ctrl+Tab', 'Chuyển tài khoản tiếp theo'],
+    ['Ctrl+K', 'Tìm kiếm nhanh'], ['Ctrl+T', 'Tab mới'], ['Ctrl+W', 'Đóng tab'], ['Ctrl+Tab', 'Chuyển tab'],
+    ['Ctrl+= / Ctrl+- / Ctrl+0', 'Thu phóng trang'],
     ['Ctrl+F', 'Tìm trong trang'], ['Ctrl+R', 'Tải lại trang'],
     ['Alt+← / Alt+→', 'Quay lại / Tiến'],
   ];
@@ -1399,14 +1637,20 @@ document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault();
     openPalette();
-  } else if (e.ctrlKey && e.key === 'Tab') {
+  } else if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+')) {
+    e.preventDefault(); zoomStep(1);
+  } else if ((e.ctrlKey || e.metaKey) && e.key === '-') {
+    e.preventDefault(); zoomStep(-1);
+  } else if ((e.ctrlKey || e.metaKey) && e.key === '0') {
     e.preventDefault();
-    const created = state.accounts.filter((a) => a.created);
-    if (created.length > 1) {
-      const idx = created.findIndex((a) => a.slot === state.activeSlot);
-      const next = created[(idx + (e.shiftKey ? -1 : 1) + created.length) % created.length];
-      window.api.openAccount(next.slot);
-    }
+    if (state && state.activeSlot) setZoom(state.activeSlot, 100);
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 't') {
+    e.preventDefault(); newTab();
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'w') {
+    e.preventDefault();
+    if (state && state.activeSlot) closeTab(state.activeSlot, tabsOf(state.activeSlot).activeId);
+  } else if (e.ctrlKey && e.key === 'Tab') {
+    e.preventDefault(); cycleTab(e.shiftKey);
   }
 });
 $('#btn-menu').onclick = () => setPanel(activePanel === 'closed' ? 'menu' : 'closed');
@@ -1419,8 +1663,11 @@ $('#tb-reload').onclick = () => window.api.nav('reload');
 $('#tb-home').onclick = () => window.api.nav('home');
 $('#tb-copy').onclick = async () => { await window.api.nav('copy-link'); toast('Đã sao chép liên kết.'); };
 $('#tb-browser').onclick = () => window.api.nav('open-browser');
-$('#tb-zoom-in').onclick = () => window.api.nav('zoom-in');
-$('#tb-zoom-out').onclick = () => window.api.nav('zoom-out');
+$('#tb-zoom-in').onclick = () => zoomStep(1);
+$('#tb-zoom-out').onclick = () => zoomStep(-1);
+$('#tb-zoom-label').onclick = () => {
+  if (state && state.activeSlot) setZoom(state.activeSlot, 100);
+};
 const findBar = $('#find-bar');
 $('#find-input').addEventListener('input', (e) => window.api.nav('find:' + e.target.value));
 $('#find-input').addEventListener('keydown', (e) => {
@@ -1429,7 +1676,19 @@ $('#find-input').addEventListener('keydown', (e) => {
 $('#find-close').onclick = () => { findBar.classList.add('hidden'); reportBounds(); window.api.nav('find:'); };
 
 window.api.onEvent((ev) => {
-  if (ev.type === 'layout-request') { reportBounds(); setTimeout(reportBounds, 80); }
+  if (ev.type === 'ensure-webview') { ensureWebview(ev.slot); syncWebviews(); }
+  else if (ev.type === 'destroy-webview') { destroyWebview(ev.slot); syncWebviews(); }
+  else if (ev.type === 'destroy-connector-webview') closeConnectorOverlay();
+  else if (ev.type === 'tab-new') newTab();
+  else if (ev.type === 'tab-close') {
+    if (state && state.activeSlot) closeTab(state.activeSlot, tabsOf(state.activeSlot).activeId);
+  }
+  else if (ev.type === 'tab-cycle') cycleTab(ev.shift);
+  else if (ev.type === 'palette-open') openPalette();
+  else if (ev.type === 'zoom-step') zoomStep(ev.dir);
+  else if (ev.type === 'zoom-reset') {
+    if (state && state.activeSlot) setZoom(state.activeSlot, 100);
+  }
   else if (ev.type === 'state') { state = ev.state; applyAppearance(); renderStrip(); renderPanel(); }
   else if (ev.type === 'nav-state' && state && ev.slot === state.activeSlot) {
     $('#url-text').textContent = ev.url || 'muse.ai';
@@ -1448,4 +1707,14 @@ window.api.onEvent((ev) => {
     window.api.getState().then((s) => { state = s; renderPanel(); });
   }
 });
-window.api.getState().then((s) => { state = s; applyAppearance(); renderStrip(); reportBounds(); });
+$('#tab-add').onclick = () => newTab();
+$('#connector-close').onclick = closeConnectorOverlay;
+$('#connector-reload').onclick = () => { if (connectorView) try { connectorView.reload(); } catch (_) {} };
+/* Windows Snap / narrow widths: auto-collapse the sidebar below
+ * 900px (half/quarter snap, small monitors); the user's own collapse
+ * setting is untouched and restored when the window widens again. */
+const snapQuery = matchMedia('(max-width: 899px)');
+const applySnap = () => document.body.classList.toggle('auto-collapsed', snapQuery.matches);
+snapQuery.addEventListener('change', applySnap);
+applySnap();
+window.api.getState().then((s) => { state = s; applyAppearance(); renderStrip(); });

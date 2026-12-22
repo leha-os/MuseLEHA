@@ -1,13 +1,14 @@
 'use strict';
 /**
- * MuseLEHA Desktop 1.8.1 main process.
+ * MuseLEHA Desktop 1.8.3 main process.
  * Copyright 2026 Le Ha. SPDX-License-Identifier: Apache-2.0
  *
  * Fifteen isolated Muse accounts, shared connectors with an approval
  * queue, team coordination workflows, backup/restore, auto-download,
  * auto-approve and scheduled tasks running from the tray.
  */
-const { app, BrowserWindow, WebContentsView, session, ipcMain, dialog, shell, Tray, Menu, Notification, nativeImage, nativeTheme } = require('electron');
+const { app, BrowserWindow, session, ipcMain, dialog, shell, Tray, Menu, Notification, nativeImage, nativeTheme, webContents } = require('electron');
+const { pathToFileURL } = require('url');
 const fs = require('fs');
 const path = require('path');
 const backup = require('./backup');
@@ -29,33 +30,15 @@ let win = null;
 let tray = null;
 let quitting = false;
 let activeSlot = 0;
-let bounds = { x: 176, y: 44, width: 1104, height: 776 };
-let layoutMeta = { sidebarWidth: 176, panelWidth: 0 };
-const TOOLBAR_H = 44; // toolbar 42 + progress 2
-// Recompute web-view bounds from the real window content size and the
-// last known sidebar/panel widths. This is the authoritative fallback
-// on resize/maximize/restore, so the native view can never overflow
-// the window (hiding the composer) or cover the settings panel.
-function computeBounds() {
-  if (!win || win.isDestroyed()) return bounds;
-  const [cw, ch] = win.getContentSize();
-  const sidebar = Math.round(layoutMeta.sidebarWidth ||
-    (config.settings.sidebarCollapsed ? 56 : 176));
-  const panel = Math.round(layoutMeta.panelWidth || 0);
-  const x = Math.min(sidebar, Math.max(0, cw - 200));
-  const width = Math.max(50, cw - x - panel);
-  return { x, y: TOOLBAR_H, width, height: Math.max(50, ch - TOOLBAR_H) };
-}
-function clampBounds(b) {
-  if (!win || win.isDestroyed()) return b;
-  const [cw, ch] = win.getContentSize();
-  const x = Math.max(0, Math.min(Math.round(b.x), Math.max(0, cw - 50)));
-  const y = Math.max(0, Math.min(Math.round(b.y), Math.max(0, ch - 50)));
-  return { x, y,
-    width: Math.max(50, Math.min(Math.round(b.width), cw - x)),
-    height: Math.max(50, Math.min(Math.round(b.height), ch - y)) };
-}
-const views = new Map(); // slot -> {view, lastUsed}
+// 1.8.2 architecture: account pages are <webview> elements inside the
+// DOM flex layout (renderer-owned). There is no native view layer and
+// no bounds math, so resize / Windows Snap / DPI scaling are handled
+// by Chromium layout exactly like any web page. The main process only
+// tracks each webview's webContents (registered by the renderer) for
+// automation, navigation, downloads and scheduled jobs.
+const views = new Map(); // slot -> {wc, lastUsed}
+let connectorOpenId = '';
+const tabWc = new Map(); // slot:tabId -> webContents
 let pendingRestore = null; // {zipPath, tmpDir, summary}
 let schedulerTimer = null;
 const runningJobs = new Set();
@@ -65,12 +48,13 @@ const configPath = () => path.join(app.getPath('userData'), 'museleha-config.jso
 function defaultAccount(slot) {
   return {
     slot, name: '', color: COLORS[(slot - 1) % COLORS.length], created: false,
-    lastUrl: '', lastOpened: 0,
+    lastUrl: '', lastOpened: 0, tabs: [], activeTabId: '',
     settings: {
       autoDownload: { on: true, types: ['documents', 'images', 'videos', 'audio'], onlyNew: true },
       autoApprove: 'except-payment',
       autoApproveSilent: true,
       keepAlive: false,
+      zoom: 100,
     },
   };
 }
@@ -79,7 +63,7 @@ function defaultConfig() {
     version: 1,
     accounts: Array.from({ length: SLOT_COUNT }, (_, i) => defaultAccount(i + 1)),
     jobs: [],
-    settings: { warmLimit: 3, closeToTray: true, autoStart: false, startMinimized: false, theme: 'system', language: 'vi', sidebarCollapsed: false, updateRepo: '' },
+    settings: { warmLimit: 3, closeToTray: true, autoStart: false, startMinimized: false, theme: 'system', language: 'vi', sidebarCollapsed: false, updateRepo: '', uiScale: 100 },
     logs: { approve: [], downloads: [], jobs: [], team: [] },
     connectors: [],
     connectorRequests: [],
@@ -108,10 +92,13 @@ function loadConfig() {
       const rawAcc = (raw.accounts || [])[i] || {};
       const { note: _legacy, ...a } = rawAcc;
       return { ...d, ...a, slot: i + 1,
+        tabs: Array.isArray(a.tabs) ? a.tabs.slice(0, 30) : [],
+        activeTabId: a.activeTabId || '',
         settings: { autoDownload: { ...d.settings.autoDownload, ...((a.settings || {}).autoDownload || {}) },
           autoApprove: ((a.settings || {}).autoApprove) || d.settings.autoApprove,
           autoApproveSilent: (a.settings || {}).autoApproveSilent !== false,
-          keepAlive: !!((a.settings || {}).keepAlive) } };
+          keepAlive: !!((a.settings || {}).keepAlive),
+          zoom: Math.min(200, Math.max(50, Number((a.settings || {}).zoom) || 100)) } };
     });
   } catch (_) { config = defaultConfig(); }
 }
@@ -154,9 +141,11 @@ function publicState() {
     settings: config.settings,
     logs: config.logs,
     activeSlot,
-    version: app.getVersion(),
+    version: require('./package.json').version,
     connectorPresets: connectors.PRESETS,
-    connectors: config.connectors.map((c) => ({ ...c, open: connectorWindows.has(c.id) })),
+    connectors: config.connectors.map((c) => ({ ...c, open: c.id === connectorOpenId })),
+    preloadPageUrl: pathToFileURL(path.join(__dirname, 'preload-page.js')).href,
+    userAgent: cleanUA(),
     connectorRequests: config.connectorRequests,
     connectorGrants: config.connectorGrants.map((g) => ({
       ...g, active: connectors.grantActive(g, now),
@@ -174,7 +163,37 @@ function cleanUA() {
     .replace(/\smuseleha-desktop\/[\d.]+/i, '')
     .replace(/\sMuseLEHA\/[\d.]+/i, '');
 }
-const partitionOf = (slot) => 'persist:museleha-acc' + String(slot).padStart(2, '0');
+const partitionOf = (slot) => 'persist:acc' + String(slot).padStart(2, '0');
+const VAULT_PARTITION = 'persist:vault';
+// One-time profile migration from the pre-1.8.2 partition names so
+// existing logins survive the rename (accNN / vault).
+function migratePartitions() {
+  try {
+    const dir = path.join(app.getPath('userData'), 'Partitions');
+    if (!fs.existsSync(dir)) return;
+    for (let slot = 1; slot <= SLOT_COUNT; slot++) {
+      const nn = String(slot).padStart(2, '0');
+      const from = path.join(dir, 'museleha-acc' + nn);
+      const to = path.join(dir, 'acc' + nn);
+      if (fs.existsSync(from) && !fs.existsSync(to)) fs.renameSync(from, to);
+    }
+    const vault = path.join(dir, 'vault');
+    if (!fs.existsSync(vault)) {
+      const olds = fs.readdirSync(dir).filter((n) => n.startsWith('connector-'))
+        .map((n) => ({ n, t: fs.statSync(path.join(dir, n)).mtimeMs }))
+        .sort((a, b) => b.t - a.t);
+      if (olds.length) fs.cpSync(path.join(dir, olds[0].n), vault, { recursive: true });
+    }
+  } catch (e) { console.error('migratePartitions', e); }
+}
+function setupVaultSession() {
+  const ses = session.fromPartition(VAULT_PARTITION);
+  if (configuredSessions.has('vault')) return ses;
+  configuredSessions.add('vault');
+  ses.setUserAgent(cleanUA());
+  ses.on('will-download', (_e, item) => handleDownload(0, item));
+  return ses;
+}
 const configuredSessions = new Set();
 function setupSession(slot) {
   const ses = session.fromPartition(partitionOf(slot));
@@ -197,7 +216,7 @@ function uniquePath(dir, filename) {
 }
 const pendingDownloadNames = new Map(); // url -> suggested filename from page
 function handleDownload(slot, item) {
-  const acc = account(slot);
+  const acc = slot ? account(slot) : { name: 'Ket noi' };
   const dir = path.join(app.getPath('downloads'), 'MuseLEHA', (acc.name || 'Tai khoan ' + slot).replace(/[\\/:*?"<>|]/g, '_'));
   fs.mkdirSync(dir, { recursive: true });
   const url = item.getURL();
@@ -238,7 +257,7 @@ function handleDownload(slot, item) {
 }
 function injectAutomation(slot) {
   const rec = views.get(slot);
-  if (!rec || rec.view.webContents.isDestroyed()) return;
+  if (!rec || !rec.wc || rec.wc.isDestroyed()) return;
   const a = account(slot);
   const script = buildPageScript({
     slot,
@@ -248,8 +267,8 @@ function injectAutomation(slot) {
     draft: a.draft || null,
     seenUrls: (config.seenDownloads[slot] || []).slice(-500),
   });
-  rec.view.webContents.executeJavaScript(script, true).catch(() => {});
-  rec.view.webContents.executeJavaScript(draftScript(a.draft || null), true).catch(() => {});
+  rec.wc.executeJavaScript(script, true).catch(() => {});
+  rec.wc.executeJavaScript(draftScript(a.draft || null), true).catch(() => {});
 }
 /**
  * Composer draft capture + restore (separate from page-script automation).
@@ -331,27 +350,23 @@ function markSeen(slot, url) {
   if (!arr.includes(url)) { arr.push(url); config.seenDownloads[slot] = arr.slice(-1000); saveConfig(); }
 }
 
-function createView(slot) {
+function slotByWcId(id) {
+  for (const [slot, rec] of views) if (rec.wc && rec.wc.id === id) return slot;
+  return 0;
+}
+// Attach main-process behaviour to a renderer-owned <webview> once it
+// registers its webContents id. Navigation, popups, automation
+// injection and crash recovery all live here; layout does not.
+function attachWebContents(slot, wc) {
   setupSession(slot);
-  const view = new WebContentsView({
-    webPreferences: {
-      partition: partitionOf(slot),
-      preload: path.join(__dirname, 'preload-page.js'),
-      additionalArguments: ['--museleha-slot=' + slot],
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      backgroundThrottling: false,
-    },
-  });
-  const wc = view.webContents;
   wc.setUserAgent(cleanUA());
+  if (wc.__muselehaAttached) return;
+  wc.__muselehaAttached = true;
   wc.setWindowOpenHandler(({ url }) => {
     let host = '';
     try { host = new URL(url).hostname; } catch (_) {}
     if (AUTH_HOST.test(host)) wc.loadURL(url).catch(() => {});
-    else if (/^https?:/i.test(url)) shell.openExternal(url);
-    else if (/^(mailto|tel):/i.test(url)) shell.openExternal(url);
+    else if (/^(https?|mailto|tel):/i.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
   wc.on('will-navigate', (e, url) => {
@@ -381,38 +396,41 @@ function createView(slot) {
     injectAutomation(slot);
   });
   wc.on('page-title-updated', (_e, title) => sendUi({ type: 'title', slot, title }));
-  const a = account(slot);
-  wc.loadURL(a.lastUrl && /muse\.ai/i.test(a.lastUrl) ? a.lastUrl : HOME_URL).catch(() => {});
-  views.set(slot, { view, lastUsed: Date.now() });
-  return views.get(slot);
-}
-let overlayOpen = false;
-function layoutViews() {
-  if (overlayOpen) {
-    for (const rec of views.values()) rec.view.setVisible(false);
-    return;
-  }
-  // Warm views stay visible and stacked under the active one: hiding or
-  // moving them offscreen makes the page think it was left and reload/
-  // refetch (and lose the draft) when the user comes back.
-  bounds = clampBounds(bounds);
-  for (const [slot, rec] of views) {
-    rec.view.setBounds(bounds);
-    rec.view.setVisible(true);
-  }
-  const active = views.get(activeSlot);
-  if (active && win && !win.isDestroyed()) {
-    try { win.contentView.removeChildView(active.view); } catch (_) {}
-    try { win.contentView.addChildView(active.view); } catch (_) {}
-    active.view.setBounds(bounds);
-  }
+  wc.on('context-menu', (_e, params) => {
+    const items = [];
+    if (params.linkURL) items.push(
+      { label: 'Open link in browser', click: () => shell.openExternal(params.linkURL) },
+      { label: 'Copy link', click: () => require('electron').clipboard.writeText(params.linkURL) },
+      { type: 'separator' });
+    if (params.isEditable) items.push({ role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { type: 'separator' });
+    else if (params.selectionText) items.push({ role: 'copy' }, { type: 'separator' });
+    items.push({ role: 'selectAll' },
+      { label: 'Reload', click: () => wc.reload() });
+    Menu.buildFromTemplate(items).popup({ window: win });
+  });
+  wc.on('destroyed', () => {
+    if (views.get(slot) && views.get(slot).wc === wc) views.delete(slot);
+    for (const [k, v] of tabWc) if (v === wc) tabWc.delete(k);
+  });
+  wc.on('before-input-event', (e, input) => {
+    if (input.type !== 'keyDown') return;
+    const mod = input.control || input.meta;
+    const key = (input.key || '').toLowerCase();
+    if (mod && key === 't') { e.preventDefault(); sendUi({ type: 'tab-new' }); }
+    else if (mod && key === 'w') { e.preventDefault(); sendUi({ type: 'tab-close' }); }
+    else if (input.control && key === 'tab') {
+      e.preventDefault(); sendUi({ type: 'tab-cycle', shift: !!input.shift });
+    } else if (mod && key === 'k') { e.preventDefault(); sendUi({ type: 'palette-open' }); }
+    else if (mod && key === 'f') { e.preventDefault(); sendUi({ type: 'find-open' }); }
+    else if (mod && (key === '=' || key === '+')) { e.preventDefault(); sendUi({ type: 'zoom-step', dir: 1 }); }
+    else if (mod && key === '-') { e.preventDefault(); sendUi({ type: 'zoom-step', dir: -1 }); }
+    else if (mod && key === '0') { e.preventDefault(); sendUi({ type: 'zoom-reset' }); }
+  });
 }
 function destroyView(slot) {
-  const rec = views.get(slot);
-  if (!rec) return;
   views.delete(slot);
-  try { win.contentView.removeChildView(rec.view); } catch (_) {}
-  try { rec.view.webContents.close(); } catch (_) {}
+  for (const k of [...tabWc.keys()]) if (k.startsWith(slot + ':')) tabWc.delete(k);
+  sendUi({ type: 'destroy-webview', slot });
 }
 function enforceWarmLimit() {
   const limit = config.settings.warmLimit || 3;
@@ -434,41 +452,34 @@ function lastUsedSlot() {
 function openAccount(slot) {
   const a = account(slot);
   if (!a || !a.created) return { ok: false, error: 'Tài khoản chưa được tạo.' };
-  let rec = views.get(slot);
-  if (!rec) {
-    rec = createView(slot);
-    win.contentView.addChildView(rec.view);
-  }
-  rec.lastUsed = Date.now();
-  // Returning to an account/window must never reload the page: only load
-  // when the view is blank (fresh/crashed), preserving state and draft.
-  const existingUrl = rec.view.webContents.getURL();
-  if (!existingUrl || existingUrl === 'about:blank') {
-    const a0 = account(slot);
-    rec.view.webContents.loadURL(
-      a0.lastUrl && /muse\.ai/i.test(a0.lastUrl) ? a0.lastUrl : HOME_URL).catch(() => {});
-  }
+  setupSession(slot);
   activeSlot = slot;
   a.lastOpened = Date.now();
+  const rec = views.get(slot);
+  if (rec) rec.lastUsed = Date.now();
   saveConfig();
-  layoutViews();
-  enforceWarmLimit();
-  layoutViews();
+  // Renderer creates/shows the <webview> for the active slot from
+  // state; an existing element is only unhidden, never reloaded.
   pushState();
-  const wc = rec.view.webContents;
-  sendUi({ type: 'nav-state', slot, url: wc.getURL(),
-    canBack: wc.navigationHistory.canGoBack(), canForward: wc.navigationHistory.canGoForward() });
+  sendUi({ type: 'ensure-webview', slot });
+  enforceWarmLimit();
+  if (rec && rec.wc && !rec.wc.isDestroyed()) {
+    sendUi({ type: 'nav-state', slot, url: rec.wc.getURL(),
+      canBack: rec.wc.navigationHistory.canGoBack(),
+      canForward: rec.wc.navigationHistory.canGoForward() });
+  }
   return { ok: true };
 }
-function ensureViewForJob(slot) {
-  let rec = views.get(slot);
-  if (!rec) {
-    rec = createView(slot);
-    win.contentView.addChildView(rec.view);
-    layoutViews();
+async function ensureViewForJob(slot) {
+  setupSession(slot);
+  sendUi({ type: 'ensure-webview', slot });
+  const start = Date.now();
+  while (Date.now() - start < 15000) {
+    const rec = views.get(slot);
+    if (rec && rec.wc && !rec.wc.isDestroyed()) { rec.lastUsed = Date.now(); return rec; }
+    await sleep(250);
   }
-  rec.lastUsed = Date.now();
-  return rec;
+  throw new Error('webview not ready for slot ' + slot);
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function waitLoaded(wc, timeoutMs) {
@@ -487,8 +498,8 @@ async function runJob(job, occurrence, isCatchUp) {
   let result = 'ok';
   let attachWarning = '';
   try {
-    const rec = ensureViewForJob(slot);
-    const wc = rec.view.webContents;
+    const rec = await ensureViewForJob(slot);
+    const wc = rec.wc;
     if (job.target === 'url' && job.url) await wc.loadURL(job.url).catch(() => {});
     else if (job.target === 'new') {
       if (!/muse\.ai/i.test(wc.getURL())) await wc.loadURL(HOME_URL).catch(() => {});
@@ -519,8 +530,7 @@ async function runJob(job, occurrence, isCatchUp) {
   } finally {
     runningJobs.delete(slot);
     enforceWarmLimit();
-    layoutViews();
-  }
+    }
   const ok = result === 'ok';
   a.draft = null; // job prompt must not be captured/restored as a user draft
   config.runState[occId] = ok ? 'done' : 'failed';
@@ -657,7 +667,7 @@ async function attachFilesToComposer(wc, files) {
 function collectEntries() {
   const userData = app.getPath('userData');
   const entries = [];
-  const meta = { app: 'MuseLEHA Desktop', version: app.getVersion(), platform: 'win32', createdAt: new Date().toISOString() };
+  const meta = { app: 'MuseLEHA Desktop', version: require('./package.json').version, platform: 'win32', createdAt: new Date().toISOString() };
   entries.push({ name: 'meta.json', data: Buffer.from(JSON.stringify(meta, null, 1)) });
   entries.push({ name: 'museleha-config.json', data: Buffer.from(JSON.stringify(config, null, 1)) });
   const localState = path.join(userData, 'Local State');
@@ -686,13 +696,11 @@ async function flushAllSessions() {
       await ses.cookies.flushStore();
     } catch (_) {}
   }
-  for (const c of config.connectors) {
-    try {
-      const ses = session.fromPartition('persist:connector-' + c.id);
-      ses.flushStorageData();
-      await ses.cookies.flushStore();
-    } catch (_) {}
-  }
+  try {
+    const ses = session.fromPartition(VAULT_PARTITION);
+    ses.flushStorageData();
+    await ses.cookies.flushStore();
+  } catch (_) {}
 }
 async function doBackup(password) {
   const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '').replace(/(\d{8})(\d{4})/, '$1-$2');
@@ -704,9 +712,8 @@ async function doBackup(password) {
   if (canceled || !filePath) return { ok: false, canceled: true };
   // Close account views + flush so profile files are consistent.
   for (const slot of [...views.keys()]) destroyView(slot);
-  for (const cwin of [...connectorWindows.values()]) {
-    if (!cwin.isDestroyed()) cwin.close();
-  }
+  sendUi({ type: 'destroy-connector-webview' }); connectorOpenId = '';
+  await sleep(300);
   activeSlot = 0;
   await flushAllSessions();
   await sleep(500);
@@ -780,6 +787,7 @@ async function restoreApply() {
   if (!pendingRestore || !pendingRestore.extractDir) return { ok: false, error: 'Chưa chuẩn bị khôi phục.' };
   const userData = app.getPath('userData');
   for (const slot of [...views.keys()]) destroyView(slot);
+  sendUi({ type: 'destroy-connector-webview' }); connectorOpenId = '';
   activeSlot = 0;
   await flushAllSessions();
   await sleep(500);
@@ -806,9 +814,8 @@ async function restoreApply() {
   return { ok: true };
 }
 
-/* ---- Shared connectors ---- */
-const connectorWindows = new Map(); // connector id -> BrowserWindow
-const connectorPartition = (id) => 'persist:connector-' + id;
+/* ---- Shared connectors (one shared vault profile) ---- */
+const connectorPartition = () => VAULT_PARTITION;
 const findConnector = (id) => config.connectors.find((c) => c.id === id);
 function auditConnector(text) {
   config.connectorAudit = connectors.pushAudit(config.connectorAudit, text);
@@ -817,7 +824,7 @@ function auditConnector(text) {
 }
 async function refreshConnectorSession(connector) {
   try {
-    const ses = session.fromPartition(connectorPartition(connector.id));
+    const ses = session.fromPartition(VAULT_PARTITION);
     const cookies = await ses.cookies.get({ url: connector.url });
     connector.hasSession = cookies.length > 0;
     if (connector.hasSession) connector.connected = true;
@@ -825,41 +832,16 @@ async function refreshConnectorSession(connector) {
   saveConfig();
   pushState();
 }
+// Connectors open as a DOM overlay <webview> (persist:vault) inside
+// the main window; the renderer shows it above the account page.
 function openConnectorWindow(connector, actorLabel) {
-  const existing = connectorWindows.get(connector.id);
-  if (existing && !existing.isDestroyed()) {
-    existing.show();
-    existing.focus();
-    return { ok: true, alreadyOpen: true };
-  }
-  const ses = session.fromPartition(connectorPartition(connector.id));
-  ses.setUserAgent(cleanUA());
-  const cwin = new BrowserWindow({
-    width: 1180, height: 800, minWidth: 760, minHeight: 520,
-    title: connector.name + ' — Kết nối MuseLEHA',
-    icon: path.join(__dirname, 'icon.png'),
-    autoHideMenuBar: true,
-    webPreferences: {
-      partition: connectorPartition(connector.id),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
-  });
-  connectorWindows.set(connector.id, cwin);
+  setupVaultSession();
+  connectorOpenId = connector.id;
   connector.lastOpened = Date.now();
-  cwin.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/i.test(url)) cwin.loadURL(url).catch(() => {});
-    return { action: 'deny' };
-  });
-  cwin.on('closed', () => {
-    connectorWindows.delete(connector.id);
-    refreshConnectorSession(connector);
-    pushState();
-  });
-  cwin.loadURL(connector.url).catch(() => {});
+  saveConfig();
   auditConnector((actorLabel || 'Ha') + ' mở kết nối ' + connector.name);
-  return { ok: true };
+  return { ok: true, openInApp: true,
+    connector: { id: connector.id, name: connector.name, url: connector.url } };
 }
 
 function registerIpc() {
@@ -883,10 +865,12 @@ function registerIpc() {
       if (patch.settings.autoApprove) a.settings.autoApprove = patch.settings.autoApprove;
       if (patch.settings.autoApproveSilent !== undefined) a.settings.autoApproveSilent = !!patch.settings.autoApproveSilent;
       if (patch.settings.keepAlive !== undefined) a.settings.keepAlive = !!patch.settings.keepAlive;
+      if (patch.settings.zoom !== undefined) {
+        a.settings.zoom = Math.min(200, Math.max(50, Math.round(Number(patch.settings.zoom) || 100)));
+      }
     }
-    if (a.created && a.settings.keepAlive && !views.has(slot)) ensureViewForJob(slot);
+    if (a.created && a.settings.keepAlive && !views.has(slot)) ensureViewForJob(slot).catch(() => {});
     enforceWarmLimit();
-    layoutViews();
     saveConfig(true);
     injectAutomation(slot);
     pushState();
@@ -895,6 +879,7 @@ function registerIpc() {
   });
   const deleteAccount = async (_e, slot) => {
     destroyView(slot);
+    await sleep(350); // renderer removes the <webview> element first
     if (activeSlot === slot) activeSlot = 0;
     const ses = session.fromPartition(partitionOf(slot));
     await ses.clearStorageData();
@@ -914,7 +899,6 @@ function registerIpc() {
     saveConfig(true);
     const next = activeSlot ? 0 : lastUsedSlot();
     if (next) openAccount(next);
-    layoutViews();
     pushState();
     buildTrayMenu();
     return { ok: true };
@@ -924,14 +908,13 @@ function registerIpc() {
   ipcMain.handle('close-account', (_e, slot) => {
     destroyView(slot);
     if (activeSlot === slot) activeSlot = 0;
-    layoutViews();
     pushState();
     return { ok: true };
   });
   ipcMain.handle('nav', (_e, action) => {
     const rec = views.get(activeSlot);
-    if (!rec) return { ok: false };
-    const wc = rec.view.webContents;
+    if (!rec || !rec.wc || rec.wc.isDestroyed()) return { ok: false };
+    const wc = rec.wc;
     if (action === 'back' && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
     else if (action === 'forward' && wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
     else if (action === 'reload') wc.reload();
@@ -948,40 +931,85 @@ function registerIpc() {
     }
     return { ok: true, url: wc.getURL() };
   });
-  ipcMain.on('view-bounds', (_e, b) => {
-    if (!b || !(b.width > 50 && b.height > 50)) return;
-    if (b.sidebarWidth) layoutMeta.sidebarWidth = b.sidebarWidth;
-    layoutMeta.panelWidth = b.panelWidth || 0;
-    // A stale measure (viewport no longer matches the window, e.g.
-    // mid-maximize) is replaced by the computed bounds.
-    const [cw, ch] = win && !win.isDestroyed() ? win.getContentSize() : [0, 0];
-    const stale = b.viewport &&
-      (Math.abs(b.viewport.width - cw) > 2 || Math.abs(b.viewport.height - ch) > 2);
-    bounds = stale ? computeBounds()
-      : clampBounds({ x: b.x, y: b.y, width: b.width, height: b.height });
-    // Panel open: the web view must end before the panel starts.
-    if (layoutMeta.panelWidth > 0 && cw) {
-      const maxRight = cw - Math.round(layoutMeta.panelWidth);
-      if (bounds.x + bounds.width > maxRight) {
-        bounds = { ...bounds, width: Math.max(50, maxRight - bounds.x) };
+  ipcMain.on('webview-register', (_e, msg) => {
+    if (!msg) return;
+    const wc = webContents.fromId(Number(msg.id));
+    if (!wc || wc.isDestroyed()) return;
+    if (msg.kind === 'connector') {
+      setupVaultSession();
+      wc.setUserAgent(cleanUA());
+      if (!wc.__muselehaAttached) {
+        wc.__muselehaAttached = true;
+        wc.setWindowOpenHandler(({ url }) => {
+          if (/^https?:/i.test(url)) wc.loadURL(url).catch(() => {});
+          else if (/^(mailto|tel):/i.test(url)) shell.openExternal(url);
+          return { action: 'deny' };
+        });
+        wc.on('context-menu', (_ev, params) => {
+          const items = [];
+          if (params.linkURL) items.push(
+            { label: 'Open link in browser', click: () => shell.openExternal(params.linkURL) },
+            { label: 'Copy link', click: () => require('electron').clipboard.writeText(params.linkURL) },
+            { type: 'separator' });
+          if (params.isEditable) items.push({ role: 'cut' }, { role: 'copy' }, { role: 'paste' });
+          else if (params.selectionText) items.push({ role: 'copy' });
+          items.push({ role: 'selectAll' }, { label: 'Reload', click: () => wc.reload() });
+          Menu.buildFromTemplate(items).popup({ window: win });
+        });
       }
+      return;
     }
-    layoutViews();
+    const slot = Number(msg.slot);
+    if (!account(slot)) return;
+    if (msg.tabId) tabWc.set(slot + ':' + msg.tabId, wc);
+    if (msg.active !== false) views.set(slot, { wc, lastUsed: Date.now() });
+    attachWebContents(slot, wc);
+    enforceWarmLimit();
+    pushState();
   });
-  // Dialogs and menus are DOM; the native account view would cover
-  // them, so it is hidden (never reloaded) while an overlay is open.
-  ipcMain.on('view-overlay', (_e, open) => {
-    overlayOpen = !!open;
-    layoutViews();
+  ipcMain.on('set-active-tab', (_e, msg) => {
+    if (!msg) return;
+    const slot = Number(msg.slot);
+    const wc = tabWc.get(slot + ':' + msg.tabId);
+    if (wc && !wc.isDestroyed()) {
+      views.set(slot, { wc, lastUsed: Date.now() });
+      injectAutomation(slot);
+      sendUi({ type: 'nav-state', slot, url: wc.getURL(),
+        canBack: wc.navigationHistory.canGoBack(),
+        canForward: wc.navigationHistory.canGoForward() });
+    }
+  });
+  ipcMain.handle('save-tabs', (_e, slot, tabs, activeTabId) => {
+    const a = account(Number(slot));
+    if (!a) return { ok: false };
+    a.tabs = (Array.isArray(tabs) ? tabs : []).slice(0, 30).map((t) => ({
+      id: String(t.id || ''), url: String(t.url || '').slice(0, 2000),
+      title: String(t.title || '').slice(0, 200),
+    })).filter((t) => t.id);
+    a.activeTabId = String(activeTabId || '');
+    saveConfig();
+    return { ok: true };
+  });
+  ipcMain.on('connector-view-closed', (_e, id) => {
+    if (connectorOpenId === id) connectorOpenId = '';
+    const c = findConnector(id);
+    if (c) refreshConnectorSession(c);
+    pushState();
   });
   ipcMain.handle('save-settings', (_e, patch) => {
     config.settings = { ...config.settings, ...patch };
     nativeTheme.themeSource = ['light', 'dark'].includes(config.settings.theme)
       ? config.settings.theme : 'system';
+    config.settings.uiScale = [80, 90, 100, 110, 125, 150]
+      .includes(Number(config.settings.uiScale)) ? Number(config.settings.uiScale) : 100;
+    // UI scale is applied to the app chrome only (renderer CSS zoom
+    // on sidebar/tabstrip/toolbar/panel). Zooming the host page would
+    // shrink the layout viewport and leave the guest page not filling
+    // the window frame, so the host zoom factor stays at 1.
+    if (win && !win.isDestroyed()) win.webContents.setZoomFactor(1);
     saveConfig(true);
     applyLoginItem();
     enforceWarmLimit();
-    layoutViews();
     pushState();
     return { ok: true };
   });
@@ -1105,16 +1133,16 @@ function registerIpc() {
   ipcMain.handle('connector-delete', async (_e, id) => {
     const c = findConnector(id);
     if (!c) return { ok: false, error: 'Không tìm thấy kết nối.' };
-    const cwin = connectorWindows.get(id);
-    if (cwin && !cwin.isDestroyed()) cwin.close();
-    connectorWindows.delete(id);
-    const ses = session.fromPartition(connectorPartition(id));
-    await ses.clearStorageData();
-    await ses.clearCache();
+    if (connectorOpenId === id) {
+      connectorOpenId = '';
+      sendUi({ type: 'destroy-connector-webview' });
+    }
+    // The vault profile is shared by all connectors, so deleting one
+    // connector does not wipe the shared session.
     config.connectors = config.connectors.filter((x) => x.id !== id);
     config.connectorRequests = config.connectorRequests.filter((r) => r.connectorId !== id);
     config.connectorGrants = config.connectorGrants.filter((g) => g.connectorId !== id);
-    auditConnector('Xoá kết nối ' + c.name + ' (đã xoá phiên đăng nhập)');
+    auditConnector('Xoá kết nối ' + c.name);
     return { ok: true };
   });
   ipcMain.handle('connector-open', (_e, id, forSlot) => {
@@ -1242,8 +1270,10 @@ function registerIpc() {
     return { ok: true };
   });
 
-  ipcMain.on('page-event', (_e, ev) => {
-    if (!ev || !ev.slot) return;
+  ipcMain.on('page-event', (e, ev) => {
+    if (!ev) return;
+    ev.slot = slotByWcId(e.sender.id) || ev.slot;
+    if (!ev.slot || !account(ev.slot)) return;
     const a = account(ev.slot);
     if (ev.type === 'seen-url') markSeen(ev.slot, ev.data.url);
     else if (ev.type === 'draft') {
@@ -1255,7 +1285,7 @@ function registerIpc() {
       const rec = views.get(ev.slot);
       if (rec) {
         if (ev.data.filename) pendingDownloadNames.set(ev.data.url, ev.data.filename);
-        rec.view.webContents.downloadURL(ev.data.url);
+        rec.wc.downloadURL(ev.data.url);
       }
     } else if (ev.type === 'auto-approve') {
       addLog('approve', { slot: ev.slot, account: a.name, label: ev.data.label,
@@ -1296,7 +1326,7 @@ function buildTrayMenu() {
 }
 function createWindow(startHidden) {
   win = new BrowserWindow({
-    width: 1280, height: 820, minWidth: 760, minHeight: 520,
+    width: 1280, height: 820, useContentSize: true, minWidth: 480, minHeight: 400, resizable: true, maximizable: true, minimizable: true, fullscreenable: true,
     title: 'MuseLEHA — by Le Ha',
     icon: path.join(__dirname, 'icon.png'),
     show: !startHidden,
@@ -1304,24 +1334,19 @@ function createWindow(startHidden) {
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#0F1117' : '#F5F6FA',
     webPreferences: {
       preload: path.join(__dirname, 'preload-ui.js'),
+      webviewTag: true,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
     },
   });
   win.loadFile(path.join(__dirname, 'index.html'));
-  const relayout = () => {
-    bounds = computeBounds();
-    layoutViews();
-    sendUi({ type: 'layout-request' });
-    setTimeout(() => { bounds = computeBounds(); layoutViews(); }, 120);
-  };
-  win.on('resize', relayout);
-  win.on('maximize', relayout);
-  win.on('unmaximize', relayout);
-  win.on('restore', relayout);
-  win.on('enter-full-screen', relayout);
-  win.on('leave-full-screen', relayout);
+  win.webContents.once('did-finish-load', () => {
+    win.webContents.setZoomFactor(1); // chrome-only UI scale, see above
+  });
+  // Standard resizable frame + DOM layout: Windows Snap (drag to
+  // edge, Win+Arrow, half/quarter), multi-monitor and DPI scaling
+  // need no native-view relayout code.
   win.on('close', (e) => {
     if (!quitting && config.settings.closeToTray) {
       e.preventDefault();
@@ -1332,12 +1357,13 @@ function createWindow(startHidden) {
     if (input.type !== 'keyDown') return;
     const mod = input.control || input.meta;
     if (mod && input.key.toLowerCase() === 'f') { e.preventDefault(); sendUi({ type: 'find-open' }); }
-    if (mod && input.key.toLowerCase() === 'r') { e.preventDefault(); const r = views.get(activeSlot); if (r) r.view.webContents.reload(); }
-    if (input.alt && input.key === 'ArrowLeft') { const r = views.get(activeSlot); if (r && r.view.webContents.navigationHistory.canGoBack()) r.view.webContents.navigationHistory.goBack(); }
-    if (input.alt && input.key === 'ArrowRight') { const r = views.get(activeSlot); if (r && r.view.webContents.navigationHistory.canGoForward()) r.view.webContents.navigationHistory.goForward(); }
+    if (mod && input.key.toLowerCase() === 'r') { e.preventDefault(); const r = views.get(activeSlot); if (r && r.wc && !r.wc.isDestroyed()) r.wc.reload(); }
+    if (input.alt && input.key === 'ArrowLeft') { const r = views.get(activeSlot); if (r && r.wc && !r.wc.isDestroyed() && r.wc.navigationHistory.canGoBack()) r.wc.navigationHistory.goBack(); }
+    if (input.alt && input.key === 'ArrowRight') { const r = views.get(activeSlot); if (r && r.wc && !r.wc.isDestroyed() && r.wc.navigationHistory.canGoForward()) r.wc.navigationHistory.goForward(); }
   });
 }
 app.whenReady().then(() => {
+  migratePartitions();
   loadConfig();
   registerIpc();
   const startHidden = process.argv.includes('--hidden') || config.settings.startMinimized && process.argv.includes('--hidden');
@@ -1354,9 +1380,8 @@ app.whenReady().then(() => {
     const last = lastUsedSlot();
     if (last) openAccount(last);
     for (const a of config.accounts) {
-      if (a.created && a.settings.keepAlive && !views.has(a.slot)) ensureViewForJob(a.slot);
+      if (a.created && a.settings.keepAlive && !views.has(a.slot)) ensureViewForJob(a.slot).catch(() => {});
     }
-    layoutViews();
     pushState();
   });
   schedulerTimer = setInterval(schedulerTick, 20000);
