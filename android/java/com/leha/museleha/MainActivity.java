@@ -1,0 +1,1052 @@
+/*
+ * MuseLEHA - Copyright Le Ha
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package com.leha.museleha;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.ActivityManager;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.PowerManager;
+import android.provider.Settings;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Launcher + main-process host for backup/restore/general settings.
+ * No home grid: launching the app goes straight to the last account.
+ * This process never creates a WebView.
+ */
+public class MainActivity extends Activity {
+    public static final String EXTRA_ACTION = "action";
+    public static final String EXTRA_SLOT = "slot";
+    public static final String EXTRA_RETURN_SLOT = "returnSlot";
+
+    private static final int REQ_BACKUP_CREATE = 51;
+    private static final int REQ_RESTORE_OPEN = 52;
+    private static final int REQ_AUTOBACKUP_TREE = 54;
+
+    private char[] pendingBackupPassword;
+    private AlertDialog progressDialog;
+    private TextView progressText;
+    private int returnSlot;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        Ui.applyWindowChrome(this);
+        Notify.ensureChannels(this);
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 53);
+        }
+        Scheduler.scheduleAll(this);
+        handleIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIntent(intent);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        Scheduler.checkMissed(this);
+        Scheduler.scheduleAutoBackup(this);
+        // Re-lock when returning to an already-open settings shell.
+        if (shellBody != null) AppLock.check(this, null);
+    }
+
+    @Override
+    protected void onPause() {
+        AppLock.onPaused();
+        super.onPause();
+    }
+
+    private void handleIntent(final Intent intent) {
+        AppLock.check(this, () -> handleIntentUnlocked(intent));
+    }
+
+    private void handleIntentUnlocked(Intent intent) {
+        String action = intent != null ? intent.getStringExtra(EXTRA_ACTION) : null;
+        returnSlot = intent != null ? intent.getIntExtra(EXTRA_RETURN_SLOT, 0) : 0;
+        if (action == null) {
+            routeToAccount();
+            finish();
+            return;
+        }
+        switch (action) {
+            case "backup":
+                showShell("Sao lưu");
+                startBackupFlow();
+                break;
+            case "restore":
+                showShell("Khôi phục");
+                startRestoreFlow();
+                break;
+            case "settings":
+                showSettings();
+                break;
+            case "about":
+                showShell("Giới thiệu");
+                showAbout();
+                break;
+            case "deleteAccount": {
+                int slot = intent.getIntExtra(EXTRA_SLOT, 0);
+                showShell("Xoá tài khoản");
+                if (slot >= 1 && slot <= Store.SLOTS) {
+                    doDeleteAccount(Store.loadAccount(this, slot));
+                } else {
+                    finish();
+                }
+                break;
+            }
+            case "delete": {
+                int slot = intent.getIntExtra(EXTRA_SLOT, 0);
+                showShell("Xoá dữ liệu");
+                if (slot >= 1 && slot <= Store.SLOTS) {
+                    doDeleteData(Store.loadAccount(this, slot));
+                } else {
+                    finish();
+                }
+                break;
+            }
+            default:
+                routeToAccount();
+                finish();
+                break;
+        }
+    }
+
+    /** Straight into the last-used account (first run: account 1). */
+    private void routeToAccount() {
+        List<Store.Account> accounts = Store.loadAccounts(this);
+        int last = Store.lastSlot(this);
+        Store.Account target = null;
+        for (Store.Account a : accounts) {
+            if (a.slot == last && a.used()) target = a;
+        }
+        if (target == null) {
+            for (Store.Account a : accounts) {
+                if (a.used()) { target = a; break; }
+            }
+        }
+        if (target == null) {
+            target = accounts.get(0);
+            target.name = "Muse 1";
+            target.createdAt = System.currentTimeMillis();
+            Store.saveAccount(this, target);
+        }
+        Store.openSlot(this, target.slot);
+    }
+
+    private void returnToAccount() {
+        if (returnSlot >= 1 && returnSlot <= Store.SLOTS
+                && Store.loadAccount(this, returnSlot).used()) {
+            Store.openSlot(this, returnSlot);
+            finish();
+        } else {
+            routeToAccount();
+            finish();
+        }
+    }
+
+    // ---------- shell / settings UI ----------
+
+    private LinearLayout shellBody;
+
+    private void showShell(String title) {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Ui.bg(this));
+        root.addView(header(title));
+        shellBody = new LinearLayout(this);
+        shellBody.setOrientation(LinearLayout.VERTICAL);
+        root.addView(shellBody, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        setContentView(root);
+    }
+
+    private View header(String title) {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(Ui.dp(this, 8), Ui.dp(this, 8),
+                Ui.dp(this, 8), Ui.dp(this, 4));
+        bar.addView(Ui.iconButton(this, R.drawable.ic_arrow_left, "Quay lại",
+                Ui.text(this), v -> finish()));
+        bar.addView(Ui.logo(this, 32));
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setPadding(Ui.dp(this, 10), 0, 0, 0);
+        TextView t = Ui.label(this, title, 19, Ui.text(this), true);
+        t.setSingleLine(true);
+        texts.addView(t);
+        TextView sub = Ui.label(this, "MuseLEHA · by Le Ha", 11,
+                Ui.muted(this), false);
+        sub.setSingleLine(true);
+        texts.addView(sub);
+        bar.addView(texts, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bar.addView(Ui.iconButton(this,
+                Ui.night(this) ? R.drawable.ic_sun : R.drawable.ic_moon,
+                Ui.night(this) ? "Sáng" : "Tối", Ui.text(this), v -> {
+                    Ui.toggleTheme(this);
+                    recreate();
+                }));
+        return bar;
+    }
+
+    private void showSettings() {
+        showShell("Cài đặt chung");
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(0, 0, 0, Ui.dp(this, 24));
+
+        content.addView(Ui.groupTitle(this, Ui.night(this)
+                ? R.drawable.ic_sun : R.drawable.ic_moon, "Hiển thị"));
+        LinearLayout display = Ui.card(this);
+        display.addView(Ui.row(this, Ui.night(this) ? R.drawable.ic_moon
+                        : R.drawable.ic_sun,
+                "Giao diện tối", Ui.night(this) ? "Đang bật" : "Đang tắt",
+                Ui.toggle(this, Ui.night(this), v -> {
+                    Ui.toggleTheme(this);
+                    recreate();
+                }), null));
+        content.addView(display);
+
+        content.addView(Ui.groupTitle(this, R.drawable.ic_users, "Tự động"));
+        LinearLayout auto = Ui.card(this);
+        auto.addView(Ui.menuRow(this, R.drawable.ic_users,
+                "Team Muse điều phối", null, v -> openTeam()));
+        content.addView(auto);
+
+        content.addView(Ui.groupTitle(this, R.drawable.ic_folder, "Dữ liệu"));
+        LinearLayout data = Ui.card(this);
+        data.addView(Ui.menuRow(this, R.drawable.ic_save, "Sao lưu",
+                null, v -> startBackupFlow()));
+        data.addView(Ui.divider(this));
+        data.addView(Ui.menuRow(this, R.drawable.ic_restore, "Khôi phục",
+                null, v -> startRestoreFlow()));
+        data.addView(Ui.divider(this));
+        data.addView(Ui.menuRow(this, R.drawable.ic_trash, "Xoá bộ nhớ đệm",
+                null, v -> confirmClearCache()));
+        content.addView(data);
+
+        content.addView(Ui.groupTitle(this, R.drawable.ic_user, "Tài khoản"));
+        LinearLayout accounts = Ui.card(this);
+        accounts.addView(Ui.row(this, R.drawable.ic_layers,
+                "Giữ sẵn khi chuyển", null,
+                Ui.valueChevron(this, String.valueOf(Store.warmLimit(this))),
+                v -> chooseWarmLimit()));
+        accounts.addView(Ui.divider(this));
+        accounts.addView(Ui.row(this, R.drawable.ic_power, "Đóng tất cả",
+                null, Ui.valueChevron(this, null), v -> {
+                    closeAllAccountProcesses();
+                    Toast.makeText(this, "Đã đóng tất cả", Toast.LENGTH_SHORT).show();
+                    finish();
+                }, true));
+        content.addView(accounts);
+
+        content.addView(Ui.groupTitle(this, R.drawable.ic_shield, "Bảo mật"));
+        LinearLayout security = Ui.card(this);
+        boolean lockOn = AppLock.enabled(this);
+        security.addView(Ui.row(this, R.drawable.ic_lock, "Khoá ứng dụng",
+                lockOn ? null : "PIN, tuỳ chọn vân tay/khuôn mặt",
+                Ui.toggle(this, lockOn, v -> toggleLock(v)), null));
+        if (lockOn) {
+            security.addView(Ui.divider(this));
+            security.addView(Ui.menuRow(this, R.drawable.ic_key,
+                    "Đổi mã PIN", null,
+                    v -> AppLock.confirmPin(this,
+                            () -> AppLock.setPinDialog(this, this::showSettings))));
+            security.addView(Ui.divider(this));
+            security.addView(Ui.row(this, R.drawable.ic_fingerprint,
+                    "Vân tay / khuôn mặt", null,
+                    Ui.toggle(this, AppLock.biometricWanted(this), v -> {
+                        Store.putSetting(this, "lockBiometric", v);
+                        if (v && !AppLock.biometricAvailable(this)) {
+                            Toast.makeText(this,
+                                    "Máy chưa sẵn sàng sinh trắc học, vẫn dùng PIN",
+                                    Toast.LENGTH_LONG).show();
+                        }
+                    }), null));
+            security.addView(Ui.divider(this));
+            security.addView(Ui.row(this, R.drawable.ic_clock,
+                    "Khoá lại sau", null,
+                    Ui.valueChevron(this, lockTimeoutLabel()),
+                    v -> chooseLockTimeout()));
+        }
+        content.addView(security);
+
+        content.addView(Ui.groupTitle(this, R.drawable.ic_archive,
+                "Sao lưu tự động"));
+        LinearLayout autoBackup = Ui.card(this);
+        boolean abOn = Store.settingBool(this, "autoBackupEnabled", false);
+        autoBackup.addView(Ui.row(this, R.drawable.ic_archive,
+                "Bật sao lưu tự động", "Không mã hoá, chọn thư mục riêng",
+                Ui.toggle(this, abOn, v -> {
+                    Store.putSetting(this, "autoBackupEnabled", v);
+                    if (v && AutoBackup.treeUri(this).isEmpty()) {
+                        pickAutoBackupFolder();
+                    }
+                    Scheduler.scheduleAutoBackup(this);
+                    showSettings();
+                }), null));
+        autoBackup.addView(Ui.divider(this));
+        autoBackup.addView(Ui.menuRow(this, R.drawable.ic_folder,
+                "Thư mục lưu", AutoBackup.folderLabel(this),
+                v -> pickAutoBackupFolder()));
+        autoBackup.addView(Ui.divider(this));
+        autoBackup.addView(Ui.row(this, R.drawable.ic_calendar, "Tần suất",
+                null,
+                Ui.valueChevron(this, AutoBackup.frequency(this) == 0
+                        ? "Hằng ngày 02:00" : "Chủ nhật 02:00"),
+                v -> chooseAutoBackupFrequency()));
+        autoBackup.addView(Ui.divider(this));
+        autoBackup.addView(Ui.row(this, R.drawable.ic_layers, "Giữ lại",
+                null,
+                Ui.valueChevron(this, AutoBackup.keepCount(this) + " bản"),
+                v -> chooseAutoBackupKeep()));
+        autoBackup.addView(Ui.divider(this));
+        long abLast = AutoBackup.lastRun(this);
+        String abSub = abLast > 0
+                ? new SimpleDateFormat("dd/MM HH:mm", Locale.getDefault())
+                        .format(new Date(abLast)) + " · " + AutoBackup.lastResult(this)
+                : "Chưa chạy lần nào";
+        autoBackup.addView(Ui.menuRow(this, R.drawable.ic_play,
+                "Sao lưu ngay", abSub, v -> runAutoBackupNow()));
+        content.addView(autoBackup);
+
+        content.addView(Ui.groupTitle(this, R.drawable.ic_shield, "Quyền"));
+        LinearLayout perms = Ui.card(this);
+        boolean exact = Build.VERSION.SDK_INT < 31 || Scheduler.canExact(this);
+        perms.addView(Ui.row(this, R.drawable.ic_bell, "Báo thức chính xác",
+                null,
+                Ui.valueChevron(this, exact ? "Đã cấp" : "Chưa cấp"),
+                v -> {
+                    if (!exact) openExactAlarmSettings();
+                }));
+        perms.addView(Ui.divider(this));
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        boolean batteryOk = pm != null
+                && pm.isIgnoringBatteryOptimizations(getPackageName());
+        perms.addView(Ui.row(this, R.drawable.ic_battery, "Tối ưu pin",
+                null,
+                Ui.valueChevron(this, batteryOk ? "Đã tắt" : "Đang bật"),
+                v -> {
+                    if (!batteryOk) openBatterySettings();
+                }));
+        content.addView(perms);
+
+        content.addView(Ui.groupTitle(this, R.drawable.ic_info, "Ứng dụng"));
+        LinearLayout app = Ui.card(this);
+        app.addView(Ui.row(this, R.drawable.ic_info, "Giới thiệu", null,
+                Ui.valueChevron(this, "1.7.5"), v -> showAbout()));
+        content.addView(app);
+
+        scroll.addView(content);
+        shellBody.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+    }
+
+    /** Team Muse coordination screen (built by the Team agent). */
+    private void openTeam() {
+        Store.touchInternalNav(this);
+        Intent i = new Intent();
+        i.setClassName(getPackageName(), "com.leha.museleha.TeamActivity");
+        if (returnSlot >= 1) i.putExtra("slot", returnSlot);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(i);
+        } catch (Exception e) {
+            Toast.makeText(this, "Chưa mở được Team Muse điều phối",
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void toggleLock(boolean on) {
+        if (on) {
+            if (AppLock.hasPin(this)) {
+                Store.putSetting(this, "lockEnabled", true);
+                showSettings();
+            } else {
+                AppLock.setPinDialog(this, this::showSettings);
+                // Toggle visual resets on rebuild if user cancels.
+                showSettings();
+            }
+        } else {
+            AppLock.confirmPin(this, () -> {
+                AppLock.clearPin(this);
+                showSettings();
+            });
+            showSettings();
+        }
+    }
+
+    private String lockTimeoutLabel() {
+        int m = AppLock.timeoutMinutes(this);
+        return m == 0 ? "Ngay khi rời app" : m + " phút";
+    }
+
+    private void chooseLockTimeout() {
+        final int[] options = {0, 1, 5, 15};
+        String[] labels = {"Ngay khi rời app", "1 phút", "5 phút", "15 phút"};
+        int checked = 1;
+        for (int i = 0; i < options.length; i++) {
+            if (options[i] == AppLock.timeoutMinutes(this)) checked = i;
+        }
+        int[] icons = new int[labels.length];
+        java.util.Arrays.fill(icons, R.drawable.ic_clock);
+        Ui.choiceSheet(this, R.drawable.ic_clock, "Khoá lại sau",
+                labels, icons, checked, which -> {
+                    Store.putSetting(this, "lockTimeoutMin", options[which]);
+                    showSettings();
+                });
+    }
+
+    private void pickAutoBackupFolder() {
+        Store.touchInternalNav(this);
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        try {
+            startActivityForResult(intent, REQ_AUTOBACKUP_TREE);
+        } catch (Exception e) {
+            Toast.makeText(this, "Không mở được trình chọn thư mục",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void chooseAutoBackupFrequency() {
+        String[] labels = {"Hằng ngày 02:00", "Chủ nhật 02:00"};
+        int[] icons = {R.drawable.ic_calendar, R.drawable.ic_calendar};
+        Ui.choiceSheet(this, R.drawable.ic_calendar, "Tần suất sao lưu",
+                labels, icons, AutoBackup.frequency(this), which -> {
+                    Store.putSetting(this, "autoBackupFreq", which);
+                    Scheduler.scheduleAutoBackup(this);
+                    showSettings();
+                });
+    }
+
+    private void chooseAutoBackupKeep() {
+        final int[] options = {3, 5, 10};
+        String[] labels = {"3 bản", "5 bản", "10 bản"};
+        int checked = 1;
+        for (int i = 0; i < options.length; i++) {
+            if (options[i] == AutoBackup.keepCount(this)) checked = i;
+        }
+        int[] icons = new int[labels.length];
+        java.util.Arrays.fill(icons, R.drawable.ic_archive);
+        Ui.choiceSheet(this, R.drawable.ic_archive, "Giữ lại",
+                labels, icons, checked, which -> {
+                    Store.putSetting(this, "autoBackupKeep", options[which]);
+                    showSettings();
+                });
+    }
+
+    private void runAutoBackupNow() {
+        if (AutoBackup.treeUri(this).isEmpty()) {
+            pickAutoBackupFolder();
+            return;
+        }
+        showProgress("Đang sao lưu tự động…");
+        new Thread(() -> {
+            String result = AutoBackup.runNow(this);
+            runOnUiThread(() -> {
+                hideProgress();
+                Toast.makeText(this, result, Toast.LENGTH_LONG).show();
+                showSettings();
+            });
+        }).start();
+    }
+
+    private void openExactAlarmSettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (Exception e) {
+            Toast.makeText(this, "Không mở được cài đặt", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void openBatterySettings() {
+        try {
+            startActivity(new Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (Exception e) {
+            Toast.makeText(this, "Không mở được cài đặt", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void chooseWarmLimit() {
+        final int[] options = {1, 2, 3, 5, 15};
+        String[] labels = {"1 tài khoản", "2 tài khoản", "3 tài khoản",
+                "5 tài khoản", "15 tài khoản"};
+        int checked = 2;
+        for (int i = 0; i < options.length; i++) {
+            if (options[i] == Store.warmLimit(this)) checked = i;
+        }
+        int[] icons = new int[labels.length];
+        java.util.Arrays.fill(icons, R.drawable.ic_layers);
+        Ui.choiceSheet(this, R.drawable.ic_layers, "Giữ sẵn khi chuyển",
+                labels, icons, checked, which -> {
+                    Store.setWarmLimit(this, options[which]);
+                    showSettings();
+                });
+    }
+
+    private void confirmClearCache() {
+        Ui.confirm(this, R.drawable.ic_trash, "Xoá bộ nhớ đệm?",
+                "Đăng nhập vẫn được giữ.",
+                R.drawable.ic_trash, "Xoá bộ nhớ đệm", true, () -> {
+                    showProgress("Đang xoá…");
+                    new Thread(() -> {
+                        forceCloseAllAccountProcesses();
+                        sleep(900);
+                        Backup.clearAllCaches(this);
+                        restartKeepAliveAccounts();
+                        runOnUiThread(() -> {
+                            hideProgress();
+                            Toast.makeText(this, "Đã xoá bộ nhớ đệm",
+                                    Toast.LENGTH_SHORT).show();
+                            returnToAccount();
+                        });
+                    }).start();
+                });
+    }
+
+    private void showAbout() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.addView(Ui.logo(this, 56));
+        TextView name = Ui.label(this, "MuseLEHA 1.7.5", 17,
+                Ui.text(this), true);
+        name.setGravity(Gravity.CENTER);
+        name.setPadding(0, Ui.dp(this, 10), 0, 0);
+        box.addView(name);
+        TextView desc = Ui.label(this,
+                "15 tài khoản Muse, 1 tài khoản = 1 Muse, avatar trên "
+                        + "đầu để chuyển nhanh, Đội Muse phối hợp tự order "
+                        + "việc và kiểm chéo.\n\nby Le Ha",
+                14, Ui.muted(this), false);
+        desc.setGravity(Gravity.CENTER);
+        desc.setEllipsize(null);
+        desc.setPadding(0, Ui.dp(this, 8), 0, 0);
+        box.addView(desc);
+        Ui.sheet(this, R.drawable.ic_info, "Giới thiệu", null, box,
+                java.util.Collections.singletonList(
+                        new Ui.Action(R.drawable.ic_check, "Đóng",
+                                true, false, () -> {
+                    // From the menu the shell is empty: go back.
+                    if (shellBody != null
+                            && shellBody.getChildCount() == 0) finish();
+                }))).setOnCancelListener(d -> {
+                    if (shellBody != null
+                            && shellBody.getChildCount() == 0) finish();
+                });
+    }
+
+    /**
+     * Delete an account entirely (1.7.4): profile/login, avatar, state,
+     * schedules and settings of the slot are removed and the slot is
+     * freed for +Add reuse. Deleting the active account moves to
+     * another account; deleting the last one keeps one fresh empty
+     * slot (same slot, cleared, ready to sign in again).
+     */
+    private void doDeleteAccount(final Store.Account a) {
+        final String name = a.displayName();
+        final int slot = a.slot;
+        java.util.List<Integer> used = new java.util.ArrayList<>();
+        for (Store.Account x : Store.loadAccounts(this)) {
+            if (x.used()) used.add(x.slot);
+        }
+        final int fallback = DeleteLogic.fallbackSlot(used, slot);
+        final boolean last = DeleteLogic.isLastAccount(used, slot);
+        showProgress("Đang xoá tài khoản…");
+        new Thread(() -> {
+            a.keepAlive = false;
+            Store.saveAccount(this, a);
+            Scheduler.stopKeepAlive(this, slot);
+            for (Jobs.Job j : Jobs.forSlot(this, slot)) {
+                Scheduler.cancel(this, j);
+            }
+            Store.sendCloseSlot(this, slot);
+            Store.removeFromOpenOrder(this, slot);
+            sleep(900);
+            killAccountProcesses();
+            sleep(300);
+            Backup.deleteRecursively(Store.profileDir(this, slot));
+            Store.avatarFile(this, slot).delete();
+            Store.deleteState(this, slot);
+            Jobs.deleteForSlot(this, slot);
+            AutoLog.clear(this, slot);
+            TeamStore.pauseForDeletedSlot(this, slot);
+            VaultStore.Data vd = VaultStore.load(this);
+            VaultStore.removeSlot(vd, slot, fallback);
+            VaultStore.save(this, vd);
+            Store.resetAccount(a);
+            if (last) {
+                // Keep one empty slot so the app always opens somewhere.
+                a.name = "Muse 1";
+                a.createdAt = System.currentTimeMillis();
+            }
+            Store.saveAccount(this, a);
+            Store.setLastSlot(this, last ? slot : fallback);
+            runOnUiThread(() -> {
+                hideProgress();
+                Toast.makeText(this, "Đã xoá tài khoản " + name,
+                        Toast.LENGTH_LONG).show();
+                Store.openSlot(this, last ? slot : fallback);
+                finish();
+            });
+        }).start();
+    }
+
+    private void doDeleteData(final Store.Account a) {
+        showProgress("Đang xoá…");
+        new Thread(() -> {
+            a.keepAlive = false;
+            Store.saveAccount(this, a);
+            Scheduler.stopKeepAlive(this, a.slot);
+            Store.sendCloseSlot(this, a.slot);
+            Store.removeFromOpenOrder(this, a.slot);
+            sleep(900);
+            killAccountProcesses();
+            sleep(300);
+            Backup.deleteRecursively(Store.profileDir(this, a.slot));
+            Store.avatarFile(this, a.slot).delete();
+            a.note = "";
+            Store.saveAccount(this, a);
+            Store.deleteState(this, a.slot);
+            Jobs.deleteForSlot(this, a.slot);
+            AutoLog.clear(this, a.slot);
+            runOnUiThread(() -> {
+                hideProgress();
+                Toast.makeText(this, "Đã xoá dữ liệu " + a.displayName(),
+                        Toast.LENGTH_SHORT).show();
+                returnToAccount();
+            });
+        }).start();
+    }
+
+    // ---------- process control ----------
+
+    private void closeAllAccountProcesses() {
+        Store.sendCloseAll(this, false);
+        killAccountProcesses();
+    }
+
+    private void forceCloseAllAccountProcesses() {
+        Store.sendCloseAll(this, true);
+        killAccountProcesses();
+    }
+
+    private void restartKeepAliveAccounts() {
+        for (Store.Account acc : Store.loadAccounts(this)) {
+            if (acc.keepAlive && acc.used()) {
+                Scheduler.startKeepAlive(this, acc.slot);
+            }
+        }
+    }
+
+    private void killAccountProcesses() {
+        try {
+            ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+            if (am != null) am.killBackgroundProcesses(getPackageName());
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static void sleep(long ms) {
+        try { Thread.sleep(ms); } catch (InterruptedException ignored) {}
+    }
+
+    // ---------- progress ----------
+
+    private void showProgress(String text) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.HORIZONTAL);
+        box.setGravity(Gravity.CENTER_VERTICAL);
+        int p = Ui.dp(this, 20);
+        box.setPadding(p, p, p, p);
+        box.addView(new ProgressBar(this));
+        progressText = Ui.label(this, text, 15, Ui.text(this), false);
+        progressText.setPadding(Ui.dp(this, 16), 0, 0, 0);
+        box.addView(progressText);
+        progressDialog = new AlertDialog.Builder(this)
+                .setView(box)
+                .setCancelable(false)
+                .create();
+        progressDialog.show();
+    }
+
+    private void setProgressText(String text) {
+        runOnUiThread(() -> {
+            if (progressText != null) progressText.setText(text);
+        });
+    }
+
+    private void hideProgress() {
+        if (progressDialog != null) {
+            progressDialog.dismiss();
+            progressDialog = null;
+            progressText = null;
+        }
+    }
+
+    private LinearLayout dialogBox(View... views) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        for (View v : views) box.addView(v);
+        return box;
+    }
+
+    // ---------- backup ----------
+
+    private void startBackupFlow() {
+        final EditText pw = new EditText(this);
+        pw.setHint("Mật khẩu (trống = không mã hoá)");
+        pw.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        Ui.styleInput(this, pw);
+        final EditText pw2 = new EditText(this);
+        pw2.setHint("Nhập lại mật khẩu");
+        pw2.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        Ui.styleInput(this, pw2);
+        LinearLayout warnRow = new LinearLayout(this);
+        warnRow.setOrientation(LinearLayout.HORIZONTAL);
+        warnRow.setGravity(Gravity.CENTER_VERTICAL);
+        warnRow.addView(Ui.iconTile(this, R.drawable.ic_shield,
+                Ui.warning(this), Ui.surfaceMuted(this)));
+        TextView warn = Ui.label(this,
+                "Tệp chứa phiên đăng nhập. Nên đặt mật khẩu.",
+                13, Ui.muted(this), false);
+        warn.setEllipsize(null);
+        warnRow.addView(warn, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Ui.sheet(this, R.drawable.ic_save, "Sao lưu", null,
+                dialogBox(warnRow, pw, pw2), java.util.Arrays.asList(
+                        new Ui.Action(R.drawable.ic_x, "Huỷ", false, false,
+                                this::finishIfShellEmpty),
+                        Ui.primary(R.drawable.ic_save, "Tiếp tục sao lưu", () -> {
+                    String p1 = pw.getText().toString();
+                    if (!p1.equals(pw2.getText().toString())) {
+                        Toast.makeText(this, "Mật khẩu không khớp",
+                                Toast.LENGTH_LONG).show();
+                        finishIfShellEmpty();
+                        return;
+                    }
+                    pendingBackupPassword = p1.isEmpty() ? null : p1.toCharArray();
+                    String stamp = new SimpleDateFormat("yyyyMMdd-HHmm", Locale.US)
+                            .format(new Date());
+                    Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("application/octet-stream");
+                    intent.putExtra(Intent.EXTRA_TITLE,
+                            "MuseLEHA-backup-" + stamp + ".mleha");
+                    try {
+                        startActivityForResult(intent, REQ_BACKUP_CREATE);
+                    } catch (Exception e) {
+                        Toast.makeText(this, "Không mở được nơi lưu tệp",
+                                Toast.LENGTH_LONG).show();
+                        finishIfShellEmpty();
+                    }
+                }))).setOnCancelListener(d -> finishIfShellEmpty());
+    }
+
+    /** Backup/restore launched from the menu leaves an empty shell. */
+    private void finishIfShellEmpty() {
+        if (shellBody != null && shellBody.getChildCount() == 0) finish();
+    }
+
+    private void doBackup(final Uri destUri) {
+        final char[] password = pendingBackupPassword;
+        pendingBackupPassword = null;
+        showProgress("Đang sao lưu…");
+        new Thread(() -> {
+            File tmpZip = new File(getCacheDir(), "backup-tmp.zip");
+            File tmpOut = new File(getCacheDir(), "backup-tmp.mleha");
+            try {
+                forceCloseAllAccountProcesses();
+                sleep(1100);
+                killAccountProcesses();
+                sleep(300);
+                Backup.writeBackupZip(this, tmpZip);
+                File toCopy = tmpZip;
+                if (password != null) {
+                    setProgressText("Đang mã hoá…");
+                    try (InputStream in = new FileInputStream(tmpZip);
+                         OutputStream out = new FileOutputStream(tmpOut)) {
+                        Crypto.encrypt(in, out, password);
+                    }
+                    toCopy = tmpOut;
+                }
+                try (InputStream in = new FileInputStream(toCopy);
+                     OutputStream out = getContentResolver().openOutputStream(destUri, "w")) {
+                    if (out == null) throw new java.io.IOException("Không mở được tệp đích");
+                    Backup.copy(in, out);
+                }
+                final long size = toCopy.length();
+                restartKeepAliveAccounts();
+                runOnUiThread(() -> {
+                    hideProgress();
+                    Ui.sheet(this, R.drawable.ic_check_circle, "Sao lưu xong",
+                            Backup.humanSize(size)
+                                    + (password != null ? " · có mật khẩu" : ""),
+                            null, java.util.Collections.singletonList(
+                                    Ui.primary(R.drawable.ic_check, "Xong",
+                                            this::returnToAccount)))
+                            .setOnCancelListener(d -> returnToAccount());
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    hideProgress();
+                    Ui.sheet(this, R.drawable.ic_alert, "Sao lưu thất bại",
+                            e.getMessage(), null,
+                            java.util.Collections.singletonList(
+                                    new Ui.Action(R.drawable.ic_x, "Đóng",
+                                            true, false, this::returnToAccount)));
+                });
+            } finally {
+                tmpZip.delete();
+                tmpOut.delete();
+                if (password != null) java.util.Arrays.fill(password, '\0');
+            }
+        }).start();
+    }
+
+    // ---------- restore ----------
+
+    private void startRestoreFlow() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        try {
+            startActivityForResult(intent, REQ_RESTORE_OPEN);
+        } catch (Exception e) {
+            Toast.makeText(this, "Không mở được trình chọn tệp", Toast.LENGTH_LONG).show();
+            finishIfShellEmpty();
+        }
+    }
+
+    private void doRestorePick(final Uri srcUri) {
+        showProgress("Đang đọc tệp…");
+        new Thread(() -> {
+            File tmpIn = new File(getCacheDir(), "restore-in.mleha");
+            try {
+                try (InputStream in = getContentResolver().openInputStream(srcUri);
+                     OutputStream out = new FileOutputStream(tmpIn)) {
+                    if (in == null) throw new java.io.IOException("Không đọc được tệp");
+                    Backup.copy(in, out);
+                }
+                byte[] head = new byte[Crypto.MAGIC.length];
+                try (InputStream in = new FileInputStream(tmpIn)) {
+                    int n = in.read(head);
+                    if (n < head.length) throw new java.io.IOException("Tệp không hợp lệ");
+                }
+                if (Crypto.hasMagic(head)) {
+                    runOnUiThread(() -> {
+                        hideProgress();
+                        askRestorePassword(tmpIn);
+                    });
+                } else {
+                    validateAndConfirmRestore(tmpIn, null);
+                }
+            } catch (Exception e) {
+                tmpIn.delete();
+                runOnUiThread(() -> {
+                    hideProgress();
+                    restoreError(e.getMessage());
+                });
+            }
+        }).start();
+    }
+
+    private void askRestorePassword(final File tmpIn) {
+        final EditText pw = new EditText(this);
+        pw.setHint("Mật khẩu");
+        pw.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        Ui.styleInput(this, pw);
+        Ui.sheet(this, R.drawable.ic_lock, "Nhập mật khẩu sao lưu", null,
+                dialogBox(pw), java.util.Arrays.asList(
+                        new Ui.Action(R.drawable.ic_x, "Huỷ", false, false, () -> {
+                            tmpIn.delete();
+                            finishIfShellEmpty();
+                        }),
+                        Ui.primary(R.drawable.ic_key, "Giải mã", () -> {
+                            String p = pw.getText().toString();
+                            if (p.isEmpty()) {
+                                tmpIn.delete();
+                                finishIfShellEmpty();
+                                return;
+                            }
+                            showProgress("Đang giải mã…");
+                            new Thread(() -> validateAndConfirmRestore(
+                                    tmpIn, p.toCharArray())).start();
+                        }))).setOnCancelListener(d -> {
+                            tmpIn.delete();
+                            finishIfShellEmpty();
+                        });
+    }
+
+    /**
+     * Decrypt + extract + validate first; existing data is untouched on
+     * wrong password / corrupt file.
+     */
+    private void validateAndConfirmRestore(final File tmpIn, final char[] password) {
+        File tmpZip = new File(getCacheDir(), "restore-tmp.zip");
+        File extractDir = new File(getCacheDir(), "restore-extract");
+        try {
+            File zipToRead = tmpIn;
+            if (password != null) {
+                try (InputStream in = new FileInputStream(tmpIn);
+                     OutputStream out = new FileOutputStream(tmpZip)) {
+                    Crypto.decrypt(in, out, password);
+                } catch (Exception e) {
+                    throw new java.io.IOException(
+                            "Mật khẩu sai hoặc tệp hỏng. Dữ liệu hiện tại không đổi.");
+                }
+                zipToRead = tmpZip;
+            }
+            final Backup.Summary sum = Backup.extractAndValidate(zipToRead, extractDir);
+            runOnUiThread(() -> {
+                hideProgress();
+                StringBuilder msg = new StringBuilder();
+                if (sum.createdAt > 0) {
+                    msg.append(new SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
+                            .format(new Date(sum.createdAt))).append("\n");
+                }
+                msg.append(sum.slotsWithProfile.size())
+                        .append(" tài khoản có dữ liệu đăng nhập.\n")
+                        .append("Khôi phục sẽ ghi đè dữ liệu hiện tại.");
+                Runnable cancelRestore = () -> {
+                    Backup.deleteRecursively(extractDir);
+                    tmpIn.delete();
+                    tmpZip.delete();
+                    finishIfShellEmpty();
+                };
+                Ui.sheet(this, R.drawable.ic_restore, "Khôi phục bản này?",
+                        msg.toString(), null, java.util.Arrays.asList(
+                                new Ui.Action(R.drawable.ic_x, "Huỷ",
+                                        false, false, cancelRestore),
+                                Ui.primary(R.drawable.ic_restore, "Khôi phục",
+                                        () -> applyRestore(extractDir, sum))))
+                        .setOnCancelListener(d -> cancelRestore.run());
+            });
+        } catch (Exception e) {
+            Backup.deleteRecursively(extractDir);
+            tmpIn.delete();
+            tmpZip.delete();
+            final String message = e.getMessage();
+            runOnUiThread(() -> {
+                hideProgress();
+                restoreError(message);
+            });
+        } finally {
+            if (password != null) java.util.Arrays.fill(password, '\0');
+        }
+    }
+
+    private void applyRestore(final File extractDir, final Backup.Summary sum) {
+        showProgress("Đang khôi phục…");
+        new Thread(() -> {
+            try {
+                forceCloseAllAccountProcesses();
+                sleep(1100);
+                killAccountProcesses();
+                sleep(300);
+                Backup.applyRestore(this, extractDir);
+                Scheduler.scheduleAll(this);
+                restartKeepAliveAccounts();
+                runOnUiThread(() -> {
+                    hideProgress();
+                    Ui.sheet(this, R.drawable.ic_check_circle,
+                            "Khôi phục xong",
+                            sum.slotsWithProfile.size()
+                                    + " tài khoản. Không cần đăng nhập lại.",
+                            null, java.util.Collections.singletonList(
+                                    Ui.primary(R.drawable.ic_check, "Xong",
+                                            this::returnToAccount)))
+                            .setOnCancelListener(d -> returnToAccount());
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    hideProgress();
+                    restoreError("Khôi phục thất bại: " + e.getMessage());
+                });
+            } finally {
+                Backup.deleteRecursively(extractDir);
+                new File(getCacheDir(), "restore-in.mleha").delete();
+                new File(getCacheDir(), "restore-tmp.zip").delete();
+            }
+        }).start();
+    }
+
+    private void restoreError(String message) {
+        Ui.sheet(this, R.drawable.ic_alert, "Không khôi phục được",
+                message == null ? "Tệp không hợp lệ." : message, null,
+                java.util.Collections.singletonList(
+                        new Ui.Action(R.drawable.ic_x, "Đóng", true, false,
+                                this::finishIfShellEmpty)))
+                .setOnCancelListener(d -> finishIfShellEmpty());
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+            if (requestCode == REQ_BACKUP_CREATE) pendingBackupPassword = null;
+            if (requestCode != REQ_AUTOBACKUP_TREE) finishIfShellEmpty();
+            return;
+        }
+        if (requestCode == REQ_BACKUP_CREATE) {
+            doBackup(data.getData());
+        } else if (requestCode == REQ_RESTORE_OPEN) {
+            doRestorePick(data.getData());
+        } else if (requestCode == REQ_AUTOBACKUP_TREE) {
+            Uri tree = data.getData();
+            try {
+                getContentResolver().takePersistableUriPermission(tree,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            } catch (Exception ignored) {
+            }
+            Store.putSetting(this, "autoBackupTreeUri", tree.toString());
+            Store.putSetting(this, "autoBackupEnabled", true);
+            Scheduler.scheduleAutoBackup(this);
+            Toast.makeText(this, "Đã chọn thư mục sao lưu tự động",
+                    Toast.LENGTH_SHORT).show();
+            showSettings();
+        }
+    }
+}

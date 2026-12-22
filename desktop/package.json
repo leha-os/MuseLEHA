@@ -1,0 +1,17 @@
+{
+ "description": "MuseLEHA Desktop - 15 Muse accounts, shared connectors and team workflows on Windows (by Le Ha)",
+ "devDependencies": {
+  "@electron/get": "^2.0.3",
+  "resedit": "^3.1.1"
+ },
+ "license": "Apache-2.0",
+ "main": "app/main.js",
+ "name": "museleha-desktop",
+ "private": true,
+ "scripts": {
+  "build:exe": "node tools/build-exe.js",
+  "test": "node --test test/backup.test.js test/filename.test.js test/schedule.test.js test/connectors.test.js test/workflows.test.js"
+ },
+ "version": "1.7.5",
+ "author": "Le Ha"
+}

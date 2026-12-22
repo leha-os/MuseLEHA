@@ -1,0 +1,44 @@
+# Signing keys, certificates and secrets - never commit
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.pem
+*.key
+credentials.properties
+signing/
+.env
+.env.*
+!.env.example
+*secret*
+!docs/SECRETS.md
+
+# Build outputs
+build/
+dist/
+out/
+*.apk
+*.aab
+*.idsig
+*.exe
+*.msi
+*.zip
+!docs/screenshots/*.zip
+
+# Node / Electron
+node_modules/
+npm-debug.log*
+
+# Android / Java
+*.class
+*.dex
+local.properties
+.gradle/
+captures/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.iml

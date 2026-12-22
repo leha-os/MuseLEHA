@@ -1,0 +1,1104 @@
+/*
+ * MuseLEHA - Copyright Le Ha
+ * SPDX-License-Identifier: Apache-2.0
+ */
+package com.leha.museleha;
+
+import android.app.Activity;
+import android.app.DatePickerDialog;
+import android.app.TimePickerDialog;
+import android.content.Intent;
+import android.graphics.BitmapFactory;
+import android.graphics.Typeface;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.PowerManager;
+import android.provider.Settings;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Per-account settings (main process): compact grouped rows.
+ * Detail screens (jobs, log) open only when tapped.
+ */
+public class AccountSettingsActivity extends Activity {
+    public static final String EXTRA_SLOT = "slot";
+    public static final String EXTRA_SECTION = "section";
+
+    private static final int MODE_MAIN = 0;
+    private static final int MODE_JOBS = 1;
+    private static final int MODE_LOG = 2;
+
+    private static final int REQ_ATTACH = 61;
+    private static final int REQ_AVATAR = 62;
+
+    private int slot;
+    // Attachment staging while the job editor dialog is open.
+    private Jobs.Job editingJob;
+    private final java.util.List<Jobs.Attachment> pendingAdded = new java.util.ArrayList<>();
+    private final java.util.List<Jobs.Attachment> pendingRemoved = new java.util.ArrayList<>();
+    private LinearLayout attachBox;
+    private TextView attachTotal;
+    private int mode = MODE_MAIN;
+    private LinearLayout root;
+    private android.widget.FrameLayout headerAvatarBox;
+    private LinearLayout content;
+    private TextView titleView;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        slot = getIntent().getIntExtra(EXTRA_SLOT, 1);
+        if (slot < 1 || slot > Store.SLOTS) slot = 1;
+        if ("jobs".equals(getIntent().getStringExtra(EXTRA_SECTION))) mode = MODE_JOBS;
+        if (savedInstanceState != null) {
+            mode = savedInstanceState.getInt("mode", mode);
+        }
+        Ui.applyWindowChrome(this);
+        buildUi();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putInt("mode", mode);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        AppLock.check(this, null);
+        rebuild();
+    }
+
+    @Override
+    protected void onPause() {
+        AppLock.onPaused();
+        super.onPause();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (mode != MODE_MAIN) {
+            mode = MODE_MAIN;
+            rebuild();
+        } else {
+            finish();
+        }
+    }
+
+    private void buildUi() {
+        root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Ui.bg(this));
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(Ui.dp(this, 8), Ui.dp(this, 8),
+                Ui.dp(this, 8), Ui.dp(this, 4));
+        header.addView(Ui.iconButton(this, R.drawable.ic_arrow_left,
+                "Quay lại", Ui.text(this), v -> onBackPressed()));
+        Store.Account account = Store.loadAccount(this, slot);
+        headerAvatarBox = new android.widget.FrameLayout(this);
+        LinearLayout.LayoutParams avLp = new LinearLayout.LayoutParams(
+                Ui.dp(this, 38), Ui.dp(this, 38));
+        avLp.setMargins(Ui.dp(this, 4), 0, Ui.dp(this, 10), 0);
+        headerAvatarBox.setLayoutParams(avLp);
+        refreshHeaderAvatar(account);
+        header.addView(headerAvatarBox);
+        LinearLayout titleTexts = new LinearLayout(this);
+        titleTexts.setOrientation(LinearLayout.VERTICAL);
+        titleView = Ui.label(this, account.displayName(), 19,
+                Ui.text(this), true);
+        titleView.setSingleLine(true);
+        titleTexts.addView(titleView);
+        TextView sub = Ui.label(this, "Cài đặt tài khoản · MuseLEHA",
+                11, Ui.muted(this), false);
+        sub.setSingleLine(true);
+        titleTexts.addView(sub);
+        header.addView(titleTexts, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        header.addView(Ui.iconButton(this,
+                Ui.night(this) ? R.drawable.ic_sun : R.drawable.ic_moon,
+                Ui.night(this) ? "Sáng" : "Tối", Ui.text(this), v -> {
+                    Ui.toggleTheme(this);
+                    recreate();
+                }));
+        root.addView(header);
+
+        ScrollView scroll = new ScrollView(this);
+        content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(0, 0, 0, Ui.dp(this, 24));
+        scroll.addView(content);
+        root.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        setContentView(root);
+    }
+
+    private void refreshHeaderAvatar(Store.Account account) {
+        if (headerAvatarBox == null) return;
+        headerAvatarBox.removeAllViews();
+        View avatar = Ui.avatarView(this, account, 38, 16);
+        avatar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(
+                Ui.dp(this, 38), Ui.dp(this, 38)));
+        headerAvatarBox.addView(avatar);
+    }
+
+    private void save(Store.Account account) {
+        Store.saveAccount(this, account);
+    }
+
+    private void rebuild() {
+        if (content == null) return;
+        content.removeAllViews();
+        Store.Account account = Store.loadAccount(this, slot);
+        refreshHeaderAvatar(account);
+        if (titleView != null) {
+            titleView.setText(mode == MODE_JOBS ? "Lịch gửi việc"
+                    : mode == MODE_LOG ? "Nhật ký" : account.displayName());
+        }
+        if (mode == MODE_JOBS) {
+            buildJobs(account);
+        } else if (mode == MODE_LOG) {
+            buildLog();
+        } else {
+            buildMain(account);
+        }
+    }
+
+    // ---------- main settings ----------
+
+    private void buildMain(final Store.Account account) {
+        content.addView(Ui.groupTitle(this, R.drawable.ic_user, "Hồ sơ"));
+        LinearLayout profile = Ui.card(this);
+        profile.addView(Ui.menuRow(this, R.drawable.ic_edit, "Đổi tên",
+                account.displayName(), v -> renameDialog(account)));
+        profile.addView(Ui.divider(this));
+        profile.addView(Ui.row(this, R.drawable.ic_camera, "Ảnh đại diện",
+                null,
+                Ui.valueChevron(this, Store.hasAvatar(this, slot) ? "Đã đặt" : ""),
+                v -> avatarDialog(account)));
+        profile.addView(Ui.divider(this));
+        profile.addView(Ui.menuRow(this, R.drawable.ic_note, "Ghi chú",
+                account.hasNote() ? account.note.trim().split("\n")[0] : null,
+                v -> noteDialog(account)));
+        profile.addView(Ui.divider(this));
+        profile.addView(Ui.menuRow(this, R.drawable.ic_copy,
+                "Sao chép cài đặt sang…", null, v -> cloneDialog(account)));
+        content.addView(profile);
+
+        content.addView(Ui.groupTitle(this, Ui.night(this)
+                ? R.drawable.ic_sun : R.drawable.ic_moon, "Hiển thị"));
+        LinearLayout display = Ui.card(this);
+        display.addView(Ui.row(this, Ui.night(this) ? R.drawable.ic_moon
+                        : R.drawable.ic_sun,
+                "Giao diện tối", Ui.night(this) ? "Đang bật" : "Đang tắt",
+                Ui.toggle(this, Ui.night(this), v -> {
+                    Ui.toggleTheme(this);
+                    recreate();
+                }), null));
+        display.addView(Ui.divider(this));
+        display.addView(Ui.menuRow(this, R.drawable.ic_palette, "Đổi màu",
+                null, v -> colorDialog(account)));
+        content.addView(display);
+
+        content.addView(Ui.groupTitle(this, R.drawable.ic_zap, "Tự động"));
+        LinearLayout auto = Ui.card(this);
+        auto.addView(Ui.row(this, R.drawable.ic_download, "Tự tải file",
+                null,
+                Ui.toggle(this, account.autoDownload, v -> {
+                    account.autoDownload = v;
+                    save(account);
+                }), null));
+        auto.addView(Ui.divider(this));
+        auto.addView(Ui.row(this, R.drawable.ic_file, "Loại file", null,
+                Ui.valueChevron(this, dlTypesLabel(account)),
+                v -> dlTypesDialog(account)));
+        auto.addView(Ui.divider(this));
+        auto.addView(Ui.row(this, R.drawable.ic_check_circle, "Tự duyệt ngầm",
+                account.approveMode == 0 ? "Đang tắt (mặc định)"
+                        : "Đang bật · " + approveLabel(account.approveMode),
+                Ui.valueChevron(this, approveLabel(account.approveMode)),
+                v -> approveDialog(account)));
+        auto.addView(Ui.divider(this));
+        auto.addView(Ui.row(this, R.drawable.ic_eye, "Ẩn hộp khi duyệt",
+                "Ẩn hộp thoại trước khi bấm duyệt",
+                Ui.toggle(this, account.silentApprove, v -> {
+                    account.silentApprove = v;
+                    save(account);
+                }), null));
+        auto.addView(Ui.divider(this));
+        auto.addView(Ui.row(this, R.drawable.ic_power, "Chạy nền", null,
+                Ui.toggle(this, account.keepAlive,
+                        v -> onKeepAliveToggle(account, v)), null));
+        content.addView(auto);
+
+        content.addView(Ui.groupTitle(this, R.drawable.ic_calendar, "Lịch"));
+        LinearLayout sched = Ui.card(this);
+        int jobCount = Jobs.forSlot(this, slot).size();
+        sched.addView(Ui.row(this, R.drawable.ic_calendar,
+                "Lịch gửi việc", null,
+                Ui.valueChevron(this, jobCount == 0 ? "" : jobCount + " việc"),
+                v -> { mode = MODE_JOBS; rebuild(); }));
+        sched.addView(Ui.divider(this));
+        boolean exact = Build.VERSION.SDK_INT < 31 || Scheduler.canExact(this);
+        sched.addView(Ui.row(this, R.drawable.ic_bell, "Báo thức chính xác",
+                null,
+                Ui.valueChevron(this, exact ? "Đã cấp" : "Chưa cấp"),
+                v -> { if (!exact) openExactAlarmSettings(); }));
+        sched.addView(Ui.divider(this));
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        boolean batteryOk = pm != null
+                && pm.isIgnoringBatteryOptimizations(getPackageName());
+        sched.addView(Ui.row(this, R.drawable.ic_battery, "Tối ưu pin",
+                null,
+                Ui.valueChevron(this, batteryOk ? "Đã tắt" : "Đang bật"),
+                v -> { if (!batteryOk) openBatterySettings(); }));
+        content.addView(sched);
+
+        content.addView(Ui.groupTitle(this, R.drawable.ic_folder, "Dữ liệu"));
+        LinearLayout data = Ui.card(this);
+        data.addView(Ui.menuRow(this, R.drawable.ic_list, "Nhật ký",
+                null, v -> { mode = MODE_LOG; rebuild(); }));
+        data.addView(Ui.divider(this));
+        data.addView(Ui.menuRow(this, R.drawable.ic_save, "Sao lưu",
+                null, v -> openMain("backup")));
+        data.addView(Ui.divider(this));
+        data.addView(Ui.menuRow(this, R.drawable.ic_restore, "Khôi phục",
+                null, v -> openMain("restore")));
+        content.addView(data);
+    }
+
+    /** Backup/restore run in MainActivity (main process). */
+    private void openMain(String action) {
+        Store.touchInternalNav(this);
+        Intent i = new Intent(this, MainActivity.class);
+        i.putExtra(MainActivity.EXTRA_ACTION, action);
+        i.putExtra(MainActivity.EXTRA_SLOT, slot);
+        i.putExtra(MainActivity.EXTRA_RETURN_SLOT, slot);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        startActivity(i);
+    }
+
+    private LinearLayout dialogBox(View view) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.addView(view);
+        return box;
+    }
+
+    private void renameDialog(final Store.Account account) {
+        final EditText input = new EditText(this);
+        input.setHint("Tên tài khoản");
+        input.setText(account.name);
+        input.setSingleLine(true);
+        input.setSelection(input.getText().length());
+        Ui.styleInput(this, input);
+        Ui.sheet(this, R.drawable.ic_edit, "Đổi tên tài khoản", null,
+                dialogBox(input), java.util.Arrays.asList(
+                        Ui.cancelAction(),
+                        Ui.primary(R.drawable.ic_check, "Lưu tên", () -> {
+                            String name = input.getText().toString().trim();
+                            if (!name.isEmpty()) {
+                                account.name = name;
+                                save(account);
+                                rebuild();
+                            }
+                        })));
+    }
+
+    private void noteDialog(final Store.Account account) {
+        final EditText input = new EditText(this);
+        input.setHint("Ghi chú cho tài khoản này");
+        input.setText(account.note == null ? "" : account.note);
+        input.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        input.setMinLines(4);
+        input.setGravity(Gravity.TOP);
+        Ui.styleInput(this, input);
+        Ui.sheet(this, R.drawable.ic_note,
+                "Ghi chú · " + account.displayName(), null,
+                dialogBox(input), java.util.Arrays.asList(
+                        Ui.cancelAction(),
+                        Ui.primary(R.drawable.ic_check, "Lưu ghi chú", () -> {
+                            account.note = input.getText().toString();
+                            save(account);
+                            rebuild();
+                        })));
+    }
+
+    private void colorDialog(final Store.Account account) {
+        int[] icons = new int[Store.PALETTE_NAMES.length];
+        java.util.Arrays.fill(icons, R.drawable.ic_palette);
+        Ui.choiceSheet(this, R.drawable.ic_palette, "Đổi màu tài khoản",
+                Store.PALETTE_NAMES, icons, -1, which -> {
+                    account.color = Store.PALETTE[which];
+                    save(account);
+                    rebuild();
+                });
+    }
+
+    private void avatarDialog(final Store.Account account) {
+        boolean has = Store.hasAvatar(this, slot);
+        String[] items = has
+                ? new String[]{"Chọn ảnh từ máy", "Xoá ảnh (dùng màu + chữ cái)"}
+                : new String[]{"Chọn ảnh từ máy"};
+        int[] icons = has
+                ? new int[]{R.drawable.ic_image, R.drawable.ic_trash}
+                : new int[]{R.drawable.ic_image};
+        Ui.choiceSheet(this, R.drawable.ic_camera, "Ảnh đại diện",
+                items, icons, -1, which -> {
+                    if (which == 0) {
+                        pickAvatar();
+                    } else {
+                        Store.avatarFile(this, slot).delete();
+                        Toast.makeText(this, "Đã xoá ảnh đại diện",
+                                Toast.LENGTH_SHORT).show();
+                        rebuild();
+                    }
+                });
+    }
+
+    private void pickAvatar() {
+        Store.touchInternalNav(this);
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("image/*");
+        try {
+            startActivityForResult(intent, REQ_AVATAR);
+        } catch (Exception e) {
+            Toast.makeText(this, "Không mở được trình chọn ảnh",
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** Centre-crop square, resize 256px, JPEG-compress into avatars/. */
+    private void saveAvatarPhoto(final Uri uri) {
+        new Thread(() -> {
+            boolean ok = false;
+            try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) throw new Exception("no stream");
+                android.graphics.Bitmap src =
+                        android.graphics.BitmapFactory.decodeStream(in);
+                if (src == null) throw new Exception("not an image");
+                int side = Math.min(src.getWidth(), src.getHeight());
+                android.graphics.Bitmap square = android.graphics.Bitmap.createBitmap(
+                        src, (src.getWidth() - side) / 2,
+                        (src.getHeight() - side) / 2, side, side);
+                android.graphics.Bitmap scaled = android.graphics.Bitmap
+                        .createScaledBitmap(square, 256, 256, true);
+                java.io.File dest = Store.avatarFile(this, slot);
+                dest.getParentFile().mkdirs();
+                try (java.io.FileOutputStream out =
+                             new java.io.FileOutputStream(dest)) {
+                    ok = scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG,
+                            85, out);
+                }
+            } catch (Exception ignored) {
+            }
+            final boolean done = ok;
+            runOnUiThread(() -> {
+                Toast.makeText(this, done ? "Đã đặt ảnh đại diện"
+                        : "Không đọc được ảnh này", Toast.LENGTH_SHORT).show();
+                rebuild();
+            });
+        }).start();
+    }
+
+    /** Copy automation settings and/or schedule templates to another account. */
+    private void cloneDialog(final Store.Account source) {
+        java.util.List<Store.Account> targets = new java.util.ArrayList<>();
+        for (Store.Account a : Store.loadAccounts(this)) {
+            if (a.used() && a.slot != slot) targets.add(a);
+        }
+        if (targets.isEmpty()) {
+            Toast.makeText(this, "Chưa có tài khoản đích", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String[] names = new String[targets.size()];
+        int[] icons = new int[targets.size()];
+        for (int i = 0; i < targets.size(); i++) {
+            names[i] = targets.get(i).displayName();
+            icons[i] = R.drawable.ic_user;
+        }
+        Ui.choiceSheet(this, R.drawable.ic_copy, "Sao chép sang tài khoản",
+                names, icons, -1,
+                which -> cloneOptionsDialog(source, targets.get(which)));
+    }
+
+    private void cloneOptionsDialog(final Store.Account source,
+                                    final Store.Account target) {
+        String[] labels = {"Cài đặt tự động (tải file, duyệt, chạy nền)",
+                "Lịch gửi việc (kèm file đính kèm)"};
+        int[] icons = {R.drawable.ic_zap, R.drawable.ic_calendar};
+        boolean[] checked = {true, true};
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        for (int i = 0; i < labels.length; i++) {
+            final int index = i;
+            box.addView(Ui.row(this, icons[i], labels[i], null,
+                    Ui.toggle(this, checked[i], v -> checked[index] = v),
+                    null));
+        }
+        Ui.sheet(this, R.drawable.ic_copy,
+                source.displayName() + " → " + target.displayName(),
+                null, box, java.util.Arrays.asList(
+                        Ui.cancelAction(),
+                        Ui.primary(R.drawable.ic_copy, "Sao chép", () -> {
+                            if (!checked[0] && !checked[1]) return;
+                            if (checked[0]) {
+                                target.autoDownload = source.autoDownload;
+                                target.dlTypes = source.dlTypes;
+                                target.dlOnlyNew = source.dlOnlyNew;
+                                target.approveMode = source.approveMode;
+                                target.silentApprove = source.silentApprove;
+                                target.keepAlive = source.keepAlive;
+                                save(target);
+                                if (target.keepAlive) {
+                                    Scheduler.startKeepAlive(this, target.slot);
+                                } else {
+                                    Scheduler.stopKeepAlive(this, target.slot);
+                                }
+                            }
+                            int jobs = checked[1]
+                                    ? Jobs.cloneForSlot(this, slot, target.slot) : 0;
+                            Toast.makeText(this, "Đã sao chép sang "
+                                    + target.displayName()
+                                    + (checked[1] ? " · " + jobs + " lịch" : ""),
+                                    Toast.LENGTH_LONG).show();
+                        })));
+    }
+
+    private String dlTypesLabel(Store.Account account) {
+        if (account.dlTypes == 15) return "Tất cả";
+        if (account.dlTypes == 0) return "Không";
+        StringBuilder sb = new StringBuilder();
+        if ((account.dlTypes & Downloader.TYPE_DOC) != 0) sb.append("Tài liệu ");
+        if ((account.dlTypes & Downloader.TYPE_IMAGE) != 0) sb.append("Ảnh ");
+        if ((account.dlTypes & Downloader.TYPE_VIDEO) != 0) sb.append("Video ");
+        if ((account.dlTypes & Downloader.TYPE_AUDIO) != 0) sb.append("Âm thanh");
+        return sb.toString().trim();
+    }
+
+    private void dlTypesDialog(final Store.Account account) {
+        String[] labels = {"Tài liệu", "Ảnh", "Video", "Âm thanh", "Chỉ file mới"};
+        int[] icons = {R.drawable.ic_file, R.drawable.ic_image,
+                R.drawable.ic_play, R.drawable.ic_bell, R.drawable.ic_check};
+        int[] bits = {Downloader.TYPE_DOC, Downloader.TYPE_IMAGE,
+                Downloader.TYPE_VIDEO, Downloader.TYPE_AUDIO, 0};
+        boolean[] checked = new boolean[5];
+        for (int i = 0; i < 4; i++) checked[i] = (account.dlTypes & bits[i]) != 0;
+        checked[4] = account.dlOnlyNew;
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        for (int i = 0; i < labels.length; i++) {
+            final int index = i;
+            box.addView(Ui.row(this, icons[i], labels[i], null,
+                    Ui.toggle(this, checked[i], v -> {
+                        if (index == 4) {
+                            account.dlOnlyNew = v;
+                        } else if (v) {
+                            account.dlTypes |= bits[index];
+                        } else {
+                            account.dlTypes &= ~bits[index];
+                        }
+                        save(account);
+                    }), null));
+        }
+        Ui.sheet(this, R.drawable.ic_file, "Loại file tự tải", null, box,
+                java.util.Collections.singletonList(
+                        Ui.primary(R.drawable.ic_check, "Xong", this::rebuild)));
+    }
+
+    private String approveLabel(int mode) {
+        switch (mode) {
+            case 0: return "Tắt";
+            case 2: return "Tất cả";
+            default: return "Trừ thanh toán";
+        }
+    }
+
+    private void approveDialog(final Store.Account account) {
+        String[] labels = {"Tắt", "Trừ thanh toán", "Tất cả"};
+        int[] icons = {R.drawable.ic_x, R.drawable.ic_shield,
+                R.drawable.ic_check_circle};
+        Ui.choiceSheet(this, R.drawable.ic_check_circle, "Tự duyệt ngầm",
+                labels, icons, account.approveMode, which -> {
+                    account.approveMode = which;
+                    save(account);
+                    rebuild();
+                });
+    }
+
+    private void onKeepAliveToggle(final Store.Account account, boolean on) {
+        if (on && Store.keepAliveCount(this) >= 3 && !account.keepAlive) {
+            Ui.sheet(this, R.drawable.ic_battery,
+                    "Đã có 3 tài khoản chạy nền",
+                    "Bật thêm có thể hao pin, chậm máy.", null,
+                    java.util.Arrays.asList(
+                            new Ui.Action(R.drawable.ic_x, "Huỷ",
+                                    false, false, this::rebuild),
+                            Ui.primary(R.drawable.ic_power, "Vẫn bật chạy nền",
+                                    () -> setKeepAlive(account, true))))
+                    .setOnCancelListener(d -> rebuild());
+        } else {
+            setKeepAlive(account, on);
+        }
+    }
+
+    private void setKeepAlive(Store.Account account, boolean on) {
+        account.keepAlive = on;
+        save(account);
+        if (on) {
+            boolean ok = Scheduler.startKeepAlive(this, slot);
+            Toast.makeText(this, ok ? "Đã bật chạy nền" : "Không bật được chạy nền",
+                    Toast.LENGTH_SHORT).show();
+        } else {
+            Scheduler.stopKeepAlive(this, slot);
+            Toast.makeText(this, "Đã tắt chạy nền", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void openExactAlarmSettings() {
+        try {
+            startActivity(new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (Exception e) {
+            Toast.makeText(this, "Không mở được cài đặt", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void openBatterySettings() {
+        try {
+            startActivity(new Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (Exception e) {
+            Toast.makeText(this, "Không mở được cài đặt", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    // ---------- jobs ----------
+
+    private void buildJobs(Store.Account account) {
+        List<Jobs.Job> jobs = Jobs.forSlot(this, slot);
+        content.addView(Ui.groupTitle(this, R.drawable.ic_calendar,
+                account.displayName()));
+        if (jobs.isEmpty()) {
+            content.addView(Ui.emptyState(this, R.drawable.ic_calendar,
+                    "Chưa có việc nào",
+                    "Hẹn giờ để Muse tự gửi việc theo lịch.",
+                    "Thêm việc", R.drawable.ic_plus,
+                    v -> editJobDialog(null)));
+        } else {
+            LinearLayout card = Ui.card(this);
+            for (int i = 0; i < jobs.size(); i++) {
+                if (i > 0) card.addView(Ui.divider(this));
+                card.addView(jobRow(jobs.get(i)));
+            }
+            content.addView(card);
+            View add = Ui.iconLabelButton(this, R.drawable.ic_plus,
+                    "Thêm việc", true, false, v -> editJobDialog(null));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 52));
+            lp.setMargins(Ui.dp(this, 16), Ui.dp(this, 16),
+                    Ui.dp(this, 16), 0);
+            add.setLayoutParams(lp);
+            content.addView(add);
+        }
+    }
+
+    private View jobRow(final Jobs.Job job) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(Ui.dp(this, 60));
+        row.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8));
+        row.setClickable(true);
+        row.setClipToOutline(true);
+        row.setElevation(Ui.dp(this, 2));
+        android.widget.LinearLayout.LayoutParams jlp =
+                new android.widget.LinearLayout.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+        jlp.setMargins(0, 0, 0, Ui.dp(this, 8));
+        row.setLayoutParams(jlp);
+        row.setBackground(Ui.boundedRipple(this, Ui.surface(this), 20));
+        row.setOnClickListener(v -> editJobDialog(job));
+        row.setOnLongClickListener(v -> {
+            jobMenu(job);
+            return true;
+        });
+
+        row.addView(Ui.iconTile(this, R.drawable.ic_calendar,
+                Ui.accent(this), Ui.accentSoft(this)));
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView prompt = Ui.label(this, Scheduler.snippet(job.prompt), 15,
+                Ui.text(this), false);
+        prompt.setSingleLine(true);
+        prompt.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        texts.addView(prompt);
+        String when = job.enabled && job.nextRun > 0
+                ? new SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
+                        .format(new Date(job.nextRun))
+                : job.timeLabel();
+        String attach = job.attachments.isEmpty() ? ""
+                : " · " + job.attachments.size() + " file";
+        TextView meta = Ui.label(this,
+                when + " · " + job.repeatLabel() + attach,
+                12, Ui.muted(this), false);
+        meta.setSingleLine(true);
+        texts.addView(meta);
+        row.addView(texts, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        View send = Ui.iconButton(this, R.drawable.ic_send, "Gửi ngay",
+                Ui.accent(this), v -> {
+            boolean ok = Scheduler.startJobService(this, job,
+                    System.currentTimeMillis(), false, true);
+            Toast.makeText(this, ok ? "Đang gửi…" : "Không khởi động được",
+                    Toast.LENGTH_SHORT).show();
+        });
+        row.addView(send);
+
+        row.addView(Ui.toggle(this, job.enabled, checked -> {
+            job.enabled = checked;
+            if (checked) {
+                job.nextRun = Jobs.computeNextRun(job, System.currentTimeMillis());
+            }
+            Jobs.upsert(this, job);
+            Scheduler.schedule(this, job);
+            rebuild();
+        }));
+        return row;
+    }
+
+    private void jobMenu(final Jobs.Job job) {
+        String[] items = {"Gửi ngay", "Sửa việc", "Nhân bản", "Xoá việc"};
+        int[] icons = {R.drawable.ic_send, R.drawable.ic_edit,
+                R.drawable.ic_copy, R.drawable.ic_trash};
+        Ui.choiceSheet(this, R.drawable.ic_calendar,
+                Scheduler.snippet(job.prompt), items, icons, -1, which -> {
+                    if (which == 0) {
+                        Scheduler.startJobService(this, job,
+                                System.currentTimeMillis(), false, true);
+                    } else if (which == 1) {
+                        editJobDialog(job);
+                    } else if (which == 2) {
+                        Jobs.Job copy = Jobs.duplicate(this, job);
+                        Scheduler.schedule(this, copy);
+                        Toast.makeText(this, "Đã nhân bản", Toast.LENGTH_SHORT).show();
+                        rebuild();
+                    } else {
+                        Scheduler.cancel(this, job);
+                        Jobs.delete(this, job.id);
+                        rebuild();
+                    }
+                });
+    }
+
+    private java.util.List<Jobs.Attachment> stagedAttachments() {
+        java.util.List<Jobs.Attachment> out = new java.util.ArrayList<>();
+        if (editingJob != null) {
+            for (Jobs.Attachment at : editingJob.attachments) {
+                if (!pendingRemoved.contains(at)) out.add(at);
+            }
+        }
+        out.addAll(pendingAdded);
+        return out;
+    }
+
+    private void refreshAttachList() {
+        if (attachBox == null) return;
+        attachBox.removeAllViews();
+        long total = 0;
+        for (final Jobs.Attachment at : stagedAttachments()) {
+            total += at.size;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 4));
+            if (at.isImage() && at.file(this).isFile()) {
+                ImageView thumb = new ImageView(this);
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inSampleSize = 8;
+                thumb.setImageBitmap(BitmapFactory.decodeFile(
+                        at.file(this).getAbsolutePath(), opts));
+                thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
+                        Ui.dp(this, 40), Ui.dp(this, 40));
+                tp.setMargins(0, 0, Ui.dp(this, 10), 0);
+                thumb.setLayoutParams(tp);
+                row.addView(thumb);
+            } else {
+                row.addView(Ui.iconTile(this,
+                        at.isImage() ? R.drawable.ic_image
+                                : R.drawable.ic_file,
+                        Ui.accent(this), Ui.accentSoft(this)));
+            }
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            TextView name = Ui.label(this, at.name, 14, Ui.text(this), false);
+            name.setSingleLine(true);
+            name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+            texts.addView(name);
+            texts.addView(Ui.label(this, Backup.humanSize(at.size), 12,
+                    Ui.muted(this), false));
+            row.addView(texts, new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            View remove = Ui.iconButton(this, R.drawable.ic_x, "Bỏ file",
+                    Ui.danger(this), v -> {
+                if (pendingAdded.remove(at)) {
+                    at.file(this).delete();
+                } else {
+                    pendingRemoved.add(at);
+                }
+                refreshAttachList();
+            });
+            row.addView(remove);
+            attachBox.addView(row);
+        }
+        if (attachTotal != null) {
+            int count = stagedAttachments().size();
+            attachTotal.setText(count == 0 ? "Chưa đính kèm file"
+                    : count + " file · " + Backup.humanSize(total));
+        }
+    }
+
+    private void pickAttachments() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        try {
+            startActivityForResult(intent, REQ_ATTACH);
+        } catch (Exception e) {
+            Toast.makeText(this, "Không mở được trình chọn file",
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_AVATAR) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                saveAvatarPhoto(data.getData());
+            }
+            return;
+        }
+        if (requestCode != REQ_ATTACH || resultCode != RESULT_OK || data == null
+                || editingJob == null) {
+            return;
+        }
+        java.util.List<Uri> uris = new java.util.ArrayList<>();
+        if (data.getClipData() != null) {
+            for (int i = 0; i < data.getClipData().getItemCount(); i++) {
+                uris.add(data.getClipData().getItemAt(i).getUri());
+            }
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+        final long jobId = editingJob.id;
+        new Thread(() -> {
+            int failed = 0;
+            for (Uri uri : uris) {
+                Jobs.Attachment at = Jobs.copyAttachment(this, jobId, uri);
+                if (at != null) {
+                    runOnUiThread(() -> {
+                        pendingAdded.add(at);
+                        refreshAttachList();
+                    });
+                } else {
+                    failed++;
+                }
+            }
+            if (failed > 0) {
+                final int f = failed;
+                runOnUiThread(() -> Toast.makeText(this,
+                        "Không đọc được " + f + " file", Toast.LENGTH_SHORT).show());
+            }
+        }).start();
+    }
+
+    private void editJobDialog(final Jobs.Job existing) {
+        final Jobs.Job job = existing != null ? existing : new Jobs.Job();
+        final boolean isNew = existing == null;
+        if (isNew) {
+            job.id = System.currentTimeMillis();
+            job.slot = slot;
+            job.createdAt = System.currentTimeMillis();
+            job.repeat = Jobs.REPEAT_ONCE;
+            java.util.Calendar tomorrow = java.util.Calendar.getInstance();
+            tomorrow.add(java.util.Calendar.DAY_OF_YEAR, 1);
+            job.dateMillis = tomorrow.getTimeInMillis();
+        }
+        editingJob = job;
+        pendingAdded.clear();
+        pendingRemoved.clear();
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+
+        box.addView(Ui.groupTitle(this, R.drawable.ic_message, "Nội dung"));
+        final EditText promptInput = new EditText(this);
+        promptInput.setHint("Nội dung việc");
+        promptInput.setText(job.prompt);
+        promptInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        promptInput.setMinLines(2);
+        promptInput.setGravity(Gravity.TOP);
+        Ui.styleInput(this, promptInput);
+        box.addView(promptInput);
+
+        // Repeat mode first: it decides which pickers show.
+        box.addView(Ui.groupTitle(this, R.drawable.ic_refresh, "Lặp lại"));
+        RadioGroup repeatGroup = new RadioGroup(this);
+        String[] repeatLabels = {"Đúng ngày giờ", "Hằng ngày", "Ngày trong tuần"};
+        for (int i = 0; i < repeatLabels.length; i++) {
+            RadioButton rb = new RadioButton(this);
+            rb.setText(repeatLabels[i]);
+            rb.setTextColor(Ui.text(this));
+            rb.setTypeface(Ui.font(this, false));
+            rb.setId(i + 1);
+            rb.setChecked(job.repeat == i);
+            repeatGroup.addView(rb);
+        }
+        box.addView(repeatGroup);
+
+        final long[] dateMillis = {job.dateMillis > 0
+                ? job.dateMillis : System.currentTimeMillis()};
+        final View[] dateBtnHolder = new View[1];
+        final View dateBtn = Ui.iconLabelButton(this, R.drawable.ic_calendar,
+                "Ngày: " + new SimpleDateFormat("dd/MM/yyyy", Locale.getDefault())
+                        .format(new Date(dateMillis[0])),
+                false, false, v -> {
+            java.util.Calendar c = java.util.Calendar.getInstance();
+            c.setTimeInMillis(dateMillis[0]);
+            new DatePickerDialog(this, (view, year, month, day) -> {
+                java.util.Calendar picked = java.util.Calendar.getInstance();
+                picked.set(year, month, day, 0, 0, 0);
+                picked.set(java.util.Calendar.MILLISECOND, 0);
+                dateMillis[0] = picked.getTimeInMillis();
+                Ui.setButtonLabel(dateBtnHolder[0], "Ngày: " + new SimpleDateFormat(
+                        "dd/MM/yyyy", Locale.getDefault())
+                        .format(new Date(dateMillis[0])));
+            }, c.get(java.util.Calendar.YEAR), c.get(java.util.Calendar.MONTH),
+                    c.get(java.util.Calendar.DAY_OF_MONTH)).show();
+        });
+        dateBtnHolder[0] = dateBtn;
+        LinearLayout.LayoutParams dateLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 48));
+        dateLp.setMargins(0, Ui.dp(this, 6), 0, Ui.dp(this, 6));
+        dateBtn.setLayoutParams(dateLp);
+        box.addView(dateBtn);
+
+        final int[] hourMinute = {job.hour, job.minute};
+        final View[] timeBtnHolder = new View[1];
+        final View timeBtn = Ui.iconLabelButton(this, R.drawable.ic_clock,
+                "Giờ: " + job.timeLabel(), false, false,
+                v -> new TimePickerDialog(this,
+                        (view, h, m) -> {
+                            hourMinute[0] = h;
+                            hourMinute[1] = m;
+                            Ui.setButtonLabel(timeBtnHolder[0],
+                                    String.format("Giờ: %02d:%02d", h, m));
+                        }, hourMinute[0], hourMinute[1], true).show());
+        timeBtnHolder[0] = timeBtn;
+        LinearLayout.LayoutParams timeLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 48));
+        timeLp.setMargins(0, Ui.dp(this, 6), 0, Ui.dp(this, 6));
+        timeBtn.setLayoutParams(timeLp);
+        box.addView(timeBtn);
+
+        final CheckBox[] dayBoxes = new CheckBox[7];
+        LinearLayout daysRow = new LinearLayout(this);
+        daysRow.setOrientation(LinearLayout.HORIZONTAL);
+        String[] dayNames = {"T2", "T3", "T4", "T5", "T6", "T7", "CN"};
+        for (int i = 0; i < 7; i++) {
+            CheckBox cb = new CheckBox(this);
+            cb.setText(dayNames[i]);
+            cb.setTextColor(Ui.text(this));
+            cb.setTypeface(Ui.font(this, false));
+            cb.setChecked((job.daysMask & (1 << i)) != 0);
+            dayBoxes[i] = cb;
+            daysRow.addView(cb);
+        }
+        box.addView(daysRow);
+
+        Runnable updatePickerVisibility = () -> {
+            int repeat = repeatGroup.getCheckedRadioButtonId() - 1;
+            dateBtn.setVisibility(repeat == Jobs.REPEAT_ONCE ? View.VISIBLE : View.GONE);
+            daysRow.setVisibility(repeat == Jobs.REPEAT_WEEKLY ? View.VISIBLE : View.GONE);
+        };
+        repeatGroup.setOnCheckedChangeListener((g, id) -> updatePickerVisibility.run());
+        updatePickerVisibility.run();
+
+        box.addView(Ui.groupTitle(this, R.drawable.ic_send, "Gửi tới"));
+        RadioGroup targetGroup = new RadioGroup(this);
+        String[] targetLabels = {"Chat mới", "Chat theo liên kết", "Trang đang mở"};
+        for (int i = 0; i < targetLabels.length; i++) {
+            RadioButton rb = new RadioButton(this);
+            rb.setText(targetLabels[i]);
+            rb.setTextColor(Ui.text(this));
+            rb.setTypeface(Ui.font(this, false));
+            rb.setId(i + 1);
+            rb.setChecked(job.targetType == i);
+            targetGroup.addView(rb);
+        }
+        box.addView(targetGroup);
+
+        final EditText urlInput = new EditText(this);
+        urlInput.setHint("Liên kết chat (https://muse.ai/…)");
+        urlInput.setText(job.targetUrl);
+        urlInput.setSingleLine(true);
+        Ui.styleInput(this, urlInput);
+        box.addView(urlInput);
+
+        box.addView(Ui.groupTitle(this, R.drawable.ic_file,
+                "File đính kèm"));
+        attachTotal = Ui.label(this, "", 12, Ui.muted(this), false);
+        box.addView(attachTotal);
+        attachBox = new LinearLayout(this);
+        attachBox.setOrientation(LinearLayout.VERTICAL);
+        box.addView(attachBox);
+        View addFiles = Ui.iconLabelButton(this, R.drawable.ic_plus,
+                "Thêm file / ảnh", false, false, v -> pickAttachments());
+        LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 48));
+        addLp.setMargins(0, Ui.dp(this, 8), 0, 0);
+        addFiles.setLayoutParams(addLp);
+        box.addView(addFiles);
+        refreshAttachList();
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
+
+        final android.app.AlertDialog[] holder =
+                new android.app.AlertDialog[1];
+        holder[0] = Ui.sheet(this, R.drawable.ic_calendar,
+                isNew ? "Thêm việc" : "Sửa việc", null, scroll,
+                java.util.Arrays.asList(
+                        new Ui.Action(R.drawable.ic_x, "Huỷ",
+                                false, false, false, () -> {
+                            discardStagedAttachments(isNew);
+                            if (holder[0] != null) holder[0].dismiss();
+                        }),
+                        new Ui.Action(R.drawable.ic_check, "Lưu việc",
+                                true, false, false, () -> {
+                String prompt = promptInput.getText().toString().trim();
+                if (prompt.isEmpty() && stagedAttachments().isEmpty()) {
+                    Toast.makeText(this, "Nhập nội dung việc hoặc thêm file",
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                job.prompt = prompt;
+                job.hour = hourMinute[0];
+                job.minute = hourMinute[1];
+                job.repeat = repeatGroup.getCheckedRadioButtonId() - 1;
+                if (job.repeat < 0) job.repeat = Jobs.REPEAT_ONCE;
+                job.dateMillis = dateMillis[0];
+                int mask = 0;
+                for (int i = 0; i < 7; i++) if (dayBoxes[i].isChecked()) mask |= (1 << i);
+                job.daysMask = mask == 0 ? 0x7F : mask;
+                job.targetType = targetGroup.getCheckedRadioButtonId() - 1;
+                if (job.targetType < 0) job.targetType = Jobs.TARGET_NEW;
+                job.targetUrl = urlInput.getText().toString().trim();
+                job.enabled = true;
+                job.nextRun = Jobs.computeNextRun(job, System.currentTimeMillis());
+                if (job.nextRun <= 0) {
+                    Toast.makeText(this, "Chọn ngày giờ trong tương lai",
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                for (Jobs.Attachment at : pendingRemoved) at.file(this).delete();
+                job.attachments.clear();
+                job.attachments.addAll(stagedAttachments());
+                pendingAdded.clear();
+                pendingRemoved.clear();
+                editingJob = null;
+                Jobs.upsert(this, job);
+                Scheduler.schedule(this, job);
+                Toast.makeText(this, "Đã hẹn " + new SimpleDateFormat(
+                        "dd/MM/yyyy HH:mm", Locale.getDefault())
+                        .format(new Date(job.nextRun)), Toast.LENGTH_SHORT).show();
+                if (holder[0] != null) holder[0].dismiss();
+                rebuild();
+                        })));
+        holder[0].setOnCancelListener(d -> discardStagedAttachments(isNew));
+    }
+
+    private void discardStagedAttachments(boolean isNew) {
+        for (Jobs.Attachment at : pendingAdded) at.file(this).delete();
+        pendingAdded.clear();
+        pendingRemoved.clear();
+        if (isNew && editingJob != null) {
+            Backup.deleteRecursively(Jobs.attachmentDir(this, editingJob.id));
+        }
+        editingJob = null;
+    }
+
+    // ---------- log ----------
+
+    private void buildLog() {
+        List<AutoLog.Entry> entries = AutoLog.load(this, slot);
+        content.addView(Ui.groupTitle(this, R.drawable.ic_list, Store.loadAccount(this, slot).displayName()));
+        LinearLayout card = Ui.card(this);
+        if (entries.isEmpty()) {
+            content.addView(Ui.emptyState(this, R.drawable.ic_list,
+                    "Chưa có hoạt động",
+                    "Hoạt động tự động sẽ hiện ở đây.", null, 0, null));
+            return;
+        } else {
+            int shown = 0;
+            for (AutoLog.Entry e : entries) {
+                if (shown >= 50) break;
+                if (shown > 0) card.addView(Ui.divider(this));
+                shown++;
+                TextView tv = Ui.label(this,
+                        new SimpleDateFormat("dd/MM HH:mm", Locale.getDefault())
+                                .format(new Date(e.time)) + " · " + e.text,
+                        13, "payment".equals(e.type)
+                                ? Ui.danger(this) : Ui.text(this), false);
+                tv.setEllipsize(null);
+                tv.setPadding(Ui.dp(this, 16), Ui.dp(this, 10),
+                        Ui.dp(this, 16), Ui.dp(this, 10));
+                card.addView(tv);
+            }
+        }
+        content.addView(card);
+        if (!entries.isEmpty()) {
+            View clear = Ui.iconLabelButton(this, R.drawable.ic_trash,
+                    "Xoá nhật ký", false, true, v -> {
+                        AutoLog.clear(this, slot);
+                        rebuild();
+                    });
+            LinearLayout.LayoutParams clearLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 50));
+            clearLp.setMargins(Ui.dp(this, 16), Ui.dp(this, 16),
+                    Ui.dp(this, 16), 0);
+            clear.setLayoutParams(clearLp);
+            content.addView(clear);
+        }
+    }
+}

@@ -1,0 +1,51 @@
+MuseLEHA Desktop 1.7.5 — by Le Ha
+Quan ly 15 tai khoan Muse (https://muse.ai) tren Windows.
+Giay phep: Apache-2.0, Copyright 2026 Le Ha (xem file LICENSE).
+
+CACH CHAY
+1. Giai nen toan bo file MuseLEHA-1.7.5-win64.zip ra mot thu muc
+   (vd: D:\MuseLEHA).
+2. Mo thu muc MuseLEHA-1.7.5-win64, chay MuseLEHA-1.7.5.exe.
+   Khong copy rieng file .exe ra ngoai — no can cac file DLL va
+   thu muc resources cung thu muc. Tao shortcut: chuot phai vao
+   MuseLEHA-1.7.5.exe > Send to > Desktop.
+3. Lan dau Windows co the hien SmartScreen (app chua ky so):
+   bam "More info" > "Run anyway".
+Cap nhat tu ban cu: giai nen de len thu muc cu, du lieu tai khoan
+giu nguyen (nam o %APPDATA%\MuseLEHA, khong nam trong thu muc app).
+
+SU DUNG
+- Thanh tren cung hien tat ca tai khoan (logo Muse, vong mau, ten):
+  bam de chuyen tai khoan ngay, nut "+ Them" de them tai khoan,
+  chuot phai vao tai khoan de mo / doi ten / cai dat / lich gui
+  viec / dong / XOA TAI KHOAN (xoa han phien dang nhap + lich,
+  giai phong o de them tai khoan khac). Mo app la vao thang tai
+  khoan dung gan nhat. Khong con thanh doc ben trai.
+- Nut Menu (goc tren phai) mo panel gom theo nhom: Trang /
+  Ket noi / Tu dong / Du lieu / Quan ly. Trang tai khoan khong
+  bi tai lai khi mo panel.
+- Ket noi: dich vu dung chung (GitHub, Facebook, Google,
+  Cloudflare, aaPanel, phpMyAdmin, Hosting/cPanel, WordPress,
+  hoac tu nhap), KHONG phai tai khoan Muse. Dang nhap 1 lan
+  trong cua so rieng. Muse chinh (hoac Ha) duyet yeu cau xin
+  vao; quyen co thoi han (nhay cam mac dinh 15 phut), thu hoi
+  duoc, co nhat ky. Mat khau/cookie khong hien trong app.
+- Doi Muse phoi hop: tao quy trinh Lam -> Kiem cheo -> Chot
+  final theo checklist, so vong kiem mac dinh 2. "Chay ngay"
+  xep cac lenh theo thu tu vao Lich gui viec. App khong doc
+  duoc cau tra loi cua Muse nen khong tu ket luan DAT/CHUA DAT;
+  buoc Chot cho Ha duyet (mac dinh bat) moi gui.
+- Moi tai khoan tu tuy chinh: tu tai file Muse gui (giu nguyen
+  ten file goc), tu duyet khi Muse hoi (tru thanh toan/mua
+  hang, co Duyet ngam), lich gui viec theo ngay+gio chinh xac
+  kem nhieu file/anh dinh kem, giu chay nen.
+- Sao luu / Khoi phuc nam trong Menu > Du lieu (gom ca ket noi).
+  File sao luu Windows khong dung cho Android va nguoc lai.
+- Dong cua so = thu xuong khay he thong, lich gui viec van chay.
+  Thoat han: chuot phai icon khay > Thoat han.
+- File tai ve nam o Downloads\MuseLEHA\<ten tai khoan>.
+
+DU LIEU
+Du lieu nam o %APPDATA%\MuseLEHA. Khoi phuc tren cung may/cung
+tai khoan Windows la chac chan nhat; sang may khac Windows co
+the khong giai ma duoc phien dang nhap va can dang nhap lai.

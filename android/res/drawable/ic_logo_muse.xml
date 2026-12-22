@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MuseLEHA logo mark: abstract asterisk/spark, teal-to-blue. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp" android:height="48dp"
+    android:viewportWidth="48" android:viewportHeight="48">
+    <path android:fillColor="#0E7C86" android:pathData="M24.0,3.0 L27.4,20.8 L20.6,20.8 Z"/>
+    <path android:fillColor="#1299A8" android:pathData="M38.8,9.2 L28.7,24.1 L23.9,19.3 Z"/>
+    <path android:fillColor="#1B7FB8" android:pathData="M45.0,24.0 L27.2,27.4 L27.2,20.6 Z"/>
+    <path android:fillColor="#2E6FD8" android:pathData="M38.8,38.8 L23.9,28.7 L28.7,23.9 Z"/>
+    <path android:fillColor="#0E7C86" android:pathData="M24.0,45.0 L20.6,27.2 L27.4,27.2 Z"/>
+    <path android:fillColor="#1299A8" android:pathData="M9.2,38.8 L19.3,23.9 L24.1,28.7 Z"/>
+    <path android:fillColor="#1B7FB8" android:pathData="M3.0,24.0 L20.8,20.6 L20.8,27.4 Z"/>
+    <path android:fillColor="#2E6FD8" android:pathData="M9.2,9.2 L24.1,19.3 L19.3,24.1 Z"/>
+    <path android:fillColor="#0E7C86" android:pathData="M24,20.6 a3.4,3.4 0 1,0 0,6.8 a3.4,3.4 0 1,0 0,-6.8"/>
+</vector>

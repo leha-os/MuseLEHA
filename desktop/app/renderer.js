@@ -1,0 +1,1178 @@
+'use strict';
+/* Copyright 2026 Le Ha. SPDX-License-Identifier: Apache-2.0 */
+let state = null;
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmtTime = (t) => t ? new Date(t).toLocaleString('vi-VN') : '';
+const activeAcc = () => state && state.accounts.find((a) => a.slot === state.activeSlot);
+const COLORS = ['#0e7c86','#2563eb','#7c3aed','#db2777','#ea580c','#16a34a','#ca8a04','#0891b2','#4f46e5','#be185d','#15803d','#b45309','#0f766e','#9333ea','#1d4ed8'];
+
+/* Lucide-style stroke icons, drawn inline so buttons are icon + label. */
+const ICONS = {
+  home: '<path d="M4 11l8-7 8 7M6 9.5V20h12V9.5"/>',
+  clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+  download: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>',
+  settings: '<circle cx="12" cy="12" r="3.2"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>',
+  plug: '<path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0zM12 17v5"/>',
+  users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.2 3.4-5 6.5-5s5.7 1.8 6.5 5M16 5.2a3.5 3.5 0 0 1 0 5.9M17.8 15.3c2 .6 3.3 2.2 3.8 4.7"/>',
+  shield: '<path d="M12 3l7 3v5c0 4.8-3 8.4-7 10-4-1.6-7-5.2-7-10V6z"/><path d="M9 12l2 2 4-4.5"/>',
+  trash: '<path d="M4 7h16M9 7V4h6v3M6.5 7l1 13h9l1-13M10 11v6M14 11v6"/>',
+  edit: '<path d="M16.5 4.5l3 3L8 19l-4 1 1-4z"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  check: '<path d="M4.5 12.5l5 5L19.5 7"/>',
+  play: '<path d="M7 4.5l13 7.5-13 7.5z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  refresh: '<path d="M20 12a8 8 0 1 1-2.3-5.6M20 3v5h-5"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M20.5 20.5L16 16"/>',
+  external: '<path d="M14 4h6v6M20 4L11 13M9 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3"/>',
+  archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>',
+  restore: '<path d="M4 12a8 8 0 1 1 2.3 5.6M4 21v-5h5"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/>',
+  key: '<circle cx="8" cy="15" r="4.5"/><path d="M11.2 11.8L20 3M16.5 6.5l3 3M14 9l2.5 2.5"/>',
+  send: '<path d="M21 3L10.5 13.5M21 3l-6.8 18-3.7-7.5L3 9.8z"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8A2 2 0 0 1 21 9.5v8A2 2 0 0 1 19 19.5H5A2 2 0 0 1 3 17.5z"/>',
+  power: '<path d="M12 3v8M6.3 6.5a8 8 0 1 0 11.4 0"/>',
+};
+const icon = (name) =>
+  `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+/* Unified MuseLEHA logo mark: one eight-point spark, teal-to-blue,
+   identical in the header, empty state, avatars, About and app icon. */
+const LOGO_MARK = '<svg class="logo-mark" viewBox="0 0 48 48" aria-hidden="true">' +
+  '<path fill="#0E7C86" d="M24 3 L27.4 20.8 L20.6 20.8 Z"/>' +
+  '<path fill="#1299A8" d="M38.8 9.2 L28.7 24.1 L23.9 19.3 Z"/>' +
+  '<path fill="#1B7FB8" d="M45 24 L27.2 27.4 L27.2 20.6 Z"/>' +
+  '<path fill="#2E6FD8" d="M38.8 38.8 L23.9 28.7 L28.7 23.9 Z"/>' +
+  '<path fill="#0E7C86" d="M24 45 L20.6 27.2 L27.4 27.2 Z"/>' +
+  '<path fill="#1299A8" d="M9.2 38.8 L19.3 23.9 L24.1 28.7 Z"/>' +
+  '<path fill="#1B7FB8" d="M3 24 L20.8 20.6 L20.8 27.4 Z"/>' +
+  '<path fill="#2E6FD8" d="M9.2 9.2 L24.1 19.3 L19.3 24.1 Z"/>' +
+  '<circle cx="24" cy="24" r="3.4" fill="#0E7C86"/></svg>';
+const ASTERISK = LOGO_MARK;
+function avatarHtml(a, id) {
+  return `<span class="avatar" ${id ? `id="${id}"` : ''} ` +
+    `style="--ring-color:${esc(a.color)}">${LOGO_MARK}` +
+    `${a.warm ? '<span class="dot"></span>' : ''}</span>`;
+}
+
+function toast(msg, isError) {
+  const el = document.createElement('div');
+  el.className = 'toast' + (isError ? ' error' : '');
+  el.textContent = msg;
+  $('#toasts').appendChild(el);
+  setTimeout(() => el.remove(), isError ? 8000 : 4500);
+}
+function reportBounds() {
+  const r = $('#content').getBoundingClientRect();
+  window.api.setBounds({ x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) });
+}
+new ResizeObserver(reportBounds).observe($('#content'));
+window.addEventListener('resize', reportBounds);
+
+/* ---- Top avatar strip ---- */
+function renderStrip() {
+  const strip = $('#strip');
+  strip.innerHTML = '';
+  for (const a of state.accounts) {
+    if (!a.created) continue;
+    const el = document.createElement('button');
+    el.className = 'acc-item' + (a.active ? ' active' : '');
+    el.title = a.name;
+    el.innerHTML = `${avatarHtml(a)}
+      <span class="acc-label">${esc(a.name)}</span>`;
+    el.onclick = () => { if (!a.active) window.api.openAccount(a.slot); };
+    el.oncontextmenu = (e) => { e.preventDefault(); accountMenu(e.clientX, e.clientY, a); };
+    strip.appendChild(el);
+    if (a.active) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+  const created = state.accounts.filter((a) => a.created).length;
+  $('#btn-add').style.display = created >= 15 ? 'none' : '';
+  const acc = activeAcc();
+  $('#empty').style.display = acc ? 'none' : 'flex';
+  if (!acc) $('#url-text').textContent = 'muse.ai';
+  reportBounds();
+}
+function showMenu(x, y, items, alignRight) {
+  const menu = $('#ctx-menu');
+  menu.innerHTML = '';
+  for (const it of items) {
+    if (it === '-') {
+      const s = document.createElement('div');
+      s.className = 'sep';
+      menu.appendChild(s);
+      continue;
+    }
+    const [label, fn, cls, iconName] = it;
+    const d = document.createElement('div');
+    d.innerHTML = (iconName ? icon(iconName) : '') + `<span>${esc(label)}</span>`;
+    if (cls) d.className = cls;
+    d.onclick = () => { menu.classList.add('hidden'); fn(); };
+    menu.appendChild(d);
+  }
+  menu.classList.remove('hidden');
+  const w = menu.offsetWidth;
+  const h = menu.offsetHeight;
+  menu.style.left = Math.max(8, Math.min(alignRight ? x - w : x, innerWidth - w - 8)) + 'px';
+  menu.style.top = Math.max(8, Math.min(y, innerHeight - h - 8)) + 'px';
+}
+function accountMenu(x, y, a) {
+  showMenu(x, y, [
+    ['Mở', () => window.api.openAccount(a.slot), '', 'external'],
+    ['Đổi tên', () => renameFlow(a), '', 'edit'],
+    ['Cài đặt tài khoản', () => accountSettingsModal(a.slot), '', 'settings'],
+    ['Lịch gửi việc', () => jobsModal(a.slot), '', 'clock'],
+    '-',
+    ['Đóng tài khoản', () => window.api.closeAccount(a.slot), '', 'power'],
+    ['Xoá tài khoản', () => deleteAccountFlow(a), 'danger', 'trash'],
+  ]);
+}
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('#ctx-menu')) $('#ctx-menu').classList.add('hidden');
+});
+
+/* ---- Modal helpers ---- */
+function modal(html) {
+  const root = $('#modal-root');
+  root.innerHTML = `<div class="modal-bg"><div class="modal">${html}</div></div>`;
+  const bg = root.firstElementChild;
+  bg.addEventListener('mousedown', (e) => { if (e.target === bg) closeModal(); });
+  return bg.querySelector('.modal');
+}
+function closeModal() { $('#modal-root').innerHTML = ''; }
+function confirmModal(title, body, okLabel, danger) {
+  return new Promise((resolve) => {
+    const m = modal(`<h2>${esc(title)}</h2><p class="muted-text" style="font-size:13.5px">${body}</p>
+      <div class="modal-actions"><button class="btn" id="cf-no">Huỷ</button>
+      <button class="btn ${danger ? 'danger' : 'primary'}" id="cf-yes">${esc(okLabel)}</button></div>`);
+    m.querySelector('#cf-no').onclick = () => { closeModal(); resolve(false); };
+    m.querySelector('#cf-yes').onclick = () => { closeModal(); resolve(true); };
+  });
+}
+const switchHtml = (id, on) =>
+  `<label class="switch"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><span></span></label>`;
+
+function createAccountFlow() {
+  const free = state.accounts.find((a) => !a.created);
+  if (!free) return toast('Đã đủ 15 tài khoản.', true);
+  const m = modal(`<h2>Thêm tài khoản</h2>
+    <div class="field"><label>Tên tài khoản</label>
+    <input type="text" id="new-name" value="Muse ${free.slot}"></div>
+    <div class="modal-actions"><button class="btn" id="cn-no">Huỷ</button>
+    <button class="btn primary" id="cn-yes">Tạo & đăng nhập</button></div>`);
+  const input = m.querySelector('#new-name');
+  input.focus(); input.select();
+  m.querySelector('#cn-no').onclick = closeModal;
+  const go = async () => { closeModal(); await window.api.createAccount(free.slot, input.value); };
+  m.querySelector('#cn-yes').onclick = go;
+  input.onkeydown = (e) => { if (e.key === 'Enter') go(); };
+}
+function renameFlow(a) {
+  const m = modal(`<h2>Đổi tên</h2>
+    <div class="field"><label>Tên tài khoản</label>
+    <input type="text" id="rn-name" value="${esc(a.name)}"></div>
+    <div class="modal-actions"><button class="btn" id="rn-no">Huỷ</button>
+    <button class="btn primary" id="rn-yes">Lưu</button></div>`);
+  const input = m.querySelector('#rn-name');
+  input.focus(); input.select();
+  m.querySelector('#rn-no').onclick = closeModal;
+  const go = async () => {
+    await window.api.updateAccount(a.slot, { name: input.value });
+    closeModal();
+  };
+  m.querySelector('#rn-yes').onclick = go;
+  input.onkeydown = (e) => { if (e.key === 'Enter') go(); };
+}
+async function deleteAccountFlow(a) {
+  const ok = await confirmModal('Xoá tài khoản?',
+    `Tài khoản <b>${esc(a.name)}</b> sẽ bị xoá hẳn: phiên đăng nhập, lịch gửi việc ` +
+    `và quyền kết nối của tài khoản này đều bị xoá, ô tài khoản được giải phóng ` +
+    `để thêm tài khoản khác. Không khôi phục lại được (trừ khi có bản sao lưu).`,
+    'Xoá tài khoản', true);
+  if (ok) {
+    await window.api.deleteAccount(a.slot);
+    state = await window.api.getState();
+    renderStrip();
+    renderPanel();
+    toast('Đã xoá tài khoản ' + a.name);
+  }
+}
+
+/* ---- Per-account settings ---- */
+function accountSettingsModal(slot) {
+  const a = state.accounts[slot - 1];
+  const ad = a.settings.autoDownload;
+  const jobs = state.jobs.filter((j) => j.slot === slot);
+  const jobsOn = jobs.filter((j) => j.enabled).length;
+  const chip = (v, label) => `<button class="chip ad-type ${ad.types.includes(v) ? 'on' : ''}" data-v="${v}">${label}</button>`;
+  const seg = (v, label) => `<button class="aa-seg ${a.settings.autoApprove === v ? 'on' : ''}" data-v="${v}">${label}</button>`;
+  const m = modal(`
+    <div class="modal-head">
+      ${avatarHtml(a, 'as-avatar')}
+      <input type="text" id="as-name" value="${esc(a.name)}" aria-label="Tên tài khoản">
+    </div>
+    <div class="group">
+      <div class="group-title">Màu avatar</div>
+      <div class="colors" id="as-colors">
+        ${COLORS.map((c) => `<button data-c="${c}" style="background:${c}" class="${c === a.color ? 'on' : ''}" aria-label="Màu"></button>`).join('')}
+      </div>
+    </div>
+    <div class="group">
+      <div class="group-title">Tự tải file Muse gửi</div>
+      <div class="row-item"><span class="grow">Tự tải về máy</span>${switchHtml('ad-on', ad.on)}</div>
+      <div class="chips">${chip('documents', 'Tài liệu')}${chip('images', 'Ảnh')}${chip('videos', 'Video')}${chip('audio', 'Âm thanh')}</div>
+      <div class="row-item"><span class="grow">Chỉ tải file mới</span>${switchHtml('ad-onlynew', ad.onlyNew)}</div>
+      <div class="row-item clickable" id="as-dl-logs"><span class="grow">Lịch sử tải</span><span class="chev">›</span></div>
+    </div>
+    <div class="group">
+      <div class="group-title">Tự duyệt khi Muse hỏi</div>
+      <div class="segmented">${seg('off', 'Tắt')}${seg('except-payment', 'Trừ thanh toán')}${seg('all', 'Tất cả')}</div>
+      <div class="row-item"><span class="grow">Duyệt ngầm<span class="sub" style="display:block">Ẩn hộp duyệt, không che màn hình</span></span>${switchHtml('aa-silent', a.settings.autoApproveSilent !== false)}</div>
+      <div class="row-item clickable" id="as-aa-logs"><span class="grow">Lịch sử tự duyệt</span><span class="chev">›</span></div>
+    </div>
+    <div class="group">
+      <div class="group-title">Lịch gửi việc</div>
+      <div class="row-item clickable" id="as-jobs"><span class="grow">${jobs.length ? jobsOn + '/' + jobs.length + ' lịch đang bật' : 'Chưa có lịch'}</span><span class="chev">›</span></div>
+    </div>
+    <div class="group">
+      <div class="group-title">Chạy nền</div>
+      <div class="row-item"><span class="grow">Giữ tài khoản luôn mở sẵn</span>${switchHtml('as-keep', a.settings.keepAlive)}</div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn" id="as-no">Đóng</button>
+      <button class="btn primary" id="as-yes">Lưu</button>
+    </div>`);
+  let color = a.color;
+  let approve = a.settings.autoApprove;
+  m.querySelectorAll('#as-colors button').forEach((b) => b.onclick = () => {
+    color = b.dataset.c;
+    const av = m.querySelector('#as-avatar');
+    av.style.background = color;
+    av.style.setProperty('--ring-color', color);
+    m.querySelectorAll('#as-colors button').forEach((x) => x.classList.toggle('on', x === b));
+  });
+  m.querySelectorAll('.ad-type').forEach((b) => b.onclick = () => b.classList.toggle('on'));
+  m.querySelectorAll('.aa-seg').forEach((b) => b.onclick = () => {
+    approve = b.dataset.v;
+    m.querySelectorAll('.aa-seg').forEach((x) => x.classList.toggle('on', x === b));
+  });
+  m.querySelector('#as-no').onclick = closeModal;
+  m.querySelector('#as-dl-logs').onclick = () => logsModal('downloads', slot);
+  m.querySelector('#as-aa-logs').onclick = () => logsModal('approve', slot);
+  m.querySelector('#as-jobs').onclick = () => jobsModal(slot);
+  m.querySelector('#as-yes').onclick = async () => {
+    await window.api.updateAccount(slot, {
+      name: m.querySelector('#as-name').value,
+      color,
+      settings: {
+        autoDownload: {
+          on: m.querySelector('#ad-on').checked,
+          onlyNew: m.querySelector('#ad-onlynew').checked,
+          types: [...m.querySelectorAll('.ad-type.on')].map((x) => x.dataset.v),
+        },
+        autoApprove: approve,
+        autoApproveSilent: m.querySelector('#aa-silent').checked,
+        keepAlive: m.querySelector('#as-keep').checked,
+      },
+    });
+    closeModal();
+    toast('Đã lưu cài đặt ' + a.name);
+  };
+}
+function logsModal(kind, slot) {
+  const titles = { approve: 'Lịch sử tự duyệt', downloads: 'Lịch sử tải file', jobs: 'Lịch sử gửi việc', team: 'Nhật ký Đội Muse' };
+  const rows = (state.logs[kind] || []).filter((l) => !slot || l.slot === slot);
+  const render = (l) => {
+    if (kind === 'approve') return `<b>${esc(l.account || '')}</b> — ${l.action === 'clicked' ? 'đã tự duyệt' : 'bỏ qua (thanh toán)'} “${esc(l.label)}”<br>${esc(l.snippet || '')}<br>${fmtTime(l.time)}`;
+    if (kind === 'downloads') return `<b>${esc(l.account || '')}</b> — ${esc(l.filename)} (${esc(l.state)})<br>${fmtTime(l.time)}`;
+    if (kind === 'team') return `<b>${esc(l.workflow || 'Đội Muse')}</b> — ${esc(l.detail || '')}<br>${fmtTime(l.time)}`;
+    const st = { done: 'đã gửi', failed: 'thất bại', missed: 'đã lỡ', 'done-missing-attachments': 'đã gửi, thiếu file đính kèm' }[l.state] || l.state;
+    return `<b>${esc(l.account || '')}</b> — ${esc(st)}${l.catchUp ? ' (chạy bù)' : ''}: ${esc(l.prompt)}<br>${fmtTime(l.scheduled)}${l.detail ? ' · ' + esc(l.detail) : ''}`;
+  };
+  const m = modal(`<h2>${titles[kind]}</h2>
+    ${rows.length ? rows.map((l) => `<div class="log">${render(l)}</div>`).join('') : '<p class="muted-text">Chưa có mục nào.</p>'}
+    <div class="modal-actions"><button class="btn" id="lg-clear">Xoá lịch sử</button>
+    <button class="btn primary" id="lg-close">Đóng</button></div>`);
+  m.querySelector('#lg-close').onclick = closeModal;
+  m.querySelector('#lg-clear').onclick = async () => { await window.api.clearLogs(kind); closeModal(); };
+}
+
+/* ---- Scheduled jobs ---- */
+const DAY_LABELS = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
+const fmtSize = (n) => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB'
+  : n >= 1024 ? Math.round(n / 1024) + ' KB' : n + ' B';
+const fmtDateTime = (t) => {
+  const d = new Date(t);
+  const p = (x) => String(x).padStart(2, '0');
+  return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+function jobMeta(j) {
+  const rep = j.repeat === 'once' ? 'Một lần'
+    : j.repeat === 'daily' ? 'Hằng ngày'
+    : (j.days || []).slice().sort().map((d) => DAY_LABELS[d]).join(', ');
+  const target = j.target === 'new' ? 'chat mới' : j.target === 'url' ? 'chat theo link' : 'chat đang mở';
+  const att = (j.attachments || []).length ? ` · ${j.attachments.length} file đính kèm` : '';
+  const when = j.enabled && j.nextRun ? 'Lần tới: ' + fmtDateTime(j.nextRun)
+    : j.repeat === 'once' && j.date ? `Ngày ${j.date.split('-').reverse().join('/')} ${j.time}`
+    : `${rep} ${j.time}`;
+  return `${when} · ${rep} · ${target}${att}`;
+}
+function jobsModal(slot) {
+  const a = state.accounts[slot - 1];
+  const jobs = state.jobs.filter((j) => j.slot === slot).slice().sort((x, y) => {
+    const nx = x.enabled && x.nextRun ? new Date(x.nextRun).getTime() : Infinity;
+    const ny = y.enabled && y.nextRun ? new Date(y.nextRun).getTime() : Infinity;
+    return nx - ny;
+  });
+  const m = modal(`<h2>Lịch gửi việc — ${esc(a.name)}</h2>
+    ${jobs.length ? jobs.map((j) => `<div class="job">
+      <div class="job-top"><div class="job-prompt">${esc(j.prompt)}</div>
+      ${switchHtml('', j.enabled).replace('id=""', `class="job-on" data-id="${j.id}"`)}</div>
+      <div class="job-meta">${esc(jobMeta(j))}</div>
+      <div class="job-btns">
+        <button class="job-run" data-id="${j.id}">${icon('send')}<span>Gửi ngay</span></button>
+        <button class="job-edit" data-id="${j.id}">${icon('edit')}<span>Sửa</span></button>
+        <button class="job-dup" data-id="${j.id}">${icon('copy')}<span>Nhân bản</span></button>
+        <button class="job-del" data-id="${j.id}">${icon('trash')}<span>Xoá</span></button>
+      </div></div>`).join('') : '<p class="muted-text">Chưa có lịch nào.</p>'}
+    <div class="modal-actions">
+      <button class="btn" id="jb-logs">Lịch sử</button>
+      <button class="btn" id="jb-close">Đóng</button>
+      <button class="btn primary" id="jb-add">Thêm lịch</button>
+    </div>`);
+  m.querySelector('#jb-close').onclick = closeModal;
+  m.querySelector('#jb-logs').onclick = () => jobsLogsRefresh(slot);
+  m.querySelector('#jb-add').onclick = () => jobEditModal(slot, null);
+  m.querySelectorAll('.job-on').forEach((c) => c.onchange = async () => {
+    const j = state.jobs.find((x) => x.id === c.dataset.id);
+    await window.api.saveJob({ ...j, enabled: c.checked });
+    jobsModal(slot);
+  });
+  m.querySelectorAll('.job-run').forEach((b) => b.onclick = async () => {
+    closeModal();
+    toast('Đang gửi việc cho ' + a.name + '…');
+    await window.api.runJobNow(b.dataset.id);
+  });
+  m.querySelectorAll('.job-edit').forEach((b) => b.onclick = () =>
+    jobEditModal(slot, state.jobs.find((x) => x.id === b.dataset.id)));
+  m.querySelectorAll('.job-dup').forEach((b) => b.onclick = async () => {
+    await window.api.duplicateJob(b.dataset.id);
+    state = await window.api.getState();
+    jobsModal(slot);
+  });
+  m.querySelectorAll('.job-del').forEach((b) => b.onclick = async () => {
+    await window.api.deleteJob(b.dataset.id);
+    state = await window.api.getState();
+    jobsModal(slot);
+  });
+}
+async function jobsLogsRefresh(slot) {
+  state = await window.api.getState();
+  logsModal('jobs', slot);
+}
+function jobEditModal(slot, job) {
+  const now = new Date();
+  const p2 = (x) => String(x).padStart(2, '0');
+  const today = `${now.getFullYear()}-${p2(now.getMonth() + 1)}-${p2(now.getDate())}`;
+  const j = job || { slot, prompt: '', time: p2(now.getHours()) + ':' + p2(now.getMinutes()),
+    repeat: 'once', days: [1, 2, 3, 4, 5], date: today, target: 'new', url: '', enabled: true, attachments: [] };
+  let attachments = (j.attachments || []).map((x) => ({ ...x }));
+  const m = modal(`<h2>${job ? 'Sửa lịch' : 'Thêm lịch'} gửi việc</h2>
+    <div class="field"><label>Việc gửi cho Muse</label>
+    <textarea id="je-prompt" placeholder="Nội dung việc…">${esc(j.prompt)}</textarea></div>
+    <div class="row">
+      <div class="field"><label>Ngày</label><input type="date" id="je-date" value="${esc(j.date || today)}"></div>
+      <div class="field"><label>Giờ</label><input type="time" id="je-time" value="${esc(j.time)}"></div>
+      <div class="field"><label>Lặp lại</label><select id="je-repeat">
+        <option value="once" ${j.repeat === 'once' ? 'selected' : ''}>Một lần</option>
+        <option value="daily" ${j.repeat === 'daily' ? 'selected' : ''}>Hằng ngày</option>
+        <option value="weekdays" ${j.repeat === 'weekdays' ? 'selected' : ''}>Theo thứ</option>
+      </select></div>
+    </div>
+    <div class="field" id="je-days-wrap"><label>Ngày trong tuần</label>
+      <div class="days" id="je-days">${DAY_LABELS.map((d, i) =>
+        `<button data-d="${i}" class="${(j.days || []).includes(i) ? 'on' : ''}">${d}</button>`).join('')}</div></div>
+    <div class="field"><label>File / ảnh đính kèm</label>
+      <div class="drop-zone" id="je-drop">Bấm để chọn file, hoặc kéo thả file / ảnh vào đây</div>
+      <div class="att-list" id="je-atts"></div>
+      <div class="att-total" id="je-att-total"></div>
+    </div>
+    <div class="row">
+      <div class="field"><label>Gửi vào</label><select id="je-target">
+        <option value="new" ${j.target === 'new' ? 'selected' : ''}>Chat mới</option>
+        <option value="current" ${j.target === 'current' ? 'selected' : ''}>Chat đang mở</option>
+        <option value="url" ${j.target === 'url' ? 'selected' : ''}>Link chat</option>
+      </select></div>
+      <div class="field" id="je-url-wrap"><label>Link chat</label>
+      <input type="text" id="je-url" value="${esc(j.url || '')}" placeholder="https://muse.ai/…"></div>
+    </div>
+    <div class="modal-actions"><button class="btn" id="je-no">Huỷ</button>
+    <button class="btn primary" id="je-yes">Lưu</button></div>`);
+  const renderAtts = () => {
+    const list = m.querySelector('#je-atts');
+    list.innerHTML = attachments.map((att, i) => {
+      const ext = (att.name.split('.').pop() || 'file').slice(0, 4);
+      const thumb = att.thumb
+        ? `<img src="${att.thumb}" alt="">`
+        : `<span class="att-ext">${esc(ext)}</span>`;
+      return `<div class="att">${thumb}
+        <div class="att-info"><div class="att-name">${esc(att.name)}</div>
+        <div class="att-size">${fmtSize(att.size || 0)}</div></div>
+        <button class="att-remove" data-i="${i}" title="Bỏ file này" aria-label="Bỏ file">×</button></div>`;
+    }).join('');
+    const total = attachments.reduce((sum, x) => sum + (x.size || 0), 0);
+    m.querySelector('#je-att-total').textContent = attachments.length
+      ? `${attachments.length} file · tổng ${fmtSize(total)}` : '';
+    list.querySelectorAll('.att-remove').forEach((b) => b.onclick = () => {
+      attachments.splice(+b.dataset.i, 1);
+      renderAtts();
+    });
+  };
+  renderAtts();
+  if (job && attachments.some((x) => x.stored && !x.thumb)) {
+    window.api.attachmentThumbs(job.id).then((r) => {
+      if (!r.ok) return;
+      attachments.forEach((x) => { if (x.stored && r.thumbs[x.stored]) x.thumb = r.thumbs[x.stored]; });
+      renderAtts();
+    }).catch(() => {});
+  }
+  const addFiles = (files) => {
+    for (const f of files || []) {
+      if (!attachments.some((x) => x.sourcePath && x.sourcePath === f.sourcePath)) attachments.push(f);
+    }
+    renderAtts();
+  };
+  const drop = m.querySelector('#je-drop');
+  drop.onclick = async () => {
+    const r = await window.api.pickAttachments();
+    if (r.ok) addFiles(r.files);
+  };
+  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
+  drop.ondragleave = () => drop.classList.remove('over');
+  drop.ondrop = async (e) => {
+    e.preventDefault();
+    drop.classList.remove('over');
+    const paths = [...e.dataTransfer.files].map((f) => window.api.pathForFile(f)).filter(Boolean);
+    if (paths.length) {
+      const r = await window.api.statFiles(paths);
+      if (r.ok) addFiles(r.files);
+    }
+  };
+  const sync = () => {
+    m.querySelector('#je-days-wrap').style.display = m.querySelector('#je-repeat').value === 'weekdays' ? '' : 'none';
+    m.querySelector('#je-url-wrap').style.display = m.querySelector('#je-target').value === 'url' ? '' : 'none';
+  };
+  m.querySelector('#je-repeat').onchange = sync;
+  m.querySelector('#je-target').onchange = sync;
+  sync();
+  m.querySelectorAll('#je-days button').forEach((b) => b.onclick = () => b.classList.toggle('on'));
+  m.querySelector('#je-no').onclick = () => jobsModal(slot);
+  m.querySelector('#je-yes').onclick = async () => {
+    const prompt = m.querySelector('#je-prompt').value.trim();
+    if (!prompt && !attachments.length) return toast('Hãy nhập việc gửi cho Muse.', true);
+    const repeat = m.querySelector('#je-repeat').value;
+    const days = [...m.querySelectorAll('#je-days button.on')].map((b) => +b.dataset.d);
+    if (repeat === 'weekdays' && !days.length) return toast('Hãy chọn ít nhất một ngày.', true);
+    if (repeat === 'once' && !m.querySelector('#je-date').value) return toast('Hãy chọn ngày gửi.', true);
+    await window.api.saveJob({
+      ...j, slot, prompt,
+      time: m.querySelector('#je-time').value || '08:00',
+      repeat, days,
+      date: m.querySelector('#je-date').value,
+      target: m.querySelector('#je-target').value,
+      url: m.querySelector('#je-url').value.trim(),
+      attachments: attachments.map(({ thumb, ...rest }) => rest),
+      enabled: true,
+    });
+    state = await window.api.getState();
+    toast('Đã lưu lịch.');
+    jobsModal(slot);
+  };
+}
+
+/* ---- General settings / about ---- */
+function settingsModal() {
+  const s = state.settings;
+  const m = modal(`<h2>Cài đặt chung</h2>
+    <div class="group">
+      <div class="group-title">Chuyển tài khoản</div>
+      <div class="row-item"><span class="grow">Tài khoản giữ mở sẵn</span>
+        <select id="st-warm" style="background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:6px 8px">
+        ${[1, 2, 3, 5, 15].map((n) => `<option value="${n}" ${s.warmLimit === n ? 'selected' : ''}>${n}</option>`).join('')}
+        </select></div>
+    </div>
+    <div class="group">
+      <div class="group-title">Chạy nền</div>
+      <div class="row-item"><span class="grow">Đóng cửa sổ thu xuống khay</span>${switchHtml('st-tray', s.closeToTray)}</div>
+      <div class="row-item"><span class="grow">Khởi động cùng Windows</span>${switchHtml('st-auto', s.autoStart)}</div>
+      <div class="row-item"><span class="grow">Khởi động thu nhỏ xuống khay</span>${switchHtml('st-min', s.startMinimized)}</div>
+    </div>
+    <div class="group">
+      <div class="group-title">Lịch sử</div>
+      <div class="row-item clickable" id="st-log-approve"><span class="grow">Tự duyệt</span><span class="chev">›</span></div>
+      <div class="row-item clickable" id="st-log-downloads"><span class="grow">Tải file</span><span class="chev">›</span></div>
+      <div class="row-item clickable" id="st-log-jobs"><span class="grow">Gửi việc</span><span class="chev">›</span></div>
+    </div>
+    <div class="modal-actions"><button class="btn" id="st-no">Đóng</button>
+    <button class="btn primary" id="st-yes">Lưu</button></div>`);
+  m.querySelector('#st-no').onclick = closeModal;
+  m.querySelector('#st-log-approve').onclick = () => logsModal('approve');
+  m.querySelector('#st-log-downloads').onclick = () => logsModal('downloads');
+  m.querySelector('#st-log-jobs').onclick = () => logsModal('jobs');
+  m.querySelector('#st-yes').onclick = async () => {
+    await window.api.saveSettings({
+      warmLimit: +m.querySelector('#st-warm').value,
+      closeToTray: m.querySelector('#st-tray').checked,
+      autoStart: m.querySelector('#st-auto').checked,
+      startMinimized: m.querySelector('#st-min').checked,
+    });
+    closeModal();
+    toast('Đã lưu cài đặt.');
+  };
+}
+function aboutModal() {
+  const m = modal(`<div class="about">
+    <div class="empty-mark">${ASTERISK}</div>
+    <h2>MuseLEHA Desktop ${esc(state.version)}</h2>
+    <p class="muted-text">15 tài khoản Muse · by Le Ha</p>
+    <p class="muted-text" style="margin-top:10px">Sao lưu Windows không khôi phục sang Android và ngược lại.</p>
+    </div>
+    <div class="modal-actions"><button class="btn primary" id="ab-close">Đóng</button></div>`);
+  m.querySelector('#ab-close').onclick = closeModal;
+}
+
+/* ---- Backup / restore ---- */
+function backupFlow() {
+  const m = modal(`<h2>Sao lưu</h2>
+    <div class="group">
+      <div class="row-item"><span class="grow">Đặt mật khẩu mã hoá</span>${switchHtml('bk-enc', true)}</div>
+    </div>
+    <div class="field" id="bk-pw-wrap"><label>Mật khẩu</label><input type="password" id="bk-pw"></div>
+    <div class="field" id="bk-pw2-wrap"><label>Nhập lại mật khẩu</label><input type="password" id="bk-pw2"></div>
+    <div class="modal-actions"><button class="btn" id="bk-no">Huỷ</button>
+    <button class="btn primary" id="bk-yes">Sao lưu</button></div>`);
+  const sync = () => {
+    const on = m.querySelector('#bk-enc').checked;
+    m.querySelector('#bk-pw-wrap').style.display = on ? '' : 'none';
+    m.querySelector('#bk-pw2-wrap').style.display = on ? '' : 'none';
+  };
+  m.querySelector('#bk-enc').onchange = sync;
+  sync();
+  m.querySelector('#bk-no').onclick = closeModal;
+  m.querySelector('#bk-yes').onclick = async () => {
+    let password = '';
+    if (m.querySelector('#bk-enc').checked) {
+      password = m.querySelector('#bk-pw').value;
+      if (password.length < 4) return toast('Mật khẩu ít nhất 4 ký tự.', true);
+      if (password !== m.querySelector('#bk-pw2').value) return toast('Hai lần nhập mật khẩu chưa khớp.', true);
+    }
+    closeModal();
+    toast('Đang sao lưu…');
+    const r = await window.api.backup(password);
+    if (r.ok) toast(`Đã sao lưu ${r.files} file (${(r.bytes / 1048576).toFixed(1)} MB): ${r.filePath}`);
+    else if (!r.canceled) toast('Sao lưu thất bại: ' + r.error, true);
+  };
+}
+async function restoreFlow() {
+  const pick = await window.api.restorePick();
+  if (!pick.ok) return;
+  let password = '';
+  if (pick.encrypted) {
+    password = await new Promise((resolve) => {
+      const m = modal(`<h2>Nhập mật khẩu</h2>
+        <p class="muted-text">${esc(pick.fileName)}</p>
+        <div class="field" style="margin-top:12px"><label>Mật khẩu</label><input type="password" id="rs-pw"></div>
+        <div class="modal-actions"><button class="btn" id="rs-no">Huỷ</button>
+        <button class="btn primary" id="rs-yes">Kiểm tra</button></div>`);
+      m.querySelector('#rs-pw').focus();
+      m.querySelector('#rs-no').onclick = () => { closeModal(); resolve(null); };
+      m.querySelector('#rs-yes').onclick = () => { const v = m.querySelector('#rs-pw').value; closeModal(); resolve(v); };
+    });
+    if (password === null) { await window.api.restoreCancel(); return; }
+  }
+  toast('Đang kiểm tra file sao lưu…');
+  const prep = await window.api.restorePrepare(password);
+  if (!prep.ok) { toast('Không khôi phục được: ' + prep.error, true); await window.api.restoreCancel(); return; }
+  const s = prep.summary;
+  const ok = await confirmModal('Khôi phục sao lưu?',
+    `Bản sao lưu ${esc(s.createdAt || '')} gồm <b>${s.accounts} tài khoản</b>${s.names && s.names.length ? ' (' + esc(s.names.join(', ')) + ')' : ''}. Dữ liệu hiện tại sẽ bị ghi đè và app khởi động lại.`,
+    'Khôi phục', true);
+  if (!ok) { await window.api.restoreCancel(); return; }
+  const r = await window.api.restoreApply();
+  if (!r.ok) toast('Khôi phục thất bại: ' + r.error, true);
+}
+
+
+/* ---- Grouped menu panel (no left rail) ----
+ * The panel is DOM beside the content area: opening it shrinks the
+ * content, the ResizeObserver reports new bounds, and the account
+ * view is resized only, never destroyed or reloaded. */
+let activePanel = 'closed';
+const PANEL_TITLES = {
+  menu: 'Menu', connectors: 'Kết nối', team: 'Đội Muse phối hợp',
+  jobs: 'Lịch gửi việc', downloads: 'Tải về', logs: 'Nhật ký', settings: 'Cài đặt',
+};
+function setPanel(name) {
+  activePanel = name;
+  $('#panel').classList.toggle('hidden', name === 'closed');
+  $('#btn-menu').classList.toggle('active', name !== 'closed');
+  if (name !== 'closed') {
+    $('#panel-title').textContent = PANEL_TITLES[name] || 'Menu';
+    $('#panel-back').classList.toggle('hidden', name === 'menu');
+    renderPanel();
+  }
+  reportBounds();
+}
+function menuRow(iconName, label, sub, id) {
+  return `<button class="menu-row" id="${id}">${icon(iconName)}
+    <span class="grow"><span class="menu-label">${esc(label)}</span>
+    ${sub ? `<span class="sub">${esc(sub)}</span>` : ''}</span>
+    <span class="chev">›</span></button>`;
+}
+function panelMenu(body, acc) {
+  const pending = (state.connectorRequests || []).filter((r) => r.status === 'pending').length;
+  const gateJobs = state.jobs.filter((j) => j.gate === 'ha').length;
+  body.innerHTML = `
+    <div class="group"><div class="group-title">Trang</div>
+      ${menuRow('home', 'Trang chủ Muse', acc ? acc.name : 'Chưa có tài khoản', 'm-home')}
+      ${menuRow('refresh', 'Tải lại trang', '', 'm-reload')}
+      ${menuRow('search', 'Tìm trong trang', 'Ctrl+F', 'm-find')}
+      ${menuRow('external', 'Mở bằng trình duyệt', '', 'm-browser')}
+    </div>
+    <div class="group"><div class="group-title">Kết nối</div>
+      ${menuRow('plug', 'Kết nối', (state.connectors || []).length + ' dịch vụ dùng chung' +
+        (pending ? ' · ' + pending + ' yêu cầu chờ duyệt' : ''), 'm-connectors')}
+      ${menuRow('users', 'Đội Muse phối hợp', (state.workflows || []).length + ' quy trình' +
+        (gateJobs ? ' · ' + gateJobs + ' bước Chốt chờ Ha duyệt' : ''), 'm-team')}
+    </div>
+    <div class="group"><div class="group-title">Tự động</div>
+      ${menuRow('clock', 'Lịch gửi việc', acc ? acc.name : '', 'm-jobs')}
+      ${menuRow('shield', 'Tự tải file · Tự duyệt', acc ? acc.name : '', 'm-acc-settings')}
+      ${menuRow('list', 'Nhật ký', 'Tự duyệt · Tải file · Gửi việc · Đội Muse', 'm-logs')}
+    </div>
+    <div class="group"><div class="group-title">Dữ liệu</div>
+      ${menuRow('download', 'File đã tải', 'Downloads/MuseLEHA', 'm-downloads')}
+      ${menuRow('archive', 'Sao lưu', 'Toàn bộ tài khoản + kết nối', 'm-backup')}
+      ${menuRow('restore', 'Khôi phục', '', 'm-restore')}
+    </div>
+    <div class="group"><div class="group-title">Quản lý</div>
+      ${menuRow('plus', 'Thêm tài khoản', 'Tối đa 15 tài khoản', 'm-add')}
+      ${menuRow('settings', 'Cài đặt chung', '', 'm-settings')}
+      ${acc ? menuRow('trash', 'Xoá tài khoản đang mở', acc.name, 'm-delete') : ''}
+      ${menuRow('info', 'Giới thiệu', 'MuseLEHA Desktop ' + state.version + ' · by Le Ha', 'm-about')}
+    </div>`;
+  const on = (id, fn) => { const el = body.querySelector('#' + id); if (el) el.onclick = fn; };
+  on('m-home', () => window.api.nav('home'));
+  on('m-reload', () => window.api.nav('reload'));
+  on('m-find', () => {
+    $('#find-bar').classList.remove('hidden');
+    $('#find-input').focus();
+    $('#find-input').select();
+  });
+  on('m-browser', () => window.api.nav('open-browser'));
+  on('m-connectors', () => setPanel('connectors'));
+  on('m-team', () => setPanel('team'));
+  on('m-jobs', () => { if (acc) setPanel('jobs'); else toast('Hãy thêm tài khoản trước.', true); });
+  on('m-acc-settings', () => {
+    if (acc) accountSettingsModal(acc.slot); else toast('Hãy thêm tài khoản trước.', true);
+  });
+  on('m-logs', () => setPanel('logs'));
+  on('m-downloads', () => setPanel('downloads'));
+  on('m-backup', backupFlow);
+  on('m-restore', restoreFlow);
+  on('m-add', createAccountFlow);
+  on('m-settings', () => setPanel('settings'));
+  on('m-delete', () => { if (acc) deleteAccountFlow(acc); });
+  on('m-about', aboutModal);
+}
+
+function accountOptions(selected, includeHa) {
+  let html = includeHa
+    ? `<option value="0" ${!selected ? 'selected' : ''}>Ha tự duyệt</option>` : '';
+  for (const a of state.accounts) {
+    if (!a.created) continue;
+    html += `<option value="${a.slot}" ${a.slot === selected ? 'selected' : ''}>${esc(a.name)}</option>`;
+  }
+  return html;
+}
+const accountName = (slot) => {
+  const a = state.accounts[slot - 1];
+  return a && a.name ? a.name : 'Tài khoản ' + slot;
+};
+const connectorName = (id) => {
+  const c = (state.connectors || []).find((x) => x.id === id);
+  return c ? c.name : id;
+};
+
+function panelConnectors(body) {
+  const created = state.accounts.filter((a) => a.created);
+  const pending = (state.connectorRequests || []).filter((r) => r.status === 'pending');
+  const grants = (state.connectorGrants || []).filter((g) => g.active);
+  body.innerHTML = `
+    <p class="muted-text" style="margin-bottom:12px">Kết nối là dịch vụ dùng chung
+      (GitHub, Facebook, panel quản trị…), không phải tài khoản Muse.
+      Đăng nhập 1 lần trong cửa sổ riêng; Muse khác phải xin duyệt,
+      quyền có thời hạn và thu hồi được. Mật khẩu/cookie không hiện trong app.</p>
+    <div class="group"><div class="group-title">Muse chính duyệt</div>
+      <div class="row-item"><span class="grow">Người duyệt yêu cầu</span>
+        <select id="cn-approver" class="mini-select">${accountOptions(state.mainApproverSlot, true)}</select>
+      </div>
+    </div>
+    <div class="group"><div class="group-title">Thêm kết nối</div>
+      <div class="panel-form">
+        <select id="cn-preset">
+          ${(state.connectorPresets || []).map((p) =>
+            `<option value="${p.id}">${esc(p.name)}${p.sensitive ? ' · Nhạy cảm' : ''}</option>`).join('')}
+          <option value="">Tự nhập…</option>
+        </select>
+        <input type="text" id="cn-name" placeholder="Tên kết nối">
+        <input type="text" id="cn-url" placeholder="https://…">
+        <div class="row-item" style="padding:4px 0"><span class="grow">Nhạy cảm
+          <span class="sub" style="display:block">Duyệt chặt, mặc định 15 phút</span></span>
+          ${switchHtml('cn-sensitive', false)}</div>
+        <button class="btn primary" id="cn-add">${icon('plus')}<span>Thêm kết nối</span></button>
+      </div>
+    </div>
+    ${(state.connectors || []).length ? state.connectors.map((c) => `
+    <div class="job">
+      <div class="job-top"><div class="job-prompt">${esc(c.name)}
+        ${c.sensitive ? '<span class="badge danger">Nhạy cảm</span>' : ''}
+        <span class="badge ${c.connected || c.hasSession ? 'ok' : ''}">${
+          c.open ? 'Đang mở' : (c.connected || c.hasSession ? 'Đã kết nối' : 'Chưa kết nối')}</span></div></div>
+      <div class="job-meta">${esc(c.url)}${c.note ? '<br>' + esc(c.note) : ''}</div>
+      <div class="job-btns">
+        <button class="cn-open" data-id="${c.id}">${icon('external')}<span>${c.connected ? 'Mở' : 'Đăng nhập'}</span></button>
+        <button class="cn-mark" data-id="${c.id}">${icon('check')}<span>${c.connected ? 'Bỏ đánh dấu' : 'Đã đăng nhập'}</span></button>
+        <button class="cn-edit" data-id="${c.id}">${icon('edit')}<span>Sửa URL</span></button>
+        <button class="cn-del" data-id="${c.id}">${icon('trash')}<span>Xoá</span></button>
+      </div>
+    </div>`).join('') : '<p class="muted-text">Chưa có kết nối nào.</p>'}
+    <div class="group"><div class="group-title">Xin quyền vào kết nối</div>
+      <div class="panel-form">
+        <select id="rq-connector">${(state.connectors || []).map((c) =>
+          `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select>
+        <select id="rq-slot">${accountOptions(state.activeSlot || (created[0] && created[0].slot), false)}</select>
+        <input type="text" id="rq-task" placeholder="Việc cần làm (vd: kiểm tra repo)">
+        <select id="rq-minutes">
+          <option value="15">15 phút</option>
+          <option value="60" selected>1 giờ</option>
+          <option value="480">Phiên làm việc (8 giờ)</option>
+        </select>
+        <button class="btn primary" id="rq-send">${icon('key')}<span>Gửi yêu cầu duyệt</span></button>
+      </div>
+    </div>
+    ${pending.length ? `<div class="group"><div class="group-title">Chờ duyệt (${pending.length})</div>
+      ${pending.map((r) => `<div class="row-item"><span class="grow">
+        <b>${esc(accountName(r.slot))}</b> xin vào <b>${esc(connectorName(r.connectorId))}</b>
+        <span class="sub" style="display:block">${r.minutes} phút${r.task ? ' · ' + esc(r.task) : ''} · ${fmtTime(r.createdAt)}</span></span>
+        <button class="btn primary mini rq-approve" data-id="${r.id}">${icon('check')}<span>Duyệt</span></button>
+        <button class="btn mini rq-deny" data-id="${r.id}">${icon('x')}<span>Từ chối</span></button>
+      </div>`).join('')}</div>` : ''}
+    ${grants.length ? `<div class="group"><div class="group-title">Quyền đang còn hạn</div>
+      ${grants.map((g) => `<div class="row-item"><span class="grow">
+        <b>${esc(accountName(g.slot))}</b> → <b>${esc(connectorName(g.connectorId))}</b>
+        <span class="sub" style="display:block">Hết hạn ${fmtTime(g.expiresAt)}${g.task ? ' · ' + esc(g.task) : ''}</span></span>
+        <button class="btn mini gr-open" data-id="${g.connectorId}" data-slot="${g.slot}">${icon('external')}<span>Mở</span></button>
+        <button class="btn mini gr-revoke" data-id="${g.id}">${icon('x')}<span>Thu hồi</span></button>
+      </div>`).join('')}</div>` : ''}
+    <div class="group"><div class="group-title">Nhật ký kết nối</div>
+      ${(state.connectorAudit || []).length
+        ? state.connectorAudit.slice(0, 30).map((a) =>
+          `<div class="log">${esc(a.text)}<br>${fmtTime(a.time)}</div>`).join('')
+        : '<div class="row-item"><span class="grow muted-text">Chưa có nhật ký nào.</span></div>'}
+    </div>`;
+  const presetSel = body.querySelector('#cn-preset');
+  const syncPreset = () => {
+    const p = (state.connectorPresets || []).find((x) => x.id === presetSel.value);
+    body.querySelector('#cn-name').value = p ? p.name : '';
+    body.querySelector('#cn-url').value = p ? p.url : '';
+    body.querySelector('#cn-sensitive').checked = p ? !!p.sensitive : false;
+  };
+  presetSel.onchange = syncPreset;
+  syncPreset();
+  body.querySelector('#cn-approver').onchange = async (e) => {
+    await window.api.connectorSetApprover(+e.target.value);
+    toast('Đã đặt người duyệt kết nối.');
+  };
+  body.querySelector('#cn-add').onclick = async () => {
+    const r = await window.api.connectorAdd({
+      presetId: presetSel.value,
+      name: body.querySelector('#cn-name').value,
+      url: body.querySelector('#cn-url').value,
+      sensitive: body.querySelector('#cn-sensitive').checked,
+    });
+    if (!r.ok) return toast(r.error, true);
+    state = await window.api.getState();
+    renderPanel();
+    toast('Đã thêm kết nối ' + r.connector.name + '. Bấm Đăng nhập để kết nối 1 lần.');
+  };
+  body.querySelectorAll('.cn-open').forEach((b) => b.onclick = async () => {
+    const r = await window.api.connectorOpen(b.dataset.id, 0);
+    if (!r.ok) toast(r.error, true);
+  });
+  body.querySelectorAll('.cn-mark').forEach((b) => b.onclick = async () => {
+    const c = state.connectors.find((x) => x.id === b.dataset.id);
+    await window.api.connectorUpdate(b.dataset.id, { connected: !(c && c.connected) });
+    state = await window.api.getState();
+    renderPanel();
+  });
+  body.querySelectorAll('.cn-edit').forEach((b) => b.onclick = () => {
+    const c = state.connectors.find((x) => x.id === b.dataset.id);
+    const m = modal(`<h2>Sửa kết nối — ${esc(c.name)}</h2>
+      <div class="field"><label>Tên</label><input type="text" id="ce-name" value="${esc(c.name)}"></div>
+      <div class="field"><label>URL</label><input type="text" id="ce-url" value="${esc(c.url)}"></div>
+      <div class="row-item"><span class="grow">Nhạy cảm</span>${switchHtml('ce-sensitive', c.sensitive)}</div>
+      <div class="modal-actions"><button class="btn" id="ce-no">Huỷ</button>
+      <button class="btn primary" id="ce-yes">${icon('check')}<span>Lưu</span></button></div>`);
+    m.querySelector('#ce-no').onclick = closeModal;
+    m.querySelector('#ce-yes').onclick = async () => {
+      const r = await window.api.connectorUpdate(c.id, {
+        name: m.querySelector('#ce-name').value,
+        url: m.querySelector('#ce-url').value,
+        sensitive: m.querySelector('#ce-sensitive').checked,
+      });
+      if (!r.ok) return toast(r.error, true);
+      closeModal();
+      state = await window.api.getState();
+      renderPanel();
+    };
+  });
+  body.querySelectorAll('.cn-del').forEach((b) => b.onclick = async () => {
+    const c = state.connectors.find((x) => x.id === b.dataset.id);
+    const ok = await confirmModal('Xoá kết nối?',
+      `Kết nối <b>${esc(c.name)}</b> và phiên đăng nhập của nó sẽ bị xoá hẳn.`,
+      'Xoá hẳn', true);
+    if (!ok) return;
+    await window.api.connectorDelete(b.dataset.id);
+    state = await window.api.getState();
+    renderPanel();
+    toast('Đã xoá kết nối ' + c.name);
+  });
+  const rqConnector = body.querySelector('#rq-connector');
+  const syncRqMinutes = () => {
+    const c = (state.connectors || []).find((x) => x.id === rqConnector.value);
+    body.querySelector('#rq-minutes').value = c && c.sensitive ? '15' : '60';
+  };
+  rqConnector.onchange = syncRqMinutes;
+  syncRqMinutes();
+  body.querySelector('#rq-send').onclick = async () => {
+    if (!(state.connectors || []).length) return toast('Hãy thêm kết nối trước.', true);
+    if (!created.length) return toast('Hãy thêm tài khoản Muse trước.', true);
+    const r = await window.api.connectorRequest({
+      connectorId: body.querySelector('#rq-connector').value,
+      slot: +body.querySelector('#rq-slot').value,
+      task: body.querySelector('#rq-task').value,
+      minutes: +body.querySelector('#rq-minutes').value,
+    });
+    if (!r.ok) return toast(r.error, true);
+    state = await window.api.getState();
+    renderPanel();
+    toast('Đã gửi yêu cầu, chờ duyệt trong mục Kết nối.');
+  };
+  body.querySelectorAll('.rq-approve').forEach((b) => b.onclick = async () => {
+    const r = await window.api.connectorDecide(b.dataset.id, true);
+    if (!r.ok) return toast(r.error, true);
+    state = await window.api.getState();
+    renderPanel();
+    toast('Đã duyệt, quyền có thời hạn và thu hồi được.');
+  });
+  body.querySelectorAll('.rq-deny').forEach((b) => b.onclick = async () => {
+    await window.api.connectorDecide(b.dataset.id, false);
+    state = await window.api.getState();
+    renderPanel();
+  });
+  body.querySelectorAll('.gr-open').forEach((b) => b.onclick = async () => {
+    const r = await window.api.connectorOpen(b.dataset.id, +b.dataset.slot);
+    if (!r.ok) toast(r.error, true);
+  });
+  body.querySelectorAll('.gr-revoke').forEach((b) => b.onclick = async () => {
+    await window.api.connectorRevoke(b.dataset.id);
+    state = await window.api.getState();
+    renderPanel();
+    toast('Đã thu hồi quyền.');
+  });
+}
+
+function workflowForm(body, wf) {
+  const created = state.accounts.filter((a) => a.created);
+  const pick = (role, fallback) => accountOptions(
+    wf ? wf.roles[role] : (created[fallback] ? created[fallback].slot : 0), false);
+  body.innerHTML = `
+    <div class="group"><div class="group-title">${wf ? 'Sửa quy trình' : 'Quy trình mới'}</div>
+      <div class="panel-form">
+        <input type="text" id="wf-name" placeholder="Tên quy trình" value="${esc(wf ? wf.name : '')}">
+        <textarea id="wf-task" placeholder="Việc cần phối hợp…">${esc(wf ? wf.task : '')}</textarea>
+        <textarea id="wf-checklist" placeholder="Checklist, mỗi dòng một mục…">${
+          esc(wf ? wf.checklist.join('\n') : '')}</textarea>
+        <label class="form-label">Làm</label>
+        <select id="wf-lam">${pick('lam', 0)}</select>
+        <label class="form-label">Kiểm chéo</label>
+        <select id="wf-kiem">${pick('kiem', 1)}</select>
+        <label class="form-label">Chốt final</label>
+        <select id="wf-chot">${pick('chot', 2)}</select>
+        <div class="row">
+          <div><label class="form-label">Số vòng kiểm</label>
+            <input type="number" id="wf-rounds" min="1" max="5" value="${wf ? wf.rounds : 2}"></div>
+          <div><label class="form-label">Cách nhau (phút)</label>
+            <input type="number" id="wf-interval" min="1" max="240" value="${wf ? wf.intervalMinutes : 10}"></div>
+        </div>
+        <div class="row-item" style="padding:4px 0"><span class="grow">Chờ Ha duyệt bước Chốt
+          <span class="sub" style="display:block">Bước Chốt chỉ bật khi Ha bấm duyệt</span></span>
+          ${switchHtml('wf-gate', wf ? wf.haGate : true)}</div>
+        <button class="btn primary" id="wf-save">${icon('check')}<span>Lưu quy trình</span></button>
+        <button class="btn" id="wf-cancel">${icon('x')}<span>Huỷ</span></button>
+      </div>
+    </div>`;
+  body.querySelector('#wf-cancel').onclick = () => renderPanel();
+  body.querySelector('#wf-save').onclick = async () => {
+    const r = await window.api.workflowSave({
+      id: wf ? wf.id : '',
+      name: body.querySelector('#wf-name').value,
+      task: body.querySelector('#wf-task').value,
+      checklist: body.querySelector('#wf-checklist').value,
+      roles: {
+        lam: +body.querySelector('#wf-lam').value,
+        kiem: +body.querySelector('#wf-kiem').value,
+        chot: +body.querySelector('#wf-chot').value,
+      },
+      rounds: +body.querySelector('#wf-rounds').value,
+      intervalMinutes: +body.querySelector('#wf-interval').value,
+      haGate: body.querySelector('#wf-gate').checked,
+    });
+    if (!r.ok) return toast(r.error, true);
+    state = await window.api.getState();
+    renderPanel();
+    toast('Đã lưu quy trình phối hợp.');
+  };
+}
+
+function panelTeam(body) {
+  const gateJobs = state.jobs.filter((j) => j.gate === 'ha');
+  body.innerHTML = `
+    <p class="muted-text" style="margin-bottom:12px">Chạy ngay sẽ xếp các lệnh
+      Làm → Kiểm chéo → Chốt final theo thứ tự vào Lịch gửi việc của từng tài khoản.
+      Giới hạn thật: app không đọc được câu trả lời của Muse nên không tự kết luận
+      ĐẠT/CHƯA ĐẠT được — Muse Kiểm chéo phải ghi kết luận, Ha xem lại trước khi
+      duyệt bước Chốt.</p>
+    ${gateJobs.length ? `<div class="group"><div class="group-title">Chờ Ha duyệt bước Chốt</div>
+      ${gateJobs.map((j) => `<div class="row-item"><span class="grow">
+        <b>${esc(j.workflowName || 'Quy trình')}</b>
+        <span class="sub" style="display:block">Chốt final: ${esc(accountName(j.slot))}</span></span>
+        <button class="btn primary mini wf-gate" data-id="${j.id}">${icon('check')}<span>Ha duyệt</span></button>
+      </div>`).join('')}</div>` : ''}
+    ${(state.workflows || []).length ? state.workflows.map((wf) => `
+    <div class="job">
+      <div class="job-top"><div class="job-prompt">${esc(wf.name)}
+        ${wf.haGate ? '<span class="badge">Chờ Ha duyệt Chốt</span>' : ''}</div></div>
+      <div class="job-meta">${esc(wf.task.slice(0, 160))}<br>
+        Làm: ${esc(accountName(wf.roles.lam))} · Kiểm chéo: ${esc(accountName(wf.roles.kiem))}
+        · Chốt: ${esc(accountName(wf.roles.chot))}<br>
+        ${wf.rounds} vòng · cách nhau ${wf.intervalMinutes} phút
+        ${wf.checklist.length ? ' · checklist ' + wf.checklist.length + ' mục' : ''}
+        ${wf.lastRunAt ? '<br>Chạy gần nhất: ' + fmtTime(wf.lastRunAt) : ''}</div>
+      <div class="job-btns">
+        <button class="wf-run" data-id="${wf.id}">${icon('play')}<span>Chạy ngay</span></button>
+        <button class="wf-edit" data-id="${wf.id}">${icon('edit')}<span>Sửa</span></button>
+        <button class="wf-del" data-id="${wf.id}">${icon('trash')}<span>Xoá</span></button>
+      </div>
+    </div>`).join('') : '<p class="muted-text">Chưa có quy trình nào.</p>'}
+    <button class="btn primary" id="wf-add" style="width:100%">${icon('plus')}<span>Thêm quy trình</span></button>
+    <div class="group" style="margin-top:14px"><div class="group-title">Nhật ký Đội Muse</div>
+      ${(state.logs.team || []).length
+        ? state.logs.team.slice(0, 20).map((l) =>
+          `<div class="log"><b>${esc(l.workflow || '')}</b> — ${esc(l.detail || '')}<br>${fmtTime(l.time)}</div>`).join('')
+        : '<div class="row-item"><span class="grow muted-text">Chưa chạy quy trình nào.</span></div>'}
+    </div>`;
+  body.querySelector('#wf-add').onclick = () => {
+    if (state.accounts.filter((a) => a.created).length < 1) {
+      return toast('Hãy thêm tài khoản Muse trước.', true);
+    }
+    workflowForm(body, null);
+  };
+  body.querySelectorAll('.wf-run').forEach((b) => b.onclick = async () => {
+    const r = await window.api.workflowRun(b.dataset.id);
+    if (!r.ok) return toast(r.error, true);
+    state = await window.api.getState();
+    renderPanel();
+    toast('Đã xếp ' + r.jobs + ' lệnh theo thứ tự' +
+      (r.gate ? '; bước Chốt chờ Ha duyệt.' : '.'));
+  });
+  body.querySelectorAll('.wf-edit').forEach((b) => b.onclick = () =>
+    workflowForm(body, state.workflows.find((x) => x.id === b.dataset.id)));
+  body.querySelectorAll('.wf-del').forEach((b) => b.onclick = async () => {
+    const wf = state.workflows.find((x) => x.id === b.dataset.id);
+    const ok = await confirmModal('Xoá quy trình?',
+      `Quy trình <b>${esc(wf.name)}</b> sẽ bị xoá. Các lệnh đã xếp trong Lịch gửi việc vẫn giữ nguyên.`,
+      'Xoá', true);
+    if (!ok) return;
+    await window.api.workflowDelete(b.dataset.id);
+    state = await window.api.getState();
+    renderPanel();
+  });
+  body.querySelectorAll('.wf-gate').forEach((b) => b.onclick = async () => {
+    const r = await window.api.workflowApproveGate(b.dataset.id);
+    if (!r.ok) return toast(r.error, true);
+    state = await window.api.getState();
+    renderPanel();
+    toast('Đã duyệt bước Chốt, lệnh sẽ gửi sau khoảng 1 phút.');
+  });
+}
+
+function panelJobs(body, acc) {
+  const jobs = state.jobs.filter((j) => j.slot === acc.slot).slice().sort((x, y) => {
+    const nx = x.enabled && x.nextRun ? new Date(x.nextRun).getTime() : Infinity;
+    const ny = y.enabled && y.nextRun ? new Date(y.nextRun).getTime() : Infinity;
+    return nx - ny;
+  });
+  body.innerHTML = `<p class="muted-text" style="margin-bottom:12px">${esc(acc.name)}</p>` +
+    (jobs.length ? jobs.map((j) => `<div class="job">
+      <div class="job-top"><div class="job-prompt">${esc(j.prompt)}</div>
+      ${switchHtml('', j.enabled).replace('id=""', `class="pjob-on" data-id="${j.id}"`)}</div>
+      <div class="job-meta">${esc(jobMeta(j))}${j.gate === 'ha' ? ' · chờ Ha duyệt bước Chốt' : ''}</div>
+      <div class="job-btns">
+        <button class="pjob-run" data-id="${j.id}">${icon('send')}<span>Gửi ngay</span></button>
+        <button class="pjob-edit" data-id="${j.id}">${icon('edit')}<span>Sửa</span></button>
+        <button class="pjob-dup" data-id="${j.id}">${icon('copy')}<span>Nhân bản</span></button>
+        <button class="pjob-del" data-id="${j.id}">${icon('trash')}<span>Xoá</span></button>
+      </div></div>`).join('') : '<p class="muted-text">Chưa có lịch nào.</p>') +
+    `<button class="btn primary" id="pjob-add" style="width:100%;margin-top:4px">${icon('plus')}<span>Thêm lịch</span></button>`;
+  body.querySelector('#pjob-add').onclick = () => jobEditModal(acc.slot, null);
+  body.querySelectorAll('.pjob-on').forEach((c) => c.onchange = async () => {
+    const j = state.jobs.find((x) => x.id === c.dataset.id);
+    await window.api.saveJob({ ...j, enabled: c.checked });
+  });
+  body.querySelectorAll('.pjob-run').forEach((b) => b.onclick = async () => {
+    toast('Đang gửi việc cho ' + acc.name + '…');
+    await window.api.runJobNow(b.dataset.id);
+  });
+  body.querySelectorAll('.pjob-edit').forEach((b) => b.onclick = () =>
+    jobEditModal(acc.slot, state.jobs.find((x) => x.id === b.dataset.id)));
+  body.querySelectorAll('.pjob-dup').forEach((b) => b.onclick = async () => {
+    await window.api.duplicateJob(b.dataset.id);
+    state = await window.api.getState(); renderPanel();
+  });
+  body.querySelectorAll('.pjob-del').forEach((b) => b.onclick = async () => {
+    await window.api.deleteJob(b.dataset.id);
+    state = await window.api.getState(); renderPanel();
+  });
+}
+function panelDownloads(body) {
+  const rows = state.logs.downloads || [];
+  body.innerHTML =
+    `<button class="btn primary" id="pdl-open" style="width:100%;margin-bottom:14px">${icon('folder')}<span>Mở thư mục tải về</span></button>` +
+    (rows.length ? rows.map((l) =>
+      `<div class="log"><b>${esc(l.account || '')}</b> — ${esc(l.filename)} (${esc(l.state)})<br>${fmtTime(l.time)}</div>`).join('')
+      : '<p class="muted-text">Chưa tải file nào.</p>');
+  body.querySelector('#pdl-open').onclick = () => window.api.openDownloads();
+}
+function panelLogs(body) {
+  const all = [
+    ...(state.logs.approve || []).map((l) => ({ ...l, kind: 'approve' })),
+    ...(state.logs.downloads || []).map((l) => ({ ...l, kind: 'downloads' })),
+    ...(state.logs.jobs || []).map((l) => ({ ...l, kind: 'jobs' })),
+    ...(state.logs.team || []).map((l) => ({ ...l, kind: 'team' })),
+  ].sort((x, y) => (y.time || 0) - (x.time || 0)).slice(0, 120);
+  const render = (l) => {
+    if (l.kind === 'approve') return `<b>${esc(l.account || '')}</b> — ${l.action === 'clicked' ? 'đã tự duyệt' : 'bỏ qua (thanh toán)'} “${esc(l.label)}”<br>${fmtTime(l.time)}`;
+    if (l.kind === 'downloads') return `<b>${esc(l.account || '')}</b> — tải ${esc(l.filename)} (${esc(l.state)})<br>${fmtTime(l.time)}`;
+    if (l.kind === 'team') return `<b>${esc(l.workflow || 'Đội Muse')}</b> — ${esc(l.detail || '')}<br>${fmtTime(l.time)}`;
+    const st = { done: 'đã gửi việc', failed: 'gửi việc thất bại', missed: 'lỡ lịch', 'done-missing-attachments': 'đã gửi, thiếu file' }[l.state] || l.state;
+    return `<b>${esc(l.account || '')}</b> — ${esc(st)}: ${esc(l.prompt)}<br>${fmtTime(l.time)}`;
+  };
+  body.innerHTML = all.length
+    ? all.map((l) => `<div class="log">${render(l)}</div>`).join('')
+    : '<p class="muted-text">Chưa có nhật ký nào.</p>';
+}
+function panelSettings(body, acc) {
+  body.innerHTML = `
+    <div class="group">
+      <div class="group-title">Tài khoản đang mở</div>
+      <div class="row-item clickable" id="ps-acc">${icon('settings')}<span class="grow">${esc(acc ? acc.name : 'Chưa có tài khoản')}</span><span class="chev">›</span></div>
+      <div class="row-item"><span class="grow">Duyệt ngầm<span class="sub" style="display:block">Ẩn hộp duyệt, không che màn hình</span></span>
+        ${switchHtml('ps-silent', acc && acc.settings.autoApproveSilent !== false)}</div>
+      ${acc ? `<div class="row-item clickable danger-row" id="ps-delete">${icon('trash')}<span class="grow">Xoá tài khoản này</span><span class="chev">›</span></div>` : ''}
+    </div>
+    <div class="group">
+      <div class="group-title">Dữ liệu</div>
+      <div class="row-item clickable" id="ps-backup">${icon('archive')}<span class="grow">Sao lưu</span><span class="chev">›</span></div>
+      <div class="row-item clickable" id="ps-restore">${icon('restore')}<span class="grow">Khôi phục</span><span class="chev">›</span></div>
+      <div class="row-item clickable" id="ps-downloads">${icon('download')}<span class="grow">File đã tải</span><span class="chev">›</span></div>
+    </div>
+    <div class="group">
+      <div class="group-title">Chung</div>
+      <div class="row-item clickable" id="ps-general">${icon('settings')}<span class="grow">Cài đặt chung</span><span class="chev">›</span></div>
+      <div class="row-item clickable" id="ps-about">${icon('info')}<span class="grow">Giới thiệu</span><span class="chev">›</span></div>
+    </div>`;
+  body.querySelector('#ps-acc').onclick = () => {
+    if (acc) accountSettingsModal(acc.slot); else toast('Hãy thêm tài khoản trước.', true);
+  };
+  const silent = body.querySelector('#ps-silent');
+  silent.disabled = !acc;
+  silent.onchange = async () => {
+    if (acc) await window.api.updateAccount(acc.slot, { settings: { autoApproveSilent: silent.checked } });
+  };
+  const del = body.querySelector('#ps-delete');
+  if (del) del.onclick = () => deleteAccountFlow(acc);
+  body.querySelector('#ps-backup').onclick = backupFlow;
+  body.querySelector('#ps-restore').onclick = restoreFlow;
+  body.querySelector('#ps-downloads').onclick = () => window.api.openDownloads();
+  body.querySelector('#ps-general').onclick = settingsModal;
+  body.querySelector('#ps-about').onclick = aboutModal;
+}
+function renderPanel() {
+  if (activePanel === 'closed' || !state) return;
+  const body = $('#panel-body');
+  const acc = activeAcc();
+  if (activePanel === 'menu') panelMenu(body, acc);
+  else if (activePanel === 'connectors') panelConnectors(body);
+  else if (activePanel === 'team') panelTeam(body);
+  else if (activePanel === 'jobs') {
+    if (acc) panelJobs(body, acc);
+    else body.innerHTML = '<p class="muted-text">Hãy thêm tài khoản trước.</p>';
+  } else if (activePanel === 'downloads') panelDownloads(body);
+  else if (activePanel === 'logs') panelLogs(body);
+  else if (activePanel === 'settings') panelSettings(body, acc);
+}
+
+
+/* ---- Wiring ---- */
+$('#btn-add').onclick = createAccountFlow;
+$('#btn-menu').onclick = () => setPanel(activePanel === 'closed' ? 'menu' : 'closed');
+$('#panel-close').onclick = () => setPanel('closed');
+$('#panel-back').onclick = () => setPanel('menu');
+$('#empty-add').onclick = createAccountFlow;
+$('#tb-back').onclick = () => window.api.nav('back');
+$('#tb-forward').onclick = () => window.api.nav('forward');
+$('#tb-reload').onclick = () => window.api.nav('reload');
+$('#tb-home').onclick = () => window.api.nav('home');
+$('#tb-copy').onclick = async () => { await window.api.nav('copy-link'); toast('Đã sao chép liên kết.'); };
+$('#tb-browser').onclick = () => window.api.nav('open-browser');
+$('#tb-zoom-in').onclick = () => window.api.nav('zoom-in');
+$('#tb-zoom-out').onclick = () => window.api.nav('zoom-out');
+const findBar = $('#find-bar');
+$('#find-input').addEventListener('input', (e) => window.api.nav('find:' + e.target.value));
+$('#find-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { findBar.classList.add('hidden'); window.api.nav('find:'); }
+});
+$('#find-close').onclick = () => { findBar.classList.add('hidden'); window.api.nav('find:'); };
+
+window.api.onEvent((ev) => {
+  if (ev.type === 'state') { state = ev.state; renderStrip(); renderPanel(); }
+  else if (ev.type === 'nav-state' && state && ev.slot === state.activeSlot) {
+    $('#url-text').textContent = ev.url || 'muse.ai';
+    $('#tb-back').disabled = !ev.canBack;
+    $('#tb-forward').disabled = !ev.canForward;
+  } else if (ev.type === 'loading' && state && ev.slot === state.activeSlot) {
+    $('#progress-bar').style.width = ev.loading ? '70%' : '0';
+  } else if (ev.type === 'download') {
+    if (ev.state === 'completed') toast('Đã tải: ' + ev.filename);
+    else if (ev.state === 'interrupted' || ev.state === 'cancelled') toast('Tải file ' + ev.state + ': ' + ev.filename, true);
+  } else if (ev.type === 'find-open') {
+    findBar.classList.remove('hidden');
+    $('#find-input').focus();
+    $('#find-input').select();
+  } else if (ev.type === 'logs') {
+    window.api.getState().then((s) => { state = s; renderPanel(); });
+  }
+});
+window.api.getState().then((s) => { state = s; renderStrip(); reportBounds(); });

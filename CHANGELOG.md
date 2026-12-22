@@ -1,0 +1,101 @@
+# Changelog
+
+All notable changes to MuseLEHA are documented here. The format is
+based on Keep a Changelog, and this project adheres to semantic
+versioning for the Android app (`android/version.properties`).
+
+<!-- CHANGELOG:INSERT -->
+
+## [1.7.5] - 2026-12-22
+
+### Fixed
+
+- Desktop branding is now one unified logo mark everywhere: the same
+  eight-point teal-to-blue spark in the app icon, header, empty state,
+  account avatars and About dialog (previously the Windows icon, the
+  blue empty-state tile and the outline avatar mark all differed).
+- Desktop buttons and labels no longer break mid-phrase: buttons are
+  nowrap with content-sized minimum width, and menu labels truncate
+  with an ellipsis instead of wrapping onto broken lines.
+- Android performance: smooth mode pauses page scanning for hidden
+  accounts and returning to the app no longer reloads the page.
+
+## [1.7.4] - 2026-12-22
+
+### Added
+
+- Delete an account completely from the long-press account menu or
+  Manage > Manage accounts: login, profile and schedule for that slot
+  are removed and the freed slot is reused by "+ Add". Deleting the
+  last account leaves one fresh empty slot.
+- Delete a shared connector together with its login session from the
+  connector detail screen.
+- Professional GitHub repository layout: Android source under
+  `android/`, Windows desktop under `desktop/`, CI builds for both,
+  tag-driven GitHub Releases, Apache-2.0 licensing.
+
+### Changed
+
+- Removed the account pinning/priority feature entirely, in line with
+  the 1 account = 1 Muse model: accounts always appear in slot order,
+  with no pin toggle, star badge or priority reordering.
+- Code comments standardized to professional English with SPDX
+  Apache-2.0 headers.
+
+## [1.7.3] - 2026-12-22
+
+### Fixed
+
+- Tapping an attached file in chat now always downloads it, keeping
+  the original filename and extension, with progress and retry into
+  `Downloads/MuseLEHA/<account>/`.
+
+## [1.7.2] - 2026-12-22
+
+### Fixed
+
+- Download filename resolution and manual-download classification for
+  document, image, video, audio and archive links (never a domain
+  name, never `.bin`).
+
+## [1.7.0] - 2026-12-21
+
+### Added
+
+- Master UI: Muse logo, MuseLEHA name and current account in the
+  header, Team Muse button in the header, top account avatar strip
+  with a fixed "+ Add" button, icon-plus-label grouped menus
+  (Page / Automation / Data / Manage), in-place light/dark theme.
+- Team Muse coordination: Do, Cross-check and Finalize roles,
+  scheduled wake-ups, file exchange, bounded rounds, owner approval
+  gate, one-tap templates and step logs.
+- Shared connectors vault: one login per external service, granted
+  to accounts for a limited time with revocable, logged access;
+  connectors are separate from the account strip.
+- Silent auto-approve as a visible per-account function, off by
+  default, never for payment prompts, with an approval log.
+
+## [1.6.0] - 2026-12-21
+
+### Added
+
+- Scheduled sending with exact date and time and attachments.
+- Backup/restore preserving login sessions, optional AES-256-GCM
+  password encryption, automatic backups, PIN/biometric app lock,
+  per-account settings cloning, separate windows and
+  picture-in-picture.
+
+## [1.5.0] - 2026-12-21
+
+### Changed
+
+- Layout model settled: account avatars on top, instant in-place
+  switching without reload or draft loss, notes only in
+  edit/settings, rename and custom avatar per account.
+
+## [1.0.0] - 2026-12-21
+
+### Added
+
+- First MuseLEHA release: multiple isolated Muse accounts in one
+  Android app, each with its own profile, settings and downloads.
