@@ -53,6 +53,14 @@ function normalizeWorkflow(input, now, rand) {
       checklist: checklistItems(w.checklist),
       roles,
       rounds: clampRounds(w.rounds),
+      inputFiles: (Array.isArray(w.inputFiles) ? w.inputFiles : []).slice(0, 50)
+        .map((f) => ({ name: String(f.name || ''), path: String(f.path || ''),
+          size: Number(f.size) || 0 })).filter((f) => f.path),
+      ownership: {
+        lam: String((w.ownership || {}).lam || '').slice(0, 4000),
+        kiem: String((w.ownership || {}).kiem || '').slice(0, 4000),
+        chot: String((w.ownership || {}).chot || '').slice(0, 4000),
+      },
       haGate: w.haGate !== false,
       intervalMinutes: clampInterval(w.intervalMinutes),
       createdAt: w.createdAt || now || Date.now(),
@@ -69,7 +77,9 @@ function checklistText(workflow) {
 
 function stepPrompt(workflow, step, round) {
   const head = '[Đội Muse phối hợp · ' + workflow.name + ']\n';
-  const task = 'Việc:\n' + workflow.task + '\n\nChecklist:\n' + checklistText(workflow) + '\n';
+  const task = 'Việc:\n' + workflow.task + '\n\nChecklist:\n' + checklistText(workflow) + '\n' +
+    'File đính kèm trong tin nhắn này là dữ liệu chuyển trực tiếp từ bước trước; hãy dùng đúng các file đó. ' +
+    'Khi xong, hãy xuất kết quả thành file tải về được (file/code/tài liệu) để hệ thống chuyển ngay cho bước tiếp theo.\n';
   if (step === 'lam') {
     return head + 'Bước LÀM' + (round > 1 ? ' (vòng ' + round + ' — sửa theo lỗi Kiểm chéo đã chỉ ra ở vòng trước, nếu bạn không thấy lỗi đó hãy nói rõ)' : '') +
       '\n' + task +

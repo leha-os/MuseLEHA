@@ -408,3 +408,88 @@ webview.account-view{position:absolute;inset:0;width:100%;height:100%}
 @media (max-width:700px){
   #panel{width:min(360px,100vw)}
 }
+
+/* 1.8.4: inline tab rename */
+.tab-rename{flex:1;min-width:0;height:22px;border:1px solid var(--accent);border-radius:6px;
+  background:var(--panel);color:var(--text);font:inherit;font-size:12.5px;padding:0 6px;outline:none}
+
+/* ---- 1.8.4: collapsed rail (56px) — nothing clipped ----
+   Logo, chevron, avatars, rings and status dots all fit inside the
+   44px content box with padding to spare. */
+body.collapsed #sidebar,body.auto-collapsed #sidebar{
+  width:56px;flex-basis:56px;padding:10px 6px;align-items:center;overflow:hidden}
+body.collapsed #brand,body.auto-collapsed #brand{
+  flex-direction:column;align-items:center;justify-content:center;
+  gap:4px;height:auto;width:44px;padding:2px 0}
+body.collapsed .brand-mark,body.auto-collapsed .brand-mark{
+  width:36px;height:36px;flex:0 0 36px;display:flex;align-items:center;justify-content:center}
+body.collapsed .brand-mark .logo-mark,body.auto-collapsed .brand-mark .logo-mark{
+  width:28px;height:28px;display:block}
+body.collapsed #btn-collapse,body.auto-collapsed #btn-collapse{
+  width:32px;height:24px;flex:0 0 24px;transform:rotate(180deg);
+  display:flex;align-items:center;justify-content:center}
+body.collapsed #strip,body.auto-collapsed #strip{
+  align-items:center;width:44px;overflow-x:hidden}
+body.collapsed .acc-item,body.auto-collapsed .acc-item{
+  width:44px;min-height:48px;padding:6px 0;justify-content:center;gap:0}
+body.collapsed .avatar,body.auto-collapsed .avatar{
+  width:36px;height:36px;flex:0 0 36px;
+  box-shadow:0 0 0 2px var(--ring),0 0 0 3.5px var(--ring-color,var(--accent))}
+body.collapsed .acc-item.active .avatar,body.auto-collapsed .acc-item.active .avatar{
+  box-shadow:0 0 0 2px var(--ring),0 0 0 3.5px var(--ring-color,var(--accent))}
+body.collapsed .avatar .logo-mark,body.auto-collapsed .avatar .logo-mark{width:25px;height:25px}
+body.collapsed .avatar .dot,body.auto-collapsed .avatar .dot{
+  right:0;bottom:0;width:10px;height:10px}
+body.collapsed #btn-add,body.auto-collapsed #btn-add{width:44px;padding:0}
+body.collapsed #side-foot,body.auto-collapsed #side-foot{width:44px;align-items:center}
+body.collapsed .side-btn,body.auto-collapsed .side-btn{width:44px;justify-content:center;padding:0}
+body.collapsed .side-row,body.auto-collapsed .side-row{flex-direction:column;align-items:center}
+.badge.live{background:rgba(14,124,134,.16);color:var(--accent)}
+
+/* ---- 1.8.4: expandable apps, sidebar search/scroll, collapsed grid ---- */
+#side-search{padding:2px 2px 4px}
+#side-search input{width:100%;height:32px;border:1px solid var(--line);border-radius:9px;
+  background:var(--bg);color:var(--text);padding:0 10px;font-size:12.5px;outline:none}
+#side-search input:focus{border-color:var(--accent)}
+#side-scroll{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;
+  display:flex;flex-direction:column;gap:6px;scrollbar-width:thin;padding-right:2px}
+#strip{flex:none;overflow:visible}
+#app-strip{display:flex;flex-direction:column;gap:2px}
+.app-avatar img{width:24px;height:24px;object-fit:contain;border-radius:6px}
+.app-letter{font-size:15px;font-weight:800;color:var(--accent)}
+.app-acc-item{display:flex;align-items:center;min-height:30px;margin-left:42px;padding:4px 10px;
+  border:none;border-radius:9px;background:transparent;color:var(--muted);cursor:pointer;
+  font-size:12.5px;text-align:left}
+.app-acc-item:hover{background:var(--panel2)}
+.app-acc-item.active{background:var(--panel2);color:var(--text);font-weight:650}
+.app-catalog{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.app-preset{display:flex;flex-direction:column;align-items:center;gap:6px;padding:12px 6px;
+  border:1px solid var(--line);border-radius:12px;background:var(--panel2);color:var(--text);
+  cursor:pointer;font-size:12.5px;font-weight:600}
+.app-preset:hover{border-color:var(--accent)}
+.app-preset img{width:28px;height:28px;object-fit:contain}
+body.collapsed #side-search,body.auto-collapsed #side-search{display:none}
+body.collapsed #btn-add-app span,body.auto-collapsed #btn-add-app span{display:none}
+body.collapsed #btn-add-app,body.auto-collapsed #btn-add-app{width:44px;padding:0}
+body.collapsed .app-acc-item,body.auto-collapsed .app-acc-item{display:none}
+body.collapsed #side-scroll,body.auto-collapsed #side-scroll{align-items:center;width:44px;padding-right:0}
+body.collapsed #app-strip,body.auto-collapsed #app-strip{align-items:center;width:44px}
+/* Collapsed grid: two columns, wider rail, vertical scroll */
+body.collapsed.collapsed-grid #sidebar,body.auto-collapsed.collapsed-grid #sidebar{
+  width:104px;flex-basis:104px;padding:10px 8px}
+body.collapsed.collapsed-grid #side-scroll,body.auto-collapsed.collapsed-grid #side-scroll{
+  width:88px;align-items:stretch}
+body.collapsed.collapsed-grid #strip,body.auto-collapsed.collapsed-grid #strip,
+body.collapsed.collapsed-grid #app-strip,body.auto-collapsed.collapsed-grid #app-strip{
+  display:grid;grid-template-columns:1fr 1fr;gap:4px;width:88px;align-items:start}
+body.collapsed.collapsed-grid .acc-item,body.auto-collapsed.collapsed-grid .acc-item{
+  width:42px;margin:0 auto}
+body.collapsed.collapsed-grid #brand,body.auto-collapsed.collapsed-grid #brand{width:88px}
+body.collapsed.collapsed-grid #btn-add,body.auto-collapsed.collapsed-grid #btn-add,
+body.collapsed.collapsed-grid #btn-add-app,body.auto-collapsed.collapsed-grid #btn-add-app{
+  width:88px}
+body.collapsed.collapsed-grid #side-foot,body.auto-collapsed.collapsed-grid #side-foot{width:88px}
+body.collapsed.collapsed-grid .side-btn,body.auto-collapsed.collapsed-grid .side-btn{width:88px}
+
+body.collapsed #btn-add,body.auto-collapsed #btn-add,
+body.collapsed #btn-add-app,body.auto-collapsed #btn-add-app{justify-content:center}

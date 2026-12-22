@@ -1,5 +1,5 @@
 {
- "description": "MuseLEHA Desktop - 15 Muse accounts, shared connectors and team workflows on Windows (by Le Ha)",
+ "description": "MuseLEHA Desktop - unlimited Muse accounts and apps, shared connectors and team workflows on Windows (by Le Ha)",
  "devDependencies": {
   "@electron/get": "^2.0.3",
   "electron": "^45.7.0",
@@ -12,11 +12,11 @@
  "private": true,
  "scripts": {
   "start": "electron app/main.js",
-  "test": "node --test test/backup.test.js test/filename.test.js test/schedule.test.js test/connectors.test.js test/workflows.test.js",
+  "test": "node --test test/backup.test.js test/filename.test.js test/schedule.test.js test/connectors.test.js test/workflows.test.js test/tab-title.test.js test/team-apps.test.js",
   "build:exe": "node tools/build-exe.js",
   "dist:win": "node tools/dist-win.js"
  },
- "version": "1.8.3",
+ "version": "1.8.4",
  "author": "Le Ha",
  "build": {
   "appId": "com.leha.museleha.desktop",

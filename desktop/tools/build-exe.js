@@ -151,7 +151,7 @@ function brandExe(exePath) {
       vi.setProductVersion(parts[0], parts[1], parts[2], 0, 1033);
       vi.setStringValues({ lang: 1033, codepage: 1200 }, {
         CompanyName: 'Le Ha',
-        FileDescription: 'MuseLEHA Desktop - 15 Muse accounts, connectors, team workflows',
+        FileDescription: 'MuseLEHA Desktop - unlimited Muse accounts and apps, connectors, team workflows',
         FileVersion: VERSION,
         InternalName: 'MuseLEHA',
         LegalCopyright: 'Copyright 2026 Le Ha. Apache-2.0',

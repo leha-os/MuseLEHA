@@ -6,6 +6,47 @@ versioning for the Android app (`android/version.properties`).
 
 <!-- CHANGELOG:INSERT -->
 
+## [1.8.4] - 2026-12-22
+
+### Fixed
+- Desktop tabs are named after their chat/thread automatically
+  instead of the generic page title ("Chat — Muse 3"), updating live
+  when the thread changes or is renamed in Muse. Double-click a tab
+  (or right-click > Rename tab) to rename it inline; custom names win
+  over the automatic name, persist per account and thread across
+  restarts, and right-click > "Reset to chat name" restores the
+  automatic name. Duplicate tabs on the same chat are numbered.
+- Composer drafts no longer resurrect sent text: sending (send button
+  or Enter) clears the saved draft for that account, tab and thread
+  as soon as the composer empties, so returning to the chat cannot
+  cause a double send. Unsent drafts are still restored.
+- Panels (dashboard, menu, settings, connectors, team), menus and
+  popovers toggle closed on the same button, on outside click
+  (including clicking the page) and on Esc; the X button remains
+  optional.
+- Collapsed 56px sidebar rail: logo, expand chevron, account avatars,
+  rings and status dots are centred and fully inside the rail.
+- Team fast bus: workflow input files are attached to the Do step,
+  downloaded output is collected and attached to Cross-check
+  immediately, review files return to Do and the final step waits for
+  one-click approval; the Team workspace folder
+  (`Documents/MuseLEHA/Team/<workflow>/{input,output,review,final}`)
+  is silent storage/audit. Manual direct file sending between any two
+  accounts, per-role file/module ownership and a merge checklist.
+- Expandable apps: catalog presets (Facebook, Zalo Web, Gmail, Meta
+  AI, ChatGPT, Gemini, YouTube, TikTok, GitHub, Google Drive,
+  WhatsApp Web, Telegram Web) plus custom apps (name, URL, icon,
+  colour), each with isolated partitions, unlimited accounts per app
+  and top tabs; rename/delete/reorder.
+- Unlimited Muse accounts and apps (the 15-account limit is gone);
+  configurable warm-account limit for performance; collapsed sidebar
+  single-column scroll or 2-column grid (Settings + quick toggle,
+  persisted); sidebar search/filter; expanded sidebar scrolls.
+- Full backup of every partition plus config/tabs/team workflows
+  (optional password) and automatic daily/weekly backup with
+  destination folder, retention, run-now, status and notification.
+
+
 ## [1.8.3] - 2026-12-22
 
 ### Fixed

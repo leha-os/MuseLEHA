@@ -1,6 +1,6 @@
 'use strict';
 /**
- * MuseLEHA Desktop 1.8.3 main process.
+ * MuseLEHA Desktop 1.8.4 main process.
  * Copyright 2026 Le Ha. SPDX-License-Identifier: Apache-2.0
  *
  * Fifteen isolated Muse accounts, shared connectors with an approval
@@ -15,11 +15,14 @@ const backup = require('./backup');
 const schedule = require('./schedule');
 const { resolveFilename, dedupeName } = require('./filename');
 const { buildPageScript } = require('./page-script');
+const TabTitle = require('./tab-title');
 const connectors = require('./connectors');
 const workflows = require('./workflows');
+const teamBus = require('./team-bus');
+const appsCatalog = require('./apps');
+const crypto = require('crypto');
 
 const HOME_URL = 'https://muse.ai/';
-const SLOT_COUNT = 15;
 const COLORS = ['#0e7c86', '#2563eb', '#7c3aed', '#db2777', '#ea580c', '#16a34a', '#ca8a04', '#0891b2', '#4f46e5', '#be185d', '#15803d', '#b45309', '#0f766e', '#9333ea', '#1d4ed8'];
 const AUTH_HOST = /(^|\.)(muse\.ai|meta\.com|facebook\.com|google\.com|googleapis\.com|gstatic\.com|apple\.com|microsoft\.com|microsoftonline\.com|live\.com)$/i;
 const CACHE_DIRS = new Set(['Cache', 'Code Cache', 'GPUCache', 'DawnCache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'blob_storage', 'CacheStorage', 'ScriptCache', 'GrShaderCache', 'ShaderCache']);
@@ -48,7 +51,7 @@ const configPath = () => path.join(app.getPath('userData'), 'museleha-config.jso
 function defaultAccount(slot) {
   return {
     slot, name: '', color: COLORS[(slot - 1) % COLORS.length], created: false,
-    lastUrl: '', lastOpened: 0, tabs: [], activeTabId: '',
+    lastUrl: '', lastOpened: 0, tabs: [], activeTabId: '', tabNames: {}, drafts: {},
     settings: {
       autoDownload: { on: true, types: ['documents', 'images', 'videos', 'audio'], onlyNew: true },
       autoApprove: 'except-payment',
@@ -61,9 +64,12 @@ function defaultAccount(slot) {
 function defaultConfig() {
   return {
     version: 1,
-    accounts: Array.from({ length: SLOT_COUNT }, (_, i) => defaultAccount(i + 1)),
+    accounts: [defaultAccount(1)],
     jobs: [],
-    settings: { warmLimit: 3, closeToTray: true, autoStart: false, startMinimized: false, theme: 'system', language: 'vi', sidebarCollapsed: false, updateRepo: '', uiScale: 100 },
+    settings: { warmLimit: 3, closeToTray: true, autoStart: false, startMinimized: false, theme: 'system', language: 'vi', sidebarCollapsed: false, collapsedLayout: 'single', updateRepo: '', uiScale: 100,
+      autoBackup: { enabled: false, frequency: 'daily', time: '02:00', day: 1, destination: '', retention: 7 } },
+    apps: [],
+    lastBackup: null,
     logs: { approve: [], downloads: [], jobs: [], team: [] },
     connectors: [],
     connectorRequests: [],
@@ -71,6 +77,7 @@ function defaultConfig() {
     connectorAudit: [],
     mainApproverSlot: 0,
     workflows: [],
+    teamTransfers: [],
     seenDownloads: {},
     runState: {},
     lastSchedulerCheck: 0,
@@ -81,25 +88,49 @@ function loadConfig() {
   try {
     const raw = JSON.parse(fs.readFileSync(configPath(), 'utf8'));
     const base = defaultConfig();
-    config = { ...base, ...raw, settings: { ...base.settings, ...(raw.settings || {}) },
+    config = { ...base, ...raw,
+      settings: { ...base.settings, ...(raw.settings || {}),
+        autoBackup: { ...base.settings.autoBackup, ...((raw.settings || {}).autoBackup || {}) } },
       logs: { ...base.logs, ...(raw.logs || {}) } };
+    config.apps = (Array.isArray(raw.apps) ? raw.apps : [])
+      .map((a) => appsCatalog.normalizeApp(a, a.createdAt, a.id))
+      .filter((r) => r.ok).map((r) => r.app);
+    config.lastBackup = raw.lastBackup || null;
     for (const key of ['connectors', 'connectorRequests', 'connectorGrants',
-      'connectorAudit', 'workflows']) {
+      'connectorAudit', 'workflows', 'teamTransfers']) {
       config[key] = Array.isArray(raw[key]) ? raw[key] : [];
     }
     config.mainApproverSlot = Number(raw.mainApproverSlot) || 0;
-    config.accounts = base.accounts.map((d, i) => {
-      const rawAcc = (raw.accounts || [])[i] || {};
+    const rawAccounts = Array.isArray(raw.accounts) && raw.accounts.length
+      ? raw.accounts : base.accounts;
+    config.accounts = rawAccounts.map((rawAcc, i) => {
+      const slot = Number(rawAcc.slot) || (i + 1);
+      const d = defaultAccount(slot);
       const { note: _legacy, ...a } = rawAcc;
-      return { ...d, ...a, slot: i + 1,
+      return { ...d, ...a, slot,
         tabs: Array.isArray(a.tabs) ? a.tabs.slice(0, 30) : [],
         activeTabId: a.activeTabId || '',
+        drafts: (a.drafts && typeof a.drafts === 'object' && !Array.isArray(a.drafts))
+          ? Object.fromEntries(Object.entries(a.drafts).slice(0, 100)
+              .filter(([, v]) => v && v.text)
+              .map(([k, v]) => [String(k).slice(0, 400), {
+                path: String(v.path || ''), text: String(v.text).slice(0, 20000),
+                time: Number(v.time) || 0 }]))
+          : {},
+        tabNames: (a.tabNames && typeof a.tabNames === 'object' && !Array.isArray(a.tabNames))
+          ? Object.fromEntries(Object.entries(a.tabNames).slice(0, 300)
+              .map(([k, v]) => [String(k).slice(0, 300), String(v).slice(0, 120)]))
+          : {},
         settings: { autoDownload: { ...d.settings.autoDownload, ...((a.settings || {}).autoDownload || {}) },
           autoApprove: ((a.settings || {}).autoApprove) || d.settings.autoApprove,
           autoApproveSilent: (a.settings || {}).autoApproveSilent !== false,
           keepAlive: !!((a.settings || {}).keepAlive),
           zoom: Math.min(200, Math.max(50, Number((a.settings || {}).zoom) || 100)) } };
     });
+    // Unlimited accounts: drop never-created legacy slots, keep one
+    // fresh slot when nothing was created yet.
+    const created = config.accounts.filter((a) => a.created);
+    config.accounts = created.length ? created : [defaultAccount(1)];
   } catch (_) { config = defaultConfig(); }
 }
 let saveTimer = null;
@@ -115,7 +146,7 @@ function saveConfig(now) {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(write, 400);
 }
-const account = (slot) => config.accounts[slot - 1];
+const account = (slot) => config.accounts.find((a) => a.slot === Number(slot));
 function addLog(kind, entry) {
   config.logs[kind].unshift({ time: Date.now(), ...entry });
   config.logs[kind] = config.logs[kind].slice(0, 200);
@@ -152,7 +183,11 @@ function publicState() {
     })),
     connectorAudit: config.connectorAudit,
     mainApproverSlot: config.mainApproverSlot,
-    workflows: config.workflows,
+    workflows: config.workflows.map((wf) => ({ ...wf, stageFiles: teamStageFiles(wf) })),
+    teamTransfers: (config.teamTransfers || []).slice(0, 50),
+    apps: config.apps || [],
+    appPresets: appsCatalog.PRESETS,
+    lastBackup: config.lastBackup || null,
   };
 }
 function pushState() { sendUi({ type: 'state', state: publicState() }); }
@@ -171,7 +206,7 @@ function migratePartitions() {
   try {
     const dir = path.join(app.getPath('userData'), 'Partitions');
     if (!fs.existsSync(dir)) return;
-    for (let slot = 1; slot <= SLOT_COUNT; slot++) {
+    for (const slot of config.accounts.map((a) => a.slot)) {
       const nn = String(slot).padStart(2, '0');
       const from = path.join(dir, 'museleha-acc' + nn);
       const to = path.join(dir, 'acc' + nn);
@@ -215,8 +250,8 @@ function uniquePath(dir, filename) {
   return path.join(dir, name);
 }
 const pendingDownloadNames = new Map(); // url -> suggested filename from page
-function handleDownload(slot, item) {
-  const acc = slot ? account(slot) : { name: 'Ket noi' };
+function handleDownload(slot, item, label) {
+  const acc = slot ? account(slot) : { name: label || 'Ket noi' };
   const dir = path.join(app.getPath('downloads'), 'MuseLEHA', (acc.name || 'Tai khoan ' + slot).replace(/[\\/:*?"<>|]/g, '_'));
   fs.mkdirSync(dir, { recursive: true });
   const url = item.getURL();
@@ -252,23 +287,67 @@ function handleDownload(slot, item) {
   item.once('done', (_e, state) => {
     sendUi({ type: 'download', slot, filename: path.basename(savePath), state, received: item.getReceivedBytes(), total });
     addLog('downloads', { slot, account: acc.name, filename: path.basename(savePath), path: savePath, state });
-    if (state === 'completed') notify('MuseLEHA — đã tải file', `${acc.name || 'Tài khoản ' + slot}: ${path.basename(savePath)}`, slot);
+    if (state === 'completed') {
+      notify('MuseLEHA — đã tải file', `${acc.name || 'Tài khoản ' + slot}: ${path.basename(savePath)}`, slot);
+      if (slot) collectTeamDownload(slot, savePath);
+    }
   });
 }
-function injectAutomation(slot) {
-  const rec = views.get(slot);
-  if (!rec || !rec.wc || rec.wc.isDestroyed()) return;
+/* Drafts are keyed per account + tab + thread. A draft is cleared
+ * the moment its message is sent (see draftScript send detection),
+ * so sent text can never be restored into the composer. */
+function draftKey(tabId, urlOrPath) {
+  const url = /^https?:/i.test(urlOrPath || '')
+    ? urlOrPath : 'https://muse.ai' + (urlOrPath || '/');
+  return (tabId || 'tab') + '|' + TabTitle.threadKey(url);
+}
+function draftFor(slot, wc) {
   const a = account(slot);
+  if (!a.drafts) a.drafts = {};
+  let pathname = '/';
+  try { pathname = new URL(wc.getURL()).pathname; } catch (_) {}
+  const key = draftKey(tabIdByWcId(wc.id), pathname);
+  if (a.drafts[key]) return a.drafts[key];
+  // Legacy single draft (pre-1.8.4): only for its own path, once.
+  if (a.draft && a.draft.path === pathname) return a.draft;
+  return null;
+}
+function clearDraft(slot, tabId, urlOrPath, text) {
+  const a = account(slot);
+  if (!a) return;
+  if (!a.drafts) a.drafts = {};
+  const key = draftKey(tabId, urlOrPath);
+  let changed = false;
+  if (a.drafts[key] && (!text || a.drafts[key].text === text)) {
+    delete a.drafts[key]; changed = true;
+  }
+  // Any other tab's copy of the same sent text on the same thread.
+  const thread = TabTitle.threadKey(/^https?:/i.test(urlOrPath || '')
+    ? urlOrPath : 'https://muse.ai' + (urlOrPath || '/'));
+  for (const [k, v] of Object.entries(a.drafts)) {
+    if (k.endsWith('|' + thread) && text && v.text === text) {
+      delete a.drafts[k]; changed = true;
+    }
+  }
+  if (a.draft && (!text || a.draft.text === text)) { a.draft = null; changed = true; }
+  if (changed) saveConfig(true);
+}
+function injectAutomation(slot, targetWc) {
+  const rec = views.get(slot);
+  const wc = targetWc || (rec && rec.wc);
+  if (!wc || wc.isDestroyed()) return;
+  const a = account(slot);
+  const draft = draftFor(slot, wc);
   const script = buildPageScript({
     slot,
     autoDownload: a.settings.autoDownload,
     autoApprove: a.settings.autoApprove,
     autoApproveSilent: a.settings.autoApproveSilent !== false,
-    draft: a.draft || null,
+    draft,
     seenUrls: (config.seenDownloads[slot] || []).slice(-500),
   });
-  rec.wc.executeJavaScript(script, true).catch(() => {});
-  rec.wc.executeJavaScript(draftScript(a.draft || null), true).catch(() => {});
+  wc.executeJavaScript(script, true).catch(() => {});
+  wc.executeJavaScript(draftScript(draft), true).catch(() => {});
 }
 /**
  * Composer draft capture + restore (separate from page-script automation).
@@ -310,11 +389,16 @@ function draftScript(draft) {
       }
     }
   }
+  function bridge(type, data) {
+    try { window.__muselehaBridge && window.__muselehaBridge.send(type, data); } catch (e) {}
+  }
   function tryRestore() {
     var d = window.__muselehaDraft;
     if (!d || !d.text) return;
     if ((d.path || '') !== location.pathname) return;
     if (window.__muselehaDraftRestoredFor === d.time) return;
+    if (window.__muselehaSentDraft && window.__muselehaSentDraft.text === d.text &&
+        window.__muselehaSentDraft.path === d.path) return;
     var el = findComposer();
     if (!el) return;
     if (composerText(el).trim()) { window.__muselehaDraftRestoredFor = d.time; return; }
@@ -324,22 +408,90 @@ function draftScript(draft) {
   if (!window.__muselehaDraftInstalled) {
     window.__muselehaDraftInstalled = true;
     var timer = null;
+    var pendingSend = null; // {path, text, time} awaiting composer clear
+    function clearSavedDraft(path, text) {
+      window.__muselehaSentDraft = { path: path, text: text };
+      if (window.__muselehaDraft && window.__muselehaDraft.text === text) {
+        window.__muselehaDraft = null;
+      }
+      clearTimeout(timer);
+      bridge('draft-clear', { path: path, text: text });
+    }
+    function checkPendingSend() {
+      if (!pendingSend) return;
+      var el = findComposer();
+      var now = el ? composerText(el).trim() : '';
+      if (!now) {
+        // Composer cleared after send: message went out, the saved
+        // draft must die now so it is never restored / resent.
+        clearSavedDraft(pendingSend.path, pendingSend.text);
+        pendingSend = null;
+        return;
+      }
+      if (Date.now() - pendingSend.time > 15000) pendingSend = null;
+    }
+    function markSendAttempt() {
+      var el = findComposer();
+      if (!el) return;
+      var text = composerText(el);
+      if (!text.trim()) return;
+      pendingSend = { path: location.pathname, text: text, time: Date.now() };
+      var tries = 0;
+      (function poll() {
+        checkPendingSend();
+        if (pendingSend && tries++ < 40) setTimeout(poll, 250);
+      })();
+    }
+    function isSendButton(btn) {
+      if (!btn || btn.disabled) return false;
+      var label = ((btn.getAttribute && (btn.getAttribute('aria-label') || '')) + ' ' +
+        (btn.innerText || '')).trim().toLowerCase();
+      if (/(^|\\s)(send|gửi)(\\s|$)/.test(label)) return true;
+      // Icon-only send button hugging the composer's bottom-right.
+      var composer = findComposer();
+      if (!composer) return false;
+      var r = btn.getBoundingClientRect(), cr = composer.getBoundingClientRect();
+      return r.width <= 64 && r.height <= 64 &&
+        Math.abs(r.bottom - cr.bottom) < 24 && r.right >= cr.right - 80;
+    }
+    document.addEventListener('click', function (e) {
+      var btn = e.target && e.target.closest
+        ? e.target.closest('button, [role="button"]') : null;
+      if (btn && isSendButton(btn)) markSendAttempt();
+    }, true);
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+      var el = findComposer();
+      if (el && (e.target === el || el.contains(e.target))) markSendAttempt();
+    }, true);
     document.addEventListener('input', function (e) {
       var el = findComposer();
       if (!el || (e.target !== el && !el.contains(e.target))) return;
+      checkPendingSend();
       clearTimeout(timer);
       timer = setTimeout(function () {
         var c = findComposer();
         if (!c) return;
-        try {
-          window.__muselehaBridge && window.__muselehaBridge.send('draft',
-            { path: location.pathname, text: composerText(c) });
-        } catch (err) {}
+        var text = composerText(c);
+        if (!text.trim()) {
+          // Composer emptied (sent or cleared by hand): no draft.
+          bridge('draft-clear', { path: location.pathname, text: '' });
+          if (window.__muselehaDraft &&
+              window.__muselehaDraft.path === location.pathname) {
+            window.__muselehaDraft = null;
+          }
+          return;
+        }
+        if (window.__muselehaSentDraft &&
+            window.__muselehaSentDraft.text === text &&
+            window.__muselehaSentDraft.path === location.pathname &&
+            pendingSend === null && !document.hasFocus()) return;
+        bridge('draft', { path: location.pathname, text: text });
       }, 400);
     }, true);
     // SPA navigation / late composer mount: keep checking for a draft
     // belonging to the current path (restore is once-per-draft guarded).
-    setInterval(tryRestore, 1000);
+    setInterval(function () { tryRestore(); checkPendingSend(); }, 1000);
   }
   tryRestore();
   return 'draft-ready';
@@ -352,7 +504,62 @@ function markSeen(slot, url) {
 
 function slotByWcId(id) {
   for (const [slot, rec] of views) if (rec.wc && rec.wc.id === id) return slot;
+  for (const [key, wc] of tabWc) if (wc && wc.id === id) return Number(key.split(':')[0]) || 0;
   return 0;
+}
+function tabIdByWcId(id) {
+  for (const [key, wc] of tabWc) {
+    if (wc && wc.id === id) return key.slice(key.indexOf(':') + 1);
+  }
+  return '';
+}
+const configuredAppSessions = new Set();
+function setupAppSession(appId, accountId, label) {
+  const partition = appsCatalog.partitionOf(appId, accountId);
+  const ses = session.fromPartition(partition);
+  if (!configuredAppSessions.has(partition)) {
+    configuredAppSessions.add(partition);
+    ses.setUserAgent(cleanUA());
+    ses.setPermissionRequestHandler((wc, permission, cb) => {
+      cb(['media', 'geolocation', 'notifications', 'fullscreen'].includes(permission));
+    });
+    ses.on('will-download', (_e, item) => handleDownload(0, item, label || 'Ung dung'));
+  }
+  return ses;
+}
+function attachAppWebContents(msg, wc) {
+  setupAppSession(msg.appId, msg.accountId, msg.label);
+  wc.setUserAgent(cleanUA());
+  if (wc.__muselehaAppAttached) return;
+  wc.__muselehaAppAttached = true;
+  wc.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/i.test(url)) wc.loadURL(url).catch(() => {});
+    else if (/^(mailto|tel):/i.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  wc.on('context-menu', (_e, params) => {
+    const items = [];
+    if (params.linkURL) items.push(
+      { label: 'Open link in browser', click: () => shell.openExternal(params.linkURL) },
+      { label: 'Copy link', click: () => require('electron').clipboard.writeText(params.linkURL) },
+      { type: 'separator' });
+    if (params.isEditable) items.push({ role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { type: 'separator' });
+    else if (params.selectionText) items.push({ role: 'copy' }, { type: 'separator' });
+    items.push({ role: 'selectAll' }, { label: 'Reload', click: () => wc.reload() });
+    Menu.buildFromTemplate(items).popup({ window: win });
+  });
+  wc.on('before-input-event', (e, input) => {
+    if (input.type !== 'keyDown') return;
+    const mod = input.control || input.meta;
+    const key = (input.key || '').toLowerCase();
+    if (mod && key === 't') { e.preventDefault(); sendUi({ type: 'tab-new' }); }
+    else if (mod && key === 'w') { e.preventDefault(); sendUi({ type: 'tab-close' }); }
+    else if (input.control && key === 'tab') { e.preventDefault(); sendUi({ type: 'tab-cycle', shift: !!input.shift }); }
+    else if (mod && key === 'k') { e.preventDefault(); sendUi({ type: 'palette-open' }); }
+    else if (mod && (key === '=' || key === '+')) { e.preventDefault(); sendUi({ type: 'zoom-step', dir: 1 }); }
+    else if (mod && key === '-') { e.preventDefault(); sendUi({ type: 'zoom-step', dir: -1 }); }
+    else if (mod && key === '0') { e.preventDefault(); sendUi({ type: 'zoom-reset' }); }
+  });
 }
 // Attach main-process behaviour to a renderer-owned <webview> once it
 // registers its webContents id. Navigation, popups, automation
@@ -377,8 +584,12 @@ function attachWebContents(slot, wc) {
       shell.openExternal(url);
     }
   });
-  wc.on('dom-ready', () => injectAutomation(slot));
-  wc.on('did-finish-load', () => injectAutomation(slot));
+  wc.on('dom-ready', () => injectAutomation(slot, wc));
+  if (!wc.isLoading()) injectAutomation(slot, wc);
+  wc.on('did-navigate-in-page', (_e, url, isMainFrame) => {
+    if (isMainFrame) injectAutomation(slot, wc);
+  });
+  wc.on('did-finish-load', () => injectAutomation(slot, wc));
   wc.on('render-process-gone', (_e, details) => {
     if (details.reason !== 'clean-exit' && !wc.isDestroyed()) {
       const a2 = account(slot);
@@ -393,7 +604,7 @@ function attachWebContents(slot, wc) {
   wc.on('did-start-loading', () => sendUi({ type: 'loading', slot, loading: true }));
   wc.on('did-stop-loading', () => {
     sendUi({ type: 'loading', slot, loading: false });
-    injectAutomation(slot);
+    injectAutomation(slot, wc);
   });
   wc.on('page-title-updated', (_e, title) => sendUi({ type: 'title', slot, title }));
   wc.on('context-menu', (_e, params) => {
@@ -533,6 +744,11 @@ async function runJob(job, occurrence, isCatchUp) {
     }
   const ok = result === 'ok';
   a.draft = null; // job prompt must not be captured/restored as a user draft
+  if (a.drafts) {
+    for (const [k, v] of Object.entries(a.drafts)) {
+      if (v.text === job.prompt) delete a.drafts[k];
+    }
+  }
   config.runState[occId] = ok ? 'done' : 'failed';
   if (job.repeat === 'once') job.enabled = false;
   saveConfig(true);
@@ -570,6 +786,7 @@ function schedulerTick() {
       pushState();
     }
   }
+  if (autoBackupDue(new Date())) runAutoBackup('schedule');
   config.lastSchedulerCheck = now.getTime();
   saveConfig();
 }
@@ -625,9 +842,9 @@ function attachmentPaths(job) {
   }
   return { ok, missing };
 }
-async function attachFilesToComposer(wc, files) {
+async function attachFilesToComposer(wc, files, slot) {
   if (!files.length) return { ok: true };
-  injectAutomation(activeSlot || 0);
+  injectAutomation(slot || slotByWcId(wc.id) || activeSlot || 0, wc);
   let attached = false;
   try {
     if (!wc.debugger.isAttached()) wc.debugger.attach('1.3');
@@ -664,6 +881,236 @@ async function attachFilesToComposer(wc, files) {
   }
   return { ok: true };
 }
+/* ---- Team fast bus ----
+ * Files move account-to-account in-app: output downloaded by one
+ * account is collected and attached to the next account's composer
+ * immediately (waking that account), with no manual folder handling.
+ * Documents/MuseLEHA/Team/<workflow>/{input,output,review,final} is
+ * silent storage/audit only. If muse.ai blocks attachment injection,
+ * the step pauses as needs-manual-attach with paths on the clipboard
+ * and a one-click attach retry in the Team panel. */
+const teamTimers = new Map(); // workflowId -> timeout
+let pendingManualSend = null; // {slot, path, transferId}
+function teamWorkspace(wf) {
+  return path.join(app.getPath('documents'), 'MuseLEHA', 'Team',
+    teamBus.safeFolderName(wf.name, wf.id));
+}
+function fileHash(filePath) {
+  try {
+    return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+  } catch (_) { return ''; }
+}
+function stageFileInfo(filePath) {
+  try {
+    const st = fs.statSync(filePath);
+    return { name: path.basename(filePath), path: filePath, size: st.size,
+      time: st.mtimeMs, hash: fileHash(filePath) };
+  } catch (_) { return null; }
+}
+function teamStageFiles(wf) {
+  const out = { input: [], output: [], review: [], final: [] };
+  try {
+    const root = wf.workspace || teamWorkspace(wf);
+    for (const stage of teamBus.STAGES) {
+      const dir = path.join(root, stage);
+      if (!fs.existsSync(dir)) continue;
+      out[stage] = fs.readdirSync(dir)
+        .map((n) => stageFileInfo(path.join(dir, n))).filter(Boolean)
+        .sort((a, b) => a.time - b.time);
+    }
+  } catch (_) {}
+  return out;
+}
+function ensureTeamWorkspace(wf) {
+  const root = teamWorkspace(wf);
+  for (const stage of teamBus.STAGES) {
+    fs.mkdirSync(path.join(root, stage), { recursive: true });
+  }
+  wf.workspace = root;
+  // Copy declared input files into input/ (dedupe by content hash).
+  const existing = new Set(teamStageFiles(wf).input.map((f) => f.hash));
+  for (const f of wf.inputFiles || []) {
+    if (!f.path || !fs.existsSync(f.path)) continue;
+    const hash = fileHash(f.path);
+    if (existing.has(hash)) continue;
+    const dest = uniquePath(path.join(root, 'input'), f.name || path.basename(f.path));
+    fs.copyFileSync(f.path, dest);
+    existing.add(hash);
+  }
+  return root;
+}
+function addTransfer(entry) {
+  if (!config.teamTransfers) config.teamTransfers = [];
+  const rec = { id: 'tr' + Date.now().toString(36) +
+      Math.random().toString(36).slice(2, 6),
+    time: Date.now(), progress: 0, status: 'queued', ...entry };
+  config.teamTransfers.unshift(rec);
+  config.teamTransfers = config.teamTransfers.slice(0, 100);
+  saveConfig();
+  sendUi({ type: 'team-transfer', transfer: rec });
+  pushState();
+  return rec;
+}
+function updateTransfer(rec, patch) {
+  Object.assign(rec, patch);
+  saveConfig();
+  sendUi({ type: 'team-transfer', transfer: rec });
+  pushState();
+}
+function teamLog(wf, detail) {
+  addLog('team', { workflowId: wf.id, workflow: wf.name, detail });
+}
+async function sendTeamStep(wf) {
+  const pipe = wf.pipeline;
+  const steps = teamBus.pipelineSteps(wf.rounds);
+  const info = steps[pipe.index];
+  if (!info) { pipe.status = 'done'; pipe.updatedAt = Date.now(); saveConfig(true); pushState(); return; }
+  const slot = wf.roles[info.step];
+  const stageFiles = teamStageFiles(wf);
+  const files = teamBus.dedupeFiles(
+    teamBus.filesForStep(info.step, info.round, stageFiles))
+    .filter((f) => fs.existsSync(f.path));
+  pipe.step = info.step;
+  pipe.round = info.round;
+  pipe.status = 'sending';
+  pipe.updatedAt = Date.now();
+  const transfers = files.map((f) => addTransfer({
+    workflowId: wf.id, workflow: wf.name, step: info.step, round: info.round,
+    fromSlot: pipe.lastSlot || 0, toSlot: slot,
+    name: f.name, size: f.size, status: 'attaching', progress: 30 }));
+  saveConfig(true); pushState();
+  try {
+    openAccount(slot); // wake the next Muse immediately
+    const rec = await ensureViewForJob(slot);
+    const wc = rec.wc;
+    await waitLoaded(wc, 20000);
+    injectAutomation(slot, wc);
+    await sleep(500);
+    if (files.length) {
+      const ar = await attachFilesToComposer(wc, files.map((f) => f.path), slot);
+      if (!ar.ok) {
+        // muse.ai DOM blocked injection: pause for one-click manual
+        // attach, paths on clipboard, prompt staged in composer.
+        require('electron').clipboard.writeText(files.map((f) => f.path).join('\n'));
+        transfers.forEach((t) => updateTransfer(t,
+          { status: 'needs-manual-attach', progress: 50 }));
+        pipe.status = 'needs-manual-attach';
+        pipe.pendingFiles = files.map((f) => f.path);
+        teamLog(wf, 'Không đính kèm tự động được (' + ar.error +
+          '); đường dẫn file đã copy, bấm "Đính kèm ngay" trong panel Đội Muse.');
+        saveConfig(true); pushState();
+        return;
+      }
+      transfers.forEach((t) => updateTransfer(t, { status: 'attached', progress: 80 }));
+    }
+    const own = teamBus.ownershipText(wf);
+    const merge = info.step === 'chot' ? teamBus.mergeChecklist(wf) : '';
+    const prompt = workflows.stepPrompt(wf, info.step, info.round) +
+      (own ? '\n\n' + own : '') + (merge ? '\n\n' + merge : '') +
+      (files.length ? '\n\nFile chuyển kèm: ' + files.map((f) => f.name).join(', ') : '');
+    const result = await Promise.race([
+      wc.executeJavaScript(
+        `window.__muselehaSend ? window.__muselehaSend(${JSON.stringify(prompt)}) : 'error: chưa tiêm được script'`, true),
+      sleep(60000).then(() => 'error: quá thời gian chờ gửi'),
+    ]);
+    if (result !== 'ok') throw new Error(String(result));
+    transfers.forEach((t) => updateTransfer(t, { status: 'sent', progress: 100 }));
+    pipe.status = 'waiting-output';
+    pipe.sentAt = Date.now();
+    pipe.lastSlot = slot;
+    pipe.updatedAt = Date.now();
+    teamLog(wf, 'Đã gửi bước ' + teamBus.ROLE_LABELS[info.step] +
+      ' vòng ' + info.round + ' cho ' + (account(slot).name || 'Tài khoản ' + slot) +
+      (files.length ? ' kèm ' + files.length + ' file.' : '.'));
+    saveConfig(true); pushState();
+    // No output file within the interval: advance anyway so the
+    // pipeline never stalls (checker still gets input/output so far).
+    clearTimeout(teamTimers.get(wf.id));
+    teamTimers.set(wf.id, setTimeout(() => {
+      const cur = config.workflows.find((x) => x.id === wf.id);
+      if (cur && cur.pipeline && cur.pipeline.status === 'waiting-output' &&
+          cur.pipeline.index === pipe.index) {
+        teamLog(cur, 'Hết thời gian chờ file, tự chuyển bước tiếp.');
+        advanceTeam(cur, 'timeout');
+      }
+    }, Math.max(1, wf.intervalMinutes) * 60000));
+  } catch (e) {
+    transfers.forEach((t) => updateTransfer(t, { status: 'failed', progress: 0 }));
+    pipe.status = 'failed';
+    pipe.error = e.message;
+    pipe.updatedAt = Date.now();
+    teamLog(wf, 'Bước ' + teamBus.ROLE_LABELS[info.step] + ' thất bại: ' + e.message);
+    saveConfig(true); pushState();
+  }
+}
+function advanceTeam(wf, reason) {
+  const pipe = wf.pipeline;
+  if (!pipe) return;
+  clearTimeout(teamTimers.get(wf.id));
+  pipe.index += 1;
+  pipe.updatedAt = Date.now();
+  const steps = teamBus.pipelineSteps(wf.rounds);
+  const next = steps[pipe.index];
+  if (!next) {
+    pipe.status = 'done';
+    teamLog(wf, 'Hoàn thành pipeline Làm → Kiểm chéo → Chốt final.');
+    notify('MuseLEHA — Đội Muse xong', wf.name + ': bản final ở thư mục final.', wf.roles.chot);
+    saveConfig(true); pushState();
+    return;
+  }
+  if (next.step === 'chot' && wf.haGate && !pipe.gateApproved) {
+    pipe.status = 'waiting-approval';
+    pipe.step = 'chot';
+    teamLog(wf, 'Chờ Ha duyệt một chạm trước bước Chốt final.');
+    notify('MuseLEHA — chờ duyệt Chốt', wf.name, wf.roles.chot);
+    saveConfig(true); pushState();
+    return;
+  }
+  saveConfig(true); pushState();
+  sendTeamStep(wf);
+}
+function collectTeamDownload(slot, savePath) {
+  for (const wf of config.workflows) {
+    const pipe = wf.pipeline;
+    if (!pipe || pipe.status !== 'waiting-output') continue;
+    const info = teamBus.pipelineSteps(wf.rounds)[pipe.index];
+    if (!info || wf.roles[info.step] !== slot) continue;
+    ensureTeamWorkspace(wf);
+    const stage = teamBus.STEP_STAGE[info.step];
+    const hash = fileHash(savePath);
+    const existing = teamStageFiles(wf)[stage];
+    let dest = savePath;
+    if (!existing.some((f) => f.hash === hash)) {
+      dest = uniquePath(path.join(wf.workspace, stage), path.basename(savePath));
+      fs.copyFileSync(savePath, dest);
+    }
+    const infoFile = stageFileInfo(dest);
+    addTransfer({ workflowId: wf.id, workflow: wf.name, step: info.step,
+      round: info.round, fromSlot: slot, toSlot: 0,
+      name: path.basename(dest), size: infoFile ? infoFile.size : 0,
+      status: 'collected', progress: 100 });
+    teamLog(wf, 'Đã thu file ' + path.basename(dest) + ' vào ' + stage +
+      '/, chuyển ngay bước tiếp.');
+    saveConfig(true); pushState();
+    // Debounce: several output files in a row are collected together,
+    // then the next account is woken with all of them attached.
+    clearTimeout(teamTimers.get(wf.id));
+    teamTimers.set(wf.id, setTimeout(() => {
+      const cur = config.workflows.find((x) => x.id === wf.id);
+      if (cur && cur.pipeline && cur.pipeline.status === 'waiting-output' &&
+          cur.pipeline.index === pipe.index) advanceTeam(cur, 'output-collected');
+    }, 2000));
+    return;
+  }
+}
+async function attachToAccount(slot, files) {
+  openAccount(slot);
+  const rec = await ensureViewForJob(slot);
+  await waitLoaded(rec.wc, 20000);
+  injectAutomation(slot, rec.wc);
+  await sleep(400);
+  return attachFilesToComposer(rec.wc, files, slot);
+}
 function collectEntries() {
   const userData = app.getPath('userData');
   const entries = [];
@@ -689,7 +1136,7 @@ function collectEntries() {
   return entries;
 }
 async function flushAllSessions() {
-  for (let slot = 1; slot <= SLOT_COUNT; slot++) {
+  for (const slot of config.accounts.map((a) => a.slot)) {
     try {
       const ses = session.fromPartition(partitionOf(slot));
       ses.flushStorageData();
@@ -701,18 +1148,23 @@ async function flushAllSessions() {
     ses.flushStorageData();
     await ses.cookies.flushStore();
   } catch (_) {}
+  for (const appEntry of config.apps || []) {
+    for (const acc of appEntry.accounts || []) {
+      try {
+        const ses = session.fromPartition(appsCatalog.partitionOf(appEntry.id, acc.id));
+        ses.flushStorageData();
+        await ses.cookies.flushStore();
+      } catch (_) {}
+    }
+  }
 }
-async function doBackup(password) {
-  const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '').replace(/(\d{8})(\d{4})/, '$1-$2');
-  const { canceled, filePath } = await dialog.showSaveDialog(win, {
-    title: 'Sao lưu MuseLEHA',
-    defaultPath: path.join(app.getPath('documents'), `MuseLEHA-backup-${stamp}.${password ? 'mleha' : 'zip'}`),
-    filters: [{ name: 'MuseLEHA backup', extensions: ['mleha', 'zip'] }],
-  });
-  if (canceled || !filePath) return { ok: false, canceled: true };
-  // Close account views + flush so profile files are consistent.
+async function writeBackupTo(filePath, password) {
+  // Close views + flush so every partition (Muse, apps, vault) is
+  // consistent. Full backup: all partitions + config (tabs, team
+  // workflows, apps) + jobs.
   for (const slot of [...views.keys()]) destroyView(slot);
   sendUi({ type: 'destroy-connector-webview' }); connectorOpenId = '';
+  sendUi({ type: 'destroy-app-webviews' });
   await sleep(300);
   activeSlot = 0;
   await flushAllSessions();
@@ -722,14 +1174,71 @@ async function doBackup(password) {
   try {
     const entries = collectEntries();
     const res = await backup.writeZip(entries, tmpZip);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
     if (password) await backup.encryptFile(tmpZip, filePath, password);
     else fs.copyFileSync(tmpZip, filePath);
+    config.lastBackup = { time: Date.now(), path: filePath, ok: true,
+      bytes: fs.statSync(filePath).size };
+    saveConfig(true);
     const back = lastUsedSlot();
     if (back) openAccount(back); else pushState();
-    return { ok: true, filePath, files: res.files, bytes: fs.statSync(filePath).size, encrypted: !!password };
+    return { ok: true, filePath, files: res.files,
+      bytes: fs.statSync(filePath).size, encrypted: !!password };
   } finally {
     try { fs.unlinkSync(tmpZip); } catch (_) {}
   }
+}
+async function doBackup(password) {
+  const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '').replace(/(\d{8})(\d{4})/, '$1-$2');
+  const { canceled, filePath } = await dialog.showSaveDialog(win, {
+    title: 'Sao lưu MuseLEHA',
+    defaultPath: path.join(app.getPath('documents'), `MuseLEHA-backup-${stamp}.${password ? 'mleha' : 'zip'}`),
+    filters: [{ name: 'MuseLEHA backup', extensions: ['mleha', 'zip'] }],
+  });
+  if (canceled || !filePath) return { ok: false, canceled: true };
+  return writeBackupTo(filePath, password);
+}
+let autoBackupRunning = false;
+async function runAutoBackup(reason) {
+  const ab = config.settings.autoBackup || {};
+  const dest = ab.destination || path.join(app.getPath('documents'), 'MuseLEHA', 'Backup');
+  if (autoBackupRunning) return { ok: false, error: 'Đang sao lưu.' };
+  autoBackupRunning = true;
+  try {
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '')
+      .replace(/(\d{8})(\d{6})/, '$1-$2');
+    const filePath = path.join(dest, `MuseLEHA-backup-${stamp}.zip`);
+    const res = await writeBackupTo(filePath, '');
+    // Retention: keep the newest N auto backups in the destination.
+    const keep = Math.max(1, Math.min(100, Number(ab.retention) || 7));
+    const files = fs.readdirSync(dest)
+      .filter((n) => /^MuseLEHA-backup-.*\.zip$/.test(n))
+      .map((n) => ({ n, t: fs.statSync(path.join(dest, n)).mtimeMs }))
+      .sort((a, b) => b.t - a.t);
+    for (const f of files.slice(keep)) {
+      try { fs.unlinkSync(path.join(dest, f.n)); } catch (_) {}
+    }
+    notify('MuseLEHA — sao lưu tự động xong', filePath);
+    pushState();
+    return res;
+  } catch (e) {
+    config.lastBackup = { time: Date.now(), path: dest, ok: false, error: e.message };
+    saveConfig(true);
+    notify('MuseLEHA — sao lưu tự động thất bại', e.message);
+    pushState();
+    return { ok: false, error: e.message };
+  } finally { autoBackupRunning = false; }
+}
+function autoBackupDue(now) {
+  const ab = config.settings.autoBackup || {};
+  if (!ab.enabled) return false;
+  const [hh, mm] = String(ab.time || '02:00').split(':').map(Number);
+  const due = new Date(now); due.setHours(hh || 0, mm || 0, 0, 0);
+  if (now < due) return false;
+  if (ab.frequency === 'weekly' && now.getDay() !== (Number(ab.day) || 0)) return false;
+  const last = config.lastBackup && config.lastBackup.ok ? new Date(config.lastBackup.time) : null;
+  if (last && last >= due) return false;
+  return true;
 }
 async function restorePick() {
   const { canceled, filePaths } = await dialog.showOpenDialog(win, {
@@ -767,6 +1276,7 @@ async function restorePrepare(password) {
     try {
       const cfg = JSON.parse(fs.readFileSync(path.join(extractDir, 'museleha-config.json'), 'utf8'));
       summary.accounts = (cfg.accounts || []).filter((a) => a.created).length;
+      summary.apps = (cfg.apps || []).length;
       summary.names = (cfg.accounts || []).filter((a) => a.created).map((a) => a.name || ('Tài khoản ' + a.slot));
     } catch (_) { throw new Error('File sao lưu thiếu cấu hình MuseLEHA (có thể là file của bản Android — không khôi phục chéo được).'); }
     try {
@@ -788,6 +1298,7 @@ async function restoreApply() {
   const userData = app.getPath('userData');
   for (const slot of [...views.keys()]) destroyView(slot);
   sendUi({ type: 'destroy-connector-webview' }); connectorOpenId = '';
+  sendUi({ type: 'destroy-app-webviews' });
   activeSlot = 0;
   await flushAllSessions();
   await sleep(500);
@@ -848,7 +1359,13 @@ function registerIpc() {
   ipcMain.handle('get-state', () => publicState());
   ipcMain.handle('open-account', (_e, slot) => openAccount(slot));
   ipcMain.handle('create-account', (_e, slot, name) => {
-    const a = account(slot);
+    let a = account(slot);
+    if (!a || a.created) {
+      const nextSlot = Math.max(0, ...config.accounts.map((x) => x.slot)) + 1;
+      a = defaultAccount(nextSlot);
+      config.accounts.push(a);
+      slot = nextSlot;
+    }
     a.created = true;
     a.name = (name || '').trim() || 'Muse ' + slot;
     saveConfig(true);
@@ -885,9 +1402,15 @@ function registerIpc() {
     await ses.clearStorageData();
     await ses.clearCache();
     const a = account(slot);
-    const keepName = a.name;
-    Object.assign(a, defaultAccount(slot));
-    a.name = keepName;
+    const keepName = a ? a.name : '';
+    config.accounts = config.accounts.filter((x) => x.slot !== Number(slot));
+    if (!config.accounts.some((x) => x.created)) {
+      const fresh = defaultAccount(1);
+      fresh.name = keepName;
+      config.accounts = [fresh];
+    }
+    fs.rmSync(path.join(app.getPath('userData'), 'Partitions',
+      'acc' + String(slot).padStart(2, '0')), { recursive: true, force: true });
     for (const j of config.jobs.filter((x) => x.slot === slot)) {
       fs.rmSync(jobDir(j.id), { recursive: true, force: true });
     }
@@ -935,6 +1458,7 @@ function registerIpc() {
     if (!msg) return;
     const wc = webContents.fromId(Number(msg.id));
     if (!wc || wc.isDestroyed()) return;
+    if (msg.kind === 'app') { attachAppWebContents(msg, wc); return; }
     if (msg.kind === 'connector') {
       setupVaultSession();
       wc.setUserAgent(cleanUA());
@@ -962,7 +1486,7 @@ function registerIpc() {
     const slot = Number(msg.slot);
     if (!account(slot)) return;
     if (msg.tabId) tabWc.set(slot + ':' + msg.tabId, wc);
-    if (msg.active !== false) views.set(slot, { wc, lastUsed: Date.now() });
+    if (msg.active !== false || !views.has(slot)) views.set(slot, { wc, lastUsed: Date.now() });
     attachWebContents(slot, wc);
     enforceWarmLimit();
     pushState();
@@ -979,14 +1503,21 @@ function registerIpc() {
         canForward: wc.navigationHistory.canGoForward() });
     }
   });
-  ipcMain.handle('save-tabs', (_e, slot, tabs, activeTabId) => {
+  ipcMain.handle('save-tabs', (_e, slot, tabs, activeTabId, tabNames) => {
     const a = account(Number(slot));
     if (!a) return { ok: false };
     a.tabs = (Array.isArray(tabs) ? tabs : []).slice(0, 30).map((t) => ({
       id: String(t.id || ''), url: String(t.url || '').slice(0, 2000),
       title: String(t.title || '').slice(0, 200),
+      autoTitle: String(t.autoTitle || '').slice(0, 120),
+      customTitle: String(t.customTitle || '').slice(0, 120),
     })).filter((t) => t.id);
     a.activeTabId = String(activeTabId || '');
+    if (tabNames && typeof tabNames === 'object' && !Array.isArray(tabNames)) {
+      a.tabNames = Object.fromEntries(Object.entries(tabNames).slice(0, 300)
+        .filter(([k, v]) => k && String(v).trim())
+        .map(([k, v]) => [String(k).slice(0, 300), String(v).slice(0, 120)]));
+    }
     saveConfig();
     return { ok: true };
   });
@@ -998,6 +1529,11 @@ function registerIpc() {
   });
   ipcMain.handle('save-settings', (_e, patch) => {
     config.settings = { ...config.settings, ...patch };
+    config.settings.warmLimit = Math.max(1, Math.min(50,
+      Number(config.settings.warmLimit) || 3));
+    if (patch.autoBackup) {
+      config.settings.autoBackup = { ...(config.settings.autoBackup || {}), ...patch.autoBackup };
+    }
     nativeTheme.themeSource = ['light', 'dark'].includes(config.settings.theme)
       ? config.settings.theme : 'system';
     config.settings.uiScale = [80, 90, 100, 110, 125, 150]
@@ -1094,6 +1630,82 @@ function registerIpc() {
     pendingRestore = null;
     return { ok: true };
   });
+  ipcMain.handle('app-save', (_e, input) => {
+    const made = appsCatalog.normalizeApp(input || {});
+    if (!made.ok) return made;
+    if (!config.apps) config.apps = [];
+    const i = config.apps.findIndex((x) => x.id === made.app.id);
+    if (i >= 0) config.apps[i] = made.app; else config.apps.push(made.app);
+    saveConfig(true); pushState();
+    return { ok: true, app: made.app };
+  });
+  ipcMain.handle('app-delete', (_e, id) => {
+    const entry = (config.apps || []).find((x) => x.id === id);
+    config.apps = (config.apps || []).filter((x) => x.id !== id);
+    sendUi({ type: 'destroy-app-webviews', appId: id });
+    if (entry) {
+      for (const acc of entry.accounts || []) {
+        const dir = path.join(app.getPath('userData'), 'Partitions',
+          appsCatalog.partitionOf(entry.id, acc.id).replace('persist:', ''));
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    saveConfig(true); pushState();
+    return { ok: true };
+  });
+  ipcMain.handle('app-reorder', (_e, ids) => {
+    const order = new Map((ids || []).map((id, i) => [id, i]));
+    config.apps = (config.apps || []).slice()
+      .sort((a, b) => (order.get(a.id) ?? 99) - (order.get(b.id) ?? 99));
+    saveConfig(true); pushState();
+    return { ok: true };
+  });
+  ipcMain.handle('save-app-tabs', (_e, appId, accountId, tabs, activeTabId, zoom) => {
+    const entry = (config.apps || []).find((x) => x.id === appId);
+    const acc = entry && entry.accounts.find((x) => x.id === accountId);
+    if (!acc) return { ok: false };
+    acc.tabs = (Array.isArray(tabs) ? tabs : []).slice(0, 30).map((t) => ({
+      id: String(t.id || ''), url: String(t.url || '').slice(0, 2000),
+      title: String(t.title || '').slice(0, 200),
+      autoTitle: String(t.autoTitle || '').slice(0, 120),
+      customTitle: String(t.customTitle || '').slice(0, 120),
+    })).filter((t) => t.id);
+    acc.activeTabId = String(activeTabId || '');
+    if (zoom) acc.zoom = Math.max(50, Math.min(200, Number(zoom) || 100));
+    entry.activeAccountId = accountId;
+    saveConfig();
+    return { ok: true };
+  });
+  ipcMain.handle('pick-icon', async () => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+      title: 'Chọn biểu tượng ứng dụng', properties: ['openFile'],
+      filters: [{ name: 'Ảnh', extensions: ['png', 'jpg', 'jpeg', 'webp', 'svg', 'ico'] }] });
+    if (canceled || !filePaths[0]) return { ok: false, canceled: true };
+    const data = fs.readFileSync(filePaths[0]);
+    if (data.length > 300000) return { ok: false, error: 'Ảnh biểu tượng quá lớn (tối đa 300 KB).' };
+    const ext = path.extname(filePaths[0]).slice(1).toLowerCase();
+    const mime = ext === 'svg' ? 'image/svg+xml' : ext === 'ico' ? 'image/x-icon'
+      : 'image/' + (ext === 'jpg' ? 'jpeg' : ext);
+    return { ok: true, icon: 'data:' + mime + ';base64,' + data.toString('base64') };
+  });
+  ipcMain.handle('pick-folder', async () => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+      title: 'Chọn thư mục sao lưu', properties: ['openDirectory', 'createDirectory'] });
+    if (canceled || !filePaths[0]) return { ok: false, canceled: true };
+    return { ok: true, folder: filePaths[0] };
+  });
+  ipcMain.handle('backup-to', async (_e, input) => {
+    try { return await writeBackupTo(String(input.path), input.password || ''); }
+    catch (e) { return { ok: false, error: e.message }; }
+  });
+  ipcMain.handle('restore-from', async (_e, input) => {
+    pendingRestore = { filePath: String(input.path),
+      encrypted: backup.isEncrypted(String(input.path)) };
+    const prep = await restorePrepare(input.password || '');
+    if (!prep.ok) return prep;
+    return restoreApply();
+  });
+  ipcMain.handle('auto-backup-run', async () => runAutoBackup('manual'));
   ipcMain.handle('open-downloads', () => {
     const dir = path.join(app.getPath('downloads'), 'MuseLEHA');
     fs.mkdirSync(dir, { recursive: true });
@@ -1226,8 +1838,12 @@ function registerIpc() {
       }
     }
     const i = config.workflows.findIndex((x) => x.id === made.workflow.id);
-    if (i >= 0) config.workflows[i] = made.workflow;
-    else config.workflows.push(made.workflow);
+    if (i >= 0) {
+      made.workflow.pipeline = config.workflows[i].pipeline || null;
+      made.workflow.lastRunAt = config.workflows[i].lastRunAt || 0;
+      config.workflows[i] = made.workflow;
+    } else config.workflows.push(made.workflow);
+    ensureTeamWorkspace(made.workflow);
     saveConfig(true);
     pushState();
     return { ok: true, workflow: made.workflow };
@@ -1241,17 +1857,95 @@ function registerIpc() {
   ipcMain.handle('workflow-run', (_e, id) => {
     const wf = config.workflows.find((x) => x.id === id);
     if (!wf) return { ok: false, error: 'Không tìm thấy quy trình phối hợp.' };
-    const jobs = workflows.buildOrderJobs(wf, new Date());
-    config.jobs.push(...jobs);
+    ensureTeamWorkspace(wf);
+    wf.pipeline = { index: 0, step: 'lam', round: 1, status: 'starting',
+      gateApproved: false, lastSlot: 0, startedAt: Date.now(), updatedAt: Date.now() };
     wf.lastRunAt = Date.now();
     saveConfig(true);
-    addLog('team', { workflowId: wf.id, workflow: wf.name, jobs: jobs.length,
-      gate: wf.haGate, detail: 'Đã tạo ' + jobs.length + ' lệnh theo thứ tự Làm/Kiểm chéo/Chốt' +
-        (wf.haGate ? '; bước Chốt chờ Ha duyệt mới bật.' : '.') });
-    notify('MuseLEHA — Đội Muse đã nhận việc',
-      wf.name + ': ' + jobs.length + ' lệnh đã xếp lịch theo thứ tự.', wf.roles.lam);
+    teamLog(wf, 'Bắt đầu pipeline nhanh Làm → Kiểm chéo → Chốt final; ' +
+      'file chuyển trực tiếp giữa các Muse, thư mục chỉ lưu/audit: ' + wf.workspace);
     pushState();
-    return { ok: true, jobs: jobs.length, gate: wf.haGate };
+    sendTeamStep(wf);
+    return { ok: true, jobs: teamBus.pipelineSteps(wf.rounds).length, gate: wf.haGate,
+      workspace: wf.workspace };
+  });
+  ipcMain.handle('workflow-advance', (_e, id) => {
+    const wf = config.workflows.find((x) => x.id === id);
+    if (!wf || !wf.pipeline) return { ok: false, error: 'Quy trình chưa chạy.' };
+    if (wf.pipeline.status === 'waiting-approval') {
+      wf.pipeline.gateApproved = true;
+      wf.pipeline.index -= 1; // advanceTeam re-enters the Chot step
+      advanceTeam(wf, 'ha-approved');
+    } else if (wf.pipeline.status === 'needs-manual-attach') {
+      // One-click attach retry for the paused step.
+      const slot = wf.roles[wf.pipeline.step];
+      const files = (wf.pipeline.pendingFiles || []).filter((f) => fs.existsSync(f));
+      attachToAccount(slot, files).then((ar) => {
+        if (ar.ok) {
+          wf.pipeline.status = 'waiting-output';
+          wf.pipeline.pendingFiles = [];
+          teamLog(wf, 'Đã đính kèm file, chờ kết quả bước ' +
+            teamBus.ROLE_LABELS[wf.pipeline.step] + '.');
+        } else {
+          require('electron').clipboard.writeText(files.join('\n'));
+          teamLog(wf, 'Vẫn không đính kèm tự động được; đường dẫn đã copy để dán/kéo thả thủ công.');
+        }
+        saveConfig(true); pushState();
+      });
+    } else {
+      advanceTeam(wf, 'manual');
+    }
+    return { ok: true };
+  });
+  ipcMain.handle('workflow-open-folder', (_e, id) => {
+    const wf = config.workflows.find((x) => x.id === id);
+    if (!wf) return { ok: false };
+    ensureTeamWorkspace(wf);
+    shell.openPath(wf.workspace);
+    return { ok: true, workspace: wf.workspace };
+  });
+  ipcMain.handle('team-send-file', async (_e, input) => {
+    const fromSlot = Number(input && input.fromSlot) || activeSlot;
+    const toSlot = Number(input && input.toSlot) || 0;
+    if (!toSlot || !account(toSlot) || !account(toSlot).created) {
+      return { ok: false, error: 'Hãy chọn tài khoản nhận.' };
+    }
+    let filePath = String((input && input.path) || '');
+    if (!filePath) {
+      const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+        title: 'Chọn file gửi cho Muse khác', properties: ['openFile'] });
+      if (canceled || !filePaths[0]) return { ok: false, canceled: true };
+      filePath = filePaths[0];
+    }
+    if (!fs.existsSync(filePath)) return { ok: false, error: 'File không tồn tại.' };
+    const rec = addTransfer({ workflowId: '', workflow: 'Gửi file trực tiếp',
+      step: 'manual', fromSlot, toSlot, name: path.basename(filePath),
+      size: fs.statSync(filePath).size, status: 'attaching', progress: 30 });
+    const ar = await attachToAccount(toSlot, [filePath]);
+    if (!ar.ok) {
+      require('electron').clipboard.writeText(filePath);
+      updateTransfer(rec, { status: 'needs-manual-attach', progress: 50 });
+      return { ok: false, error: 'Không đính kèm tự động được (' + ar.error +
+        '); đường dẫn file đã copy để dán/kéo thả vào ô soạn tin.' };
+    }
+    // Attached but NOT sent: the user confirms in the composer
+    // (approval gate), or taps "Gửi ngay" in the Team panel.
+    pendingManualSend = { slot: toSlot, path: filePath, transferId: rec.id };
+    updateTransfer(rec, { status: 'awaiting-confirm', progress: 90 });
+    return { ok: true, transferId: rec.id };
+  });
+  ipcMain.handle('team-confirm-send', async () => {
+    if (!pendingManualSend) return { ok: false, error: 'Không có file đang chờ gửi.' };
+    const { slot, transferId } = pendingManualSend;
+    const rec = await ensureViewForJob(slot);
+    injectAutomation(slot, rec.wc);
+    const result = await rec.wc.executeJavaScript(
+      'window.__muselehaClickSend ? window.__muselehaClickSend() : "not-found"', true)
+      .catch(() => 'error');
+    const tr = (config.teamTransfers || []).find((t) => t.id === transferId);
+    if (tr) updateTransfer(tr, { status: result === 'not-found' ? 'failed' : 'sent', progress: 100 });
+    pendingManualSend = null;
+    return { ok: result !== 'not-found' && result !== 'error' };
   });
   ipcMain.handle('workflow-approve-gate', (_e, jobId) => {
     const job = config.jobs.find((j) => j.id === jobId && j.gate === 'ha');
@@ -1275,18 +1969,36 @@ function registerIpc() {
     ev.slot = slotByWcId(e.sender.id) || ev.slot;
     if (!ev.slot || !account(ev.slot)) return;
     const a = account(ev.slot);
+    if (ev.type === 'page-click') { sendUi({ type: 'page-click' }); return; }
+    if (ev.type === 'tab-title') {
+      sendUi({ type: 'tab-title', slot: ev.slot,
+        tabId: tabIdByWcId(e.sender.id),
+        name: String((ev.data && ev.data.name) || '').slice(0, 120),
+        url: String((ev.data && ev.data.url) || '').slice(0, 2000) });
+      return;
+    }
     if (ev.type === 'seen-url') markSeen(ev.slot, ev.data.url);
     else if (ev.type === 'draft') {
-      a.draft = ev.data.text ? { path: ev.data.path || '', text: String(ev.data.text).slice(0, 20000), time: Date.now() } : null;
+      const tabId = tabIdByWcId(e.sender.id);
+      const text = String((ev.data && ev.data.text) || '');
+      if (!a.drafts) a.drafts = {};
+      if (text.trim()) {
+        a.drafts[draftKey(tabId, ev.data.path || '/')] = {
+          path: ev.data.path || '/', text: text.slice(0, 20000), time: Date.now() };
+      } else {
+        delete a.drafts[draftKey(tabId, ev.data.path || '/')];
+      }
+      a.draft = null;
       saveConfig();
+    }
+    else if (ev.type === 'draft-clear') {
+      clearDraft(ev.slot, tabIdByWcId(e.sender.id),
+        (ev.data && ev.data.path) || '/', (ev.data && ev.data.text) || '');
     }
     else if (ev.type === 'auto-download') {
       markSeen(ev.slot, ev.data.url);
-      const rec = views.get(ev.slot);
-      if (rec) {
-        if (ev.data.filename) pendingDownloadNames.set(ev.data.url, ev.data.filename);
-        rec.wc.downloadURL(ev.data.url);
-      }
+      if (ev.data.filename) pendingDownloadNames.set(ev.data.url, ev.data.filename);
+      if (!e.sender.isDestroyed()) e.sender.downloadURL(ev.data.url);
     } else if (ev.type === 'auto-approve') {
       addLog('approve', { slot: ev.slot, account: a.name, label: ev.data.label,
         snippet: ev.data.snippet, action: ev.data.action });

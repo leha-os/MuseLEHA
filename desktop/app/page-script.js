@@ -23,6 +23,7 @@ function buildPageScript(config) {
   function bridge(type, data) {
     try { window.__muselehaBridge && window.__muselehaBridge.send(type, data); } catch (e) {}
   }
+  document.addEventListener('mousedown', function () { bridge('page-click', {}); }, true);
   function extOf(url) {
     try {
       var p = new URL(url, location.href).pathname.toLowerCase();
@@ -99,10 +100,98 @@ function buildPageScript(config) {
   var timer = null;
   function scan() {
     clearTimeout(timer);
-    timer = setTimeout(function () { scanDownloads(); scanApprove(); }, 700);
+    timer = setTimeout(function () { scanDownloads(); scanApprove(); reportChatName(); }, 700);
   }
   new MutationObserver(scan).observe(document.documentElement, { childList: true, subtree: true });
   scan();
+
+  /* ---- Chat/thread name for the desktop tab strip ----
+   * The page <title> is generic ("Chat - Muse 3"), so the real chat
+   * name is read from the page itself: explicit title markers, the
+   * header heading, then the selected sidebar entry for this thread.
+   * Reported whenever it changes (SPA navigation, rename in Muse). */
+  var GENERIC_NAMES = ['', 'muse', 'chat', 'new chat', 'chat mới',
+    'đoạn chat mới', 'cuộc trò chuyện mới', 'new conversation',
+    'search', 'tìm kiếm', 'home', 'trang chủ', 'muse.ai'];
+  function cleanChatName(value) {
+    var s = String(value == null ? '' : value).replace(/\\s+/g, ' ').trim();
+    s = s.replace(/^(chat|đoạn chat|cuộc trò chuyện)\\s*[—–\\-:|]\\s*/i, '');
+    s = s.replace(/\\s*[—–\\-:|]\\s*(muse(\\s+\\d+)?|muse\\.ai)$/i, '');
+    return s.trim().slice(0, 120);
+  }
+  function usableChatName(value) {
+    var s = cleanChatName(value);
+    if (!s || s.length < 2 || s.length > 90) return '';
+    var low = s.toLowerCase();
+    if (GENERIC_NAMES.indexOf(low) >= 0 || /^muse\\s+\\d+$/.test(low)) return '';
+    if (/^(tìm kiếm|search|menu|settings|cài đặt|new chat|chat mới)/i.test(s)) return '';
+    return s;
+  }
+  function visibleText(el) {
+    if (!el) return '';
+    return (el.innerText || el.textContent || '').split('\\n')[0];
+  }
+  function threadIdFromUrl() {
+    var m = /\\/(?:thread|chat|conversation|t)\\/([^/?#]+)/i.exec(location.pathname);
+    return m ? decodeURIComponent(m[1]) : '';
+  }
+  function extractChatName() {
+    var i, els, name;
+    // 1. Explicit markers a chat UI may expose.
+    els = document.querySelectorAll(
+      '[data-thread-title],[data-chat-title],[data-testid*="thread-title"],' +
+      '[data-testid*="chat-title"],[data-testid*="conversation-title"]');
+    for (i = 0; i < els.length; i++) {
+      name = usableChatName(els[i].getAttribute('data-thread-title') ||
+        els[i].getAttribute('data-chat-title') || visibleText(els[i]));
+      if (name) return name;
+    }
+    // 2. Selected sidebar entry pointing at this thread.
+    var tid = threadIdFromUrl();
+    if (tid) {
+      els = document.querySelectorAll('a[href*="' + tid + '"]');
+      for (i = 0; i < els.length; i++) {
+        var a = els[i];
+        var marked = a.getAttribute('aria-current') ||
+          /active|selected|current/i.test(a.className || '') ||
+          (a.closest && a.closest('[aria-current="page"],[aria-selected="true"]'));
+        name = usableChatName(visibleText(a));
+        if (name && marked) return name;
+      }
+      for (i = 0; i < els.length; i++) {
+        name = usableChatName(visibleText(els[i]));
+        if (name) return name;
+      }
+    }
+    // 3. Header heading near the top of the main pane.
+    els = document.querySelectorAll(
+      'header h1, header h2, header [role="heading"], main h1, main h2, h1, [role="heading"]');
+    for (i = 0; i < els.length; i++) {
+      var r = els[i].getBoundingClientRect();
+      if (r.top > 220) continue;
+      name = usableChatName(visibleText(els[i]));
+      if (name) return name;
+    }
+    // 4. Document title, when it carries a real name.
+    return usableChatName(document.title);
+  }
+  var lastChatReport = '';
+  function reportChatName() {
+    var name = '';
+    try { name = extractChatName(); } catch (e) {}
+    var key = location.href + '|' + name;
+    if (key === lastChatReport) return;
+    lastChatReport = key;
+    bridge('tab-title', { name: name, url: location.href,
+      threadId: threadIdFromUrl(), title: document.title || '' });
+  }
+  window.__muselehaChatName = function () {
+    var name = '';
+    try { name = extractChatName(); } catch (e) {}
+    return { name: name, url: location.href, threadId: threadIdFromUrl() };
+  };
+  setInterval(reportChatName, 1500);
+  reportChatName();
 
   function findComposer() {
     var els = document.querySelectorAll('textarea, [contenteditable="true"], [role="textbox"]');
@@ -173,13 +262,31 @@ function buildPageScript(config) {
           setTimeout(function () {
             var now = findComposer();
             var val = now ? (now.value !== undefined ? now.value : now.innerText) : '';
-            if (!val || norm(val) !== norm(text)) resolve('ok');
+            if (!val || norm(val) !== norm(text)) {
+              bridge('draft-clear', { path: location.pathname, text: text });
+              resolve('ok');
+            }
             else if (tries < 3) attempt();
             else resolve('error: đã bấm gửi nhưng ô nhập chưa trống');
           }, 1200);
         }, 500);
       })();
     });
+  };
+  window.__muselehaSetComposer = function (text) {
+    var composer = findComposer();
+    if (!composer) return 'not-found';
+    setComposerText(composer, text);
+    return 'ok';
+  };
+  window.__muselehaClickSend = function () {
+    var composer = findComposer();
+    if (!composer) return 'not-found';
+    var btn = findSendButton(composer);
+    if (btn) { btn.click(); return 'clicked'; }
+    composer.dispatchEvent(new KeyboardEvent('keydown',
+      { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+    return 'enter';
   };
   window.__muselehaClickAttach = function () {
     var composer = findComposer();

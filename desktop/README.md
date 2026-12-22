@@ -1,6 +1,6 @@
-# MuseLEHA Desktop 1.8.3
+# MuseLEHA Desktop 1.8.4
 
-Windows desktop app by Le Ha for running 15 isolated Muse accounts
+Windows desktop app by Le Ha for running unlimited isolated Muse accounts and apps
 side by side, with shared connectors and team coordination workflows.
 
 Copyright 2026 Le Ha. Licensed under the Apache License, Version 2.0;
@@ -8,8 +8,13 @@ see `LICENSE`.
 
 ## Features
 
-- 15 Muse accounts in isolated persistent partitions. A compact,
-  collapsible left sidebar (220 px, 64 px icon rail) lists every
+- Unlimited Muse accounts in isolated persistent partitions, plus
+  an expandable app catalog (Facebook, Zalo Web, Gmail, Meta AI,
+  ChatGPT, Gemini, YouTube, TikTok, GitHub, Google Drive, WhatsApp
+  Web, Telegram Web and custom apps), each app with unlimited
+  accounts, isolated partitions and its own top tabs. A compact,
+  collapsible left sidebar (176 px, 56 px icon rail, single-column
+  scroll or 2-column grid, with search/filter) lists every
   account with the unified Muse logo mark, name, session-health
   indicator and a labelled Add button. Right-click an account to
   open, rename, configure, schedule, close, or delete it. Deleting
@@ -39,6 +44,28 @@ see `LICENSE`.
   The app cannot read Muse replies, so it never claims a check
   passed; the cross-checker must state a verdict and Ha approves the
   final step before it is sent.
+- Chrome-like tabs per account: a tab is named after its chat/thread
+  automatically (never the generic page title), double-click or
+  right-click a tab to rename it, and right-click > "Reset to chat
+  name" restores the automatic name. Custom names are remembered per
+  account and thread across restarts; duplicate tabs are numbered.
+  Composer drafts are kept per account, tab and thread, restored only
+  while unsent, and cleared the moment a message is sent.
+- Team fast bus: workflow files move account-to-account in-app.
+  Input files are attached to the Do step automatically, downloaded
+  output is collected and attached to Cross-check immediately, review
+  files go back to Do, and the final step waits for one-click owner
+  approval. `Documents/MuseLEHA/Team/<workflow>/{input,output,review,final}`
+  is silent storage/audit. Manual direct file sending between any two
+  accounts attaches to the target composer and waits for confirmation.
+  Per-role file/module ownership and a merge checklist support code
+  splitting. If muse.ai blocks attachment injection, the step pauses
+  with paths on the clipboard for one-click manual attach.
+- Full backup (all Muse/app/connector partitions, config, tabs, team
+  workflows; optional password) and automatic backup on a
+  daily/weekly schedule to a chosen folder with retention, run-now
+  and last-backup status. Restore preserves logins where the session
+  is still valid.
 - Per-account auto-download with the original filename preserved,
   auto-approve (except payments, with a silent mode), scheduled jobs
   with exact date/time and attachments, keep-alive, tray operation.
@@ -57,8 +84,8 @@ npm run dist:win
 ```
 
 One command builds both Windows artifacts with electron-builder
-into `dist/`: the NSIS installer `MuseLEHA-Setup-1.8.3.exe` and the
-portable `MuseLEHA-1.8.3-win64.zip` (unzip and run `MuseLEHA.exe`).
+into `dist/`: the NSIS installer `MuseLEHA-Setup-1.8.4.exe` and the
+portable `MuseLEHA-1.8.4-win64.zip` (unzip and run `MuseLEHA.exe`).
 The binaries are unsigned, so Windows SmartScreen may warn on first
 launch ("More info" then "Run anyway").
 

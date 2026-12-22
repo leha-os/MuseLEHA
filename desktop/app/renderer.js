@@ -5,6 +5,7 @@ const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtTime = (t) => t ? new Date(t).toLocaleString('vi-VN') : '';
 const activeAcc = () => state && state.accounts.find((a) => a.slot === state.activeSlot);
+const accBySlot = (slot) => state && state.accounts.find((a) => a.slot === Number(slot));
 const COLORS = ['#0e7c86','#2563eb','#7c3aed','#db2777','#ea580c','#16a34a','#ca8a04','#0891b2','#4f46e5','#be185d','#15803d','#b45309','#0f766e','#9333ea','#1d4ed8'];
 
 /* Lucide-style stroke icons, drawn inline so buttons are icon + label. */
@@ -76,16 +77,54 @@ let connectorViewId = '';
  * account partition; tab list + active tab persist per account and
  * are restored on restart / account switch. Switching tabs only
  * toggles display, so pages never reload. */
-const tabState = new Map(); // slot -> {tabs:[{id,url,title,favicon}], activeId}
+const tabState = new Map(); // slot -> {tabs:[{id,url,autoTitle,customTitle,favicon}], activeId}
+// Custom tab names remembered per account + thread, so renaming a
+// chat survives tab close/reopen and app restart.
+const tabNames = new Map(); // slot -> {threadKey: customTitle}
+function namesOf(slot) {
+  let names = tabNames.get(slot);
+  if (names) return names;
+  const a = accBySlot(slot);
+  names = { ...((a && a.tabNames) || {}) };
+  tabNames.set(slot, names);
+  return names;
+}
+function applyCustomName(slot, tab) {
+  const saved = namesOf(slot)[TabTitle.threadKey(tab.url)];
+  if (saved) tab.customTitle = saved;
+  return tab;
+}
+function inheritAutoTitles(slot) {
+  const ts = tabState.get(slot);
+  if (!ts) return;
+  const byThread = {};
+  for (const t of ts.tabs) {
+    const key = TabTitle.threadKey(t.url);
+    if (t.autoTitle) byThread[key] = t.autoTitle;
+  }
+  for (const t of ts.tabs) {
+    if (!t.autoTitle && byThread[TabTitle.threadKey(t.url)]) {
+      t.autoTitle = byThread[TabTitle.threadKey(t.url)];
+    }
+  }
+}
+function tabDisplayName(slot, tab, duplicateIndex) {
+  const a = accBySlot(slot);
+  return TabTitle.displayName(tab, a && a.name, duplicateIndex);
+}
 const newTabId = () => 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 function tabsOf(slot) {
   let ts = tabState.get(slot);
   if (ts) return ts;
-  const a = state && state.accounts[slot - 1];
+  const a = accBySlot(slot);
   const saved = (a && Array.isArray(a.tabs) && a.tabs.length) ? a.tabs : null;
   const tabs = saved
-    ? saved.map((t) => ({ id: t.id || newTabId(), url: t.url || 'https://muse.ai/', title: t.title || 'Muse' }))
-    : [{ id: newTabId(), url: accountStartUrl(a), title: 'Muse' }];
+    ? saved.map((t) => applyCustomName(slot, {
+        id: t.id || newTabId(), url: t.url || 'https://muse.ai/',
+        autoTitle: t.autoTitle || TabTitle.chatName(t.title, a && a.name),
+        customTitle: t.customTitle || '',
+      }))
+    : [{ id: newTabId(), url: accountStartUrl(a), autoTitle: '', customTitle: '' }];
   ts = { tabs, activeId: (a && tabs.some((t) => t.id === a.activeTabId)) ? a.activeTabId : tabs[0].id };
   tabState.set(slot, ts);
   return ts;
@@ -95,7 +134,10 @@ function persistTabs(slot) {
   clearTimeout(saveTabsTimer);
   saveTabsTimer = setTimeout(() => {
     const ts = tabState.get(slot);
-    if (ts) window.api.saveTabs(slot, ts.tabs.map(({ id, url, title }) => ({ id, url, title })), ts.activeId);
+    if (ts) window.api.saveTabs(slot, ts.tabs.map((t) => ({
+      id: t.id, url: t.url, title: tabDisplayName(slot, t),
+      autoTitle: t.autoTitle || '', customTitle: t.customTitle || '',
+    })), ts.activeId, namesOf(slot));
   }, 300);
 }
 function accountStartUrl(a) {
@@ -119,18 +161,37 @@ function ensureTabWebview(slot, tab) {
     try { window.api.registerWebview({ kind: 'account', slot, tabId: tab.id,
       active: isActive(), id: wv.getWebContentsId() }); } catch (_) {}
   });
-  wv.addEventListener('did-navigate', (e) => {
-    tab.url = e.url || tab.url;
-    if (isActive()) $('#url-text').textContent = e.url || 'muse.ai';
-    persistTabs(slot);
-  });
-  wv.addEventListener('did-navigate-in-page', (e) => {
-    if (e.isMainFrame) { tab.url = e.url || tab.url; persistTabs(slot); }
-  });
-  wv.addEventListener('page-title-updated', (e) => {
-    tab.title = (e.title || 'Muse').slice(0, 80);
+  const onNavigate = (url) => {
+    if (!url) return;
+    const before = TabTitle.threadKey(tab.url);
+    tab.url = url;
+    if (TabTitle.threadKey(url) !== before) {
+      // New thread in this tab: drop the old chat's automatic name
+      // until the page reports the new one; a saved custom name for
+      // the new thread (if any) applies immediately.
+      tab.autoTitle = '';
+      tab.customTitle = namesOf(slot)[TabTitle.threadKey(url)] || '';
+    }
     if (slot === (state && state.activeSlot)) renderTabs();
     persistTabs(slot);
+  };
+  wv.addEventListener('did-navigate', (e) => {
+    onNavigate(e.url);
+    if (isActive()) $('#url-text').textContent = e.url || 'muse.ai';
+  });
+  wv.addEventListener('did-navigate-in-page', (e) => {
+    if (e.isMainFrame) { onNavigate(e.url); setTimeout(() => extractTabName(slot, tab, wv), 400); }
+  });
+  wv.addEventListener('page-title-updated', (e) => {
+    // Generic titles ("Chat — Muse 3") never become the tab name;
+    // the page script reports the real chat name via 'tab-title'.
+    const a = accBySlot(slot);
+    const name = TabTitle.chatName(e.title, a && a.name);
+    if (name && name !== tab.autoTitle) {
+      tab.autoTitle = name;
+      if (slot === (state && state.activeSlot)) renderTabs();
+      persistTabs(slot);
+    }
   });
   wv.addEventListener('page-favicon-updated', (e) => {
     if (e.favicons && e.favicons[0]) {
@@ -149,36 +210,104 @@ function ensureTabWebview(slot, tab) {
     // Pinch / trackpad zoom gesture inside the guest page.
     if (isActive()) zoomStep(e.zoomDirection === 'in' ? 1 : -1);
   });
-  wv.addEventListener('dom-ready', () => applyZoom(slot));
+  wv.addEventListener('dom-ready', () => { applyZoom(slot); extractTabName(slot, tab, wv); });
+  wv.addEventListener('did-finish-load', () => extractTabName(slot, tab, wv));
   $('#webviews').appendChild(wv);
   webviews.set(key, wv);
   return wv;
+}
+/* Renderer-side chat-name extraction: runs in the guest page on
+ * load/navigation/activation, independent of automation injection
+ * timing. The page script also reports changes live via bridge. */
+const EXTRACT_NAME_JS = String.raw`(function(){
+  function clean(v){return String(v||'').replace(/\s+/g,' ').trim()
+    .replace(/^(chat|đoạn chat|cuộc trò chuyện)\s*[—–\-:|]\s*/i,'')
+    .replace(/\s*[—–\-:|]\s*(muse(\s+\d+)?|muse\.ai)$/i,'').trim();}
+  function usable(v){var s=clean(v);if(!s||s.length<2||s.length>90)return '';
+    var l=s.toLowerCase();
+    if(['muse','chat','new chat','chat mới','đoạn chat mới','cuộc trò chuyện mới',
+      'search','tìm kiếm','home','trang chủ'].indexOf(l)>=0)return '';
+    if(/^muse\s+\d+$/.test(l))return '';return s;}
+  function text(el){if(!el)return '';
+    return (el.innerText||el.textContent||'').split('\n')[0];}
+  var els=document.querySelectorAll('[data-thread-title],[data-chat-title],'+
+    '[data-testid*="thread-title"],[data-testid*="chat-title"],[data-testid*="conversation-title"]');
+  for(var i=0;i<els.length;i++){var n=usable(els[i].getAttribute('data-thread-title')||
+    els[i].getAttribute('data-chat-title')||text(els[i]));if(n)return n;}
+  var m=/\/(?:thread|chat|conversation|t)\/([^/?#]+)/i.exec(location.pathname);
+  if(m){var tid=decodeURIComponent(m[1]);
+    els=document.querySelectorAll('a[href*="'+tid+'"]');
+    for(i=0;i<els.length;i++){var a=els[i];
+      var marked=a.getAttribute('aria-current')||/active|selected|current/i.test(a.className||'');
+      n=usable(text(a));if(n&&marked)return n;}
+    for(i=0;i<els.length;i++){n=usable(text(els[i]));if(n)return n;}}
+  els=document.querySelectorAll('header h1,header h2,header [role="heading"],main h1,main h2,h1,[role="heading"]');
+  for(i=0;i<els.length;i++){if(els[i].getBoundingClientRect().top>220)continue;
+    n=usable(text(els[i]));if(n)return n;}
+  return usable(document.title);
+})()`;
+function extractTabName(slot, tab, wv) {
+  if (!wv || !wv.executeJavaScript) return;
+  wv.executeJavaScript(EXTRACT_NAME_JS).then((name) => { const a = accBySlot(slot);
+    const clean = TabTitle.chatName(name, a && a.name);
+    if (clean && clean !== tab.autoTitle) {
+      tab.autoTitle = clean;
+      if (slot === (state && state.activeSlot)) renderTabs();
+      persistTabs(slot);
+    }
+  }).catch(() => {});
 }
 function ensureWebview(slot) {
   const ts = tabsOf(slot);
   const tab = ts.tabs.find((t) => t.id === ts.activeId) || ts.tabs[0];
   return ensureTabWebview(slot, tab);
 }
+let renamingTab = false;
 function renderTabs() {
+  if (renamingTab && document.querySelector('.tab-rename')) return;
+  if (activeApp) return renderAppTabs();
   const bar = $('#tabs');
   if (!bar || !state) return;
+  if (state.activeSlot) inheritAutoTitles(state.activeSlot);
   bar.innerHTML = '';
   const slot = state.activeSlot;
   $('#tabstrip').style.display = slot ? 'flex' : 'none';
   if (!slot) return;
   const ts = tabsOf(slot);
+  // Duplicate automatic names get a "· 2" suffix so tabs on the
+  // same chat stay distinguishable; custom names are left alone.
+  const seen = new Map();
+  const dupIndex = new Map();
   for (const tab of ts.tabs) {
+    const base = tabDisplayName(slot, tab);
+    const n = (seen.get(base) || 0) + 1;
+    seen.set(base, n);
+    dupIndex.set(tab.id, tab.customTitle ? 1 : n);
+  }
+  for (const tab of ts.tabs) {
+    const name = tabDisplayName(slot, tab, dupIndex.get(tab.id));
     const el = document.createElement('div');
     el.className = 'tab' + (tab.id === ts.activeId ? ' active' : '');
     el.draggable = true;
-    el.title = tab.title || 'Muse';
+    el.dataset.tabId = tab.id;
+    el.title = name + (tab.url ? '\n' + tab.url : '');
     el.innerHTML = (tab.favicon
       ? `<img class="tab-fav" src="${esc(tab.favicon)}" alt="">`
       : `<span class="tab-fav tab-logo">${LOGO_MARK}</span>`) +
-      `<span class="tab-title">${esc(tab.title || 'Muse')}</span>` +
+      `<span class="tab-title">${esc(name)}</span>` +
       `<button class="tab-close" title="Đóng tab" aria-label="Đóng tab">` +
       `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>`;
     el.onclick = () => activateTab(slot, tab.id);
+    el.ondblclick = (e) => { e.preventDefault(); renameTabInline(slot, tab, el); };
+    el.oncontextmenu = (e) => {
+      e.preventDefault();
+      showMenu(e.clientX, e.clientY, [
+        ['Đổi tên tab', () => renameTabInline(slot, tab, el), '', 'edit'],
+        ['Đặt lại tên chat', () => resetTabName(slot, tab), '', 'restore'],
+        '-',
+        ['Đóng tab', () => closeTab(slot, tab.id), 'danger', 'x'],
+      ]);
+    };
     el.querySelector('.tab-close').onclick = (e) => { e.stopPropagation(); closeTab(slot, tab.id); };
     el.ondragstart = (e) => e.dataTransfer.setData('text/plain', tab.id);
     el.ondragover = (e) => e.preventDefault();
@@ -196,21 +325,75 @@ function renderTabs() {
     if (tab.id === ts.activeId) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
 }
+/* Rename a tab inline: double-click or right-click > Rename.
+ * Enter/blur saves, Esc cancels, empty text resets to the chat name.
+ * The custom name is remembered per account + thread. */
+function renameTabInline(slot, tab, el) {
+  const titleEl = el.querySelector('.tab-title');
+  if (!titleEl || el.querySelector('.tab-rename')) return;
+  const input = document.createElement('input');
+  input.className = 'tab-rename';
+  input.type = 'text';
+  input.value = tabDisplayName(slot, tab);
+  input.maxLength = 120;
+  titleEl.replaceWith(input);
+  el.draggable = false;
+  renamingTab = true;
+  input.focus();
+  input.select();
+  let done = false;
+  const finish = (save) => {
+    if (done) return;
+    done = true;
+    renamingTab = false;
+    if (save) setTabCustomName(slot, tab, input.value);
+    renderTabs();
+    persistTabs(slot);
+  };
+  input.onclick = (e) => e.stopPropagation();
+  input.ondblclick = (e) => e.stopPropagation();
+  input.onkeydown = (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') finish(true);
+    else if (e.key === 'Escape') finish(false);
+  };
+  input.onblur = () => finish(true);
+}
+function setTabCustomName(slot, tab, value) {
+  const name = TabTitle.cleanName(value);
+  const key = TabTitle.threadKey(tab.url) || ('tab:' + tab.id);
+  if (!name || name === tabDisplayName(slot, { ...tab, customTitle: '' })) {
+    tab.customTitle = '';
+    delete namesOf(slot)[key];
+  } else {
+    tab.customTitle = name;
+    namesOf(slot)[key] = name;
+  }
+}
+function resetTabName(slot, tab) {
+  tab.customTitle = '';
+  delete namesOf(slot)[TabTitle.threadKey(tab.url) || ('tab:' + tab.id)];
+  renderTabs();
+  persistTabs(slot);
+}
 function activateTab(slot, tabId) {
   const ts = tabsOf(slot);
   if (!ts.tabs.some((t) => t.id === tabId)) return;
   ts.activeId = tabId;
-  ensureWebview(slot);
+  const wv = ensureWebview(slot);
+  const tab = ts.tabs.find((t) => t.id === tabId);
+  if (tab) setTimeout(() => extractTabName(slot, tab, wv), 300);
   syncWebviews();
   renderTabs();
   window.api.setActiveTab({ slot, tabId });
   persistTabs(slot);
 }
 function newTab(slot) {
+  if (activeApp && !slot) return newAppTab();
   slot = slot || (state && state.activeSlot);
   if (!slot) return;
   const ts = tabsOf(slot);
-  const tab = { id: newTabId(), url: 'https://muse.ai/', title: 'Muse' };
+  const tab = { id: newTabId(), url: 'https://muse.ai/', autoTitle: '', customTitle: '' };
   ts.tabs.push(tab);
   activateTab(slot, tab.id);
 }
@@ -222,7 +405,7 @@ function closeTab(slot, tabId) {
   const wv = webviews.get(key);
   if (wv) { wv.remove(); webviews.delete(key); }
   ts.tabs.splice(idx, 1);
-  if (!ts.tabs.length) ts.tabs.push({ id: newTabId(), url: 'https://muse.ai/', title: 'Muse' });
+  if (!ts.tabs.length) ts.tabs.push({ id: newTabId(), url: 'https://muse.ai/', autoTitle: '', customTitle: '' });
   if (ts.activeId === tabId) {
     ts.activeId = ts.tabs[Math.min(idx, ts.tabs.length - 1)].id;
     ensureWebview(slot);
@@ -231,6 +414,7 @@ function closeTab(slot, tabId) {
   syncWebviews(); renderTabs(); persistTabs(slot);
 }
 function cycleTab(shift) {
+  if (activeApp) return cycleAppTab(shift);
   const slot = state && state.activeSlot;
   if (!slot) return;
   const ts = tabsOf(slot);
@@ -242,7 +426,7 @@ function cycleTab(shift) {
 /* Page zoom: 50-200% per account, persisted; toolbar % resets. */
 const ZOOM_STEPS = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200];
 function accountZoom(slot) {
-  const a = state && state.accounts[slot - 1];
+  const a = accBySlot(slot);
   return Math.min(200, Math.max(50, Number(a && a.settings && a.settings.zoom) || 100));
 }
 function applyZoom(slot) {
@@ -259,12 +443,27 @@ function applyZoom(slot) {
 }
 async function setZoom(slot, pct) {
   pct = Math.min(200, Math.max(50, Math.round(pct)));
-  const a = state && state.accounts[slot - 1];
+  const a = accBySlot(slot);
   if (a) { a.settings = a.settings || {}; a.settings.zoom = pct; }
   applyZoom(slot);
   await window.api.updateAccount(slot, { settings: { zoom: pct } });
 }
 function zoomStep(dir) {
+  if (activeApp) {
+    const cur = currentApp();
+    if (!cur) return;
+    const curZoom = cur.acc.zoom || 100;
+    const next = dir > 0
+      ? ZOOM_STEPS.find((z) => z > curZoom) || 200
+      : [...ZOOM_STEPS].reverse().find((z) => z < curZoom) || 50;
+    cur.acc.zoom = next;
+    const wv = activeAppWebview();
+    if (wv) { try { wv.setZoomFactor(next / 100); } catch (_) {} }
+    const label = $('#tb-zoom-label');
+    if (label) label.textContent = next + '%';
+    persistAppTabs(cur.app, cur.acc);
+    return;
+  }
   const slot = state && state.activeSlot;
   if (!slot) return;
   const cur = accountZoom(slot);
@@ -275,10 +474,28 @@ function zoomStep(dir) {
 }
 function syncWebviews() {
   if (!state) return;
+  if (activeApp) {
+    const cur = currentApp();
+    if (!cur) { activeApp = null; }
+    else {
+      const ts = appTabsOf(cur.app, cur.acc);
+      ensureAppWebview(cur.app, cur.acc,
+        ts.tabs.find((t) => t.id === ts.activeId) || ts.tabs[0]);
+      for (const wv of webviews.values()) wv.classList.remove('active');
+      for (const [key, wv] of appWebviews) {
+        wv.classList.toggle('active',
+          key === cur.app.id + ':' + cur.acc.id + ':' + ts.activeId);
+      }
+      $('#empty').style.display = 'none';
+      renderTabs();
+      return;
+    }
+  }
+  for (const wv of appWebviews.values()) wv.classList.remove('active');
   if (state.activeSlot) ensureWebview(state.activeSlot);
   for (const [key, wv] of webviews) {
     const slot = Number(wv.dataset.slot);
-    const acc = state.accounts[slot - 1];
+    const acc = accBySlot(slot);
     if (!acc || !acc.created) { wv.remove(); webviews.delete(key); continue; }
     const show = slot === state.activeSlot && tabsOf(slot).activeId === wv.dataset.tab;
     wv.classList.toggle('active', show);
@@ -319,25 +536,448 @@ function closeConnectorOverlay() {
   connectorViewId = '';
 }
 
+/* ---- Expandable apps (catalog + custom) ----
+ * Each app is a sidebar entry with isolated per-account partitions
+ * and its own top tabs. Unlimited apps and accounts per app. */
+let activeApp = null; // {appId, accountId}
+const appWebviews = new Map(); // appId:accountId:tabId -> <webview>
+const appTabState = new Map(); // appId:accountId -> {tabs, activeId}
+let sidebarFilter = '';
+const normSearch = (s) => String(s || '').toLowerCase()
+  .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd');
+const appById = (id) => state && (state.apps || []).find((a) => a.id === id);
+function currentApp() {
+  if (!activeApp) return null;
+  const app = appById(activeApp.appId);
+  if (!app) return null;
+  const acc = app.accounts.find((x) => x.id === activeApp.accountId) || app.accounts[0];
+  return { app, acc };
+}
+function appTabsOf(app, acc) {
+  const key = app.id + ':' + acc.id;
+  let ts = appTabState.get(key);
+  if (ts) return ts;
+  const tabs = (acc.tabs && acc.tabs.length)
+    ? acc.tabs.map((t) => ({ id: t.id || newTabId(), url: t.url || app.url,
+        autoTitle: t.autoTitle || TabTitle.chatName(t.title, app.name),
+        customTitle: t.customTitle || '' }))
+    : [{ id: newTabId(), url: app.url, autoTitle: '', customTitle: '' }];
+  ts = { tabs, activeId: tabs.some((t) => t.id === acc.activeTabId)
+    ? acc.activeTabId : tabs[0].id };
+  appTabState.set(key, ts);
+  return ts;
+}
+let saveAppTabsTimer = 0;
+function persistAppTabs(app, acc) {
+  clearTimeout(saveAppTabsTimer);
+  saveAppTabsTimer = setTimeout(() => {
+    const ts = appTabState.get(app.id + ':' + acc.id);
+    if (ts) window.api.saveAppTabs(app.id, acc.id, ts.tabs.map((t) => ({
+      id: t.id, url: t.url, title: TabTitle.displayName(t, app.name),
+      autoTitle: t.autoTitle || '', customTitle: t.customTitle || '',
+    })), ts.activeId, acc.zoom || 100);
+  }, 300);
+}
+function ensureAppWebview(app, acc, tab) {
+  const key = app.id + ':' + acc.id + ':' + tab.id;
+  let wv = appWebviews.get(key);
+  if (wv) return wv;
+  wv = document.createElement('webview');
+  wv.className = 'account-view app-view';
+  wv.dataset.app = app.id;
+  wv.dataset.account = acc.id;
+  wv.dataset.tab = tab.id;
+  wv.setAttribute('partition', 'persist:app-' + app.id + '-' + acc.id);
+  if (state && state.userAgent) wv.setAttribute('useragent', state.userAgent);
+  wv.setAttribute('allowpopups', '');
+  wv.addEventListener('focus', () => closeDrawers());
+  wv.src = tab.url || app.url;
+  const isActive = () => activeApp && activeApp.appId === app.id &&
+    activeApp.accountId === acc.id && appTabsOf(app, acc).activeId === tab.id;
+  wv.addEventListener('dom-ready', () => {
+    try { window.api.registerWebview({ kind: 'app', appId: app.id,
+      accountId: acc.id, tabId: tab.id, label: app.name,
+      id: wv.getWebContentsId() }); } catch (_) {}
+    try { wv.setZoomFactor((acc.zoom || 100) / 100); } catch (_) {}
+  });
+  const onNav = (url) => {
+    if (!url) return;
+    tab.url = url;
+    if (isActive()) $('#url-text').textContent = url;
+    persistAppTabs(app, acc);
+  };
+  wv.addEventListener('did-navigate', (e) => onNav(e.url));
+  wv.addEventListener('did-navigate-in-page', (e) => { if (e.isMainFrame) onNav(e.url); });
+  wv.addEventListener('page-title-updated', (e) => {
+    const name = TabTitle.chatName(e.title, app.name) ||
+      TabTitle.cleanName(e.title);
+    if (name && name !== tab.autoTitle) {
+      tab.autoTitle = name;
+      if (isActive()) renderTabs();
+      persistAppTabs(app, acc);
+    }
+  });
+  wv.addEventListener('page-favicon-updated', (e) => {
+    if (e.favicons && e.favicons[0]) { tab.favicon = e.favicons[0]; if (isActive()) renderTabs(); }
+  });
+  wv.addEventListener('did-start-loading', () => {
+    if (isActive()) $('#progress-bar').style.width = '70%';
+  });
+  wv.addEventListener('did-stop-loading', () => {
+    if (isActive()) $('#progress-bar').style.width = '0';
+  });
+  $('#webviews').appendChild(wv);
+  appWebviews.set(key, wv);
+  return wv;
+}
+function openApp(appId, accountId) {
+  const app = appById(appId);
+  if (!app) return;
+  const acc = app.accounts.find((x) => x.id === accountId) ||
+    app.accounts.find((x) => x.id === app.activeAccountId) || app.accounts[0];
+  activeApp = { appId: app.id, accountId: acc.id };
+  const ts = appTabsOf(app, acc);
+  const tab = ts.tabs.find((t) => t.id === ts.activeId) || ts.tabs[0];
+  ensureAppWebview(app, acc, tab);
+  $('#url-text').textContent = tab.url || app.url;
+  const label = $('#tb-zoom-label');
+  if (label) label.textContent = (acc.zoom || 100) + '%';
+  renderStrip();
+  syncWebviews();
+}
+function renderAppTabs() {
+  const cur = currentApp();
+  const bar = $('#tabs');
+  bar.innerHTML = '';
+  $('#tabstrip').style.display = cur ? 'flex' : 'none';
+  if (!cur) return;
+  const { app, acc } = cur;
+  const ts = appTabsOf(app, acc);
+  const seen = new Map();
+  for (const tab of ts.tabs) {
+    const base = TabTitle.displayName(tab, app.name);
+    const n = (seen.get(base) || 0) + 1;
+    seen.set(base, n);
+    const name = TabTitle.displayName(tab, app.name, tab.customTitle ? 1 : n);
+    const el = document.createElement('div');
+    el.className = 'tab' + (tab.id === ts.activeId ? ' active' : '');
+    el.draggable = true;
+    el.title = name + (tab.url ? '\n' + tab.url : '');
+    el.innerHTML = (tab.favicon
+      ? `<img class="tab-fav" src="${esc(tab.favicon)}" alt="">`
+      : `<img class="tab-fav" src="${esc(app.icon)}" alt="">`) +
+      `<span class="tab-title">${esc(name)}</span>` +
+      `<button class="tab-close" title="Đóng tab" aria-label="Đóng tab">` +
+      `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>`;
+    el.onclick = () => { ts.activeId = tab.id; ensureAppWebview(app, acc, tab); syncWebviews(); persistAppTabs(app, acc); };
+    el.ondblclick = (e) => { e.preventDefault(); renameAppTabInline(app, acc, tab, el); };
+    el.oncontextmenu = (e) => {
+      e.preventDefault();
+      showMenu(e.clientX, e.clientY, [
+        ['Đổi tên tab', () => renameAppTabInline(app, acc, tab, el), '', 'edit'],
+        ['Đặt lại tên chat', () => { tab.customTitle = ''; renderTabs(); persistAppTabs(app, acc); }, '', 'restore'],
+        '-',
+        ['Đóng tab', () => closeAppTab(tab.id), 'danger', 'x'],
+      ]);
+    };
+    el.querySelector('.tab-close').onclick = (e) => { e.stopPropagation(); closeAppTab(tab.id); };
+    el.ondragstart = (e) => e.dataTransfer.setData('text/plain', tab.id);
+    el.ondragover = (e) => e.preventDefault();
+    el.ondrop = (e) => {
+      e.preventDefault();
+      const from = ts.tabs.findIndex((t) => t.id === e.dataTransfer.getData('text/plain'));
+      const to = ts.tabs.findIndex((t) => t.id === tab.id);
+      if (from < 0 || to < 0 || from === to) return;
+      const [moved] = ts.tabs.splice(from, 1);
+      ts.tabs.splice(to, 0, moved);
+      renderTabs(); persistAppTabs(app, acc);
+    };
+    bar.appendChild(el);
+  }
+}
+function renameAppTabInline(app, acc, tab, el) {
+  const titleEl = el.querySelector('.tab-title');
+  if (!titleEl || el.querySelector('.tab-rename')) return;
+  const input = document.createElement('input');
+  input.className = 'tab-rename';
+  input.value = TabTitle.displayName(tab, app.name);
+  input.maxLength = 120;
+  titleEl.replaceWith(input);
+  el.draggable = false;
+  renamingTab = true;
+  input.focus(); input.select();
+  let done = false;
+  const finish = (save) => {
+    if (done) return; done = true;
+    renamingTab = false;
+    if (save) {
+      const name = TabTitle.cleanName(input.value);
+      tab.customTitle = (!name ||
+        name === TabTitle.displayName({ ...tab, customTitle: '' }, app.name)) ? '' : name;
+    }
+    renderTabs(); persistAppTabs(app, acc);
+  };
+  input.onclick = (e) => e.stopPropagation();
+  input.onkeydown = (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') finish(true);
+    else if (e.key === 'Escape') finish(false);
+  };
+  input.onblur = () => finish(true);
+}
+function newAppTab() {
+  const cur = currentApp();
+  if (!cur) return;
+  const ts = appTabsOf(cur.app, cur.acc);
+  const tab = { id: newTabId(), url: cur.app.url, autoTitle: '', customTitle: '' };
+  ts.tabs.push(tab);
+  ts.activeId = tab.id;
+  ensureAppWebview(cur.app, cur.acc, tab);
+  syncWebviews(); persistAppTabs(cur.app, cur.acc);
+}
+function closeAppTab(tabId) {
+  const cur = currentApp();
+  if (!cur) return;
+  const ts = appTabsOf(cur.app, cur.acc);
+  const idx = ts.tabs.findIndex((t) => t.id === tabId);
+  if (idx < 0) return;
+  const key = cur.app.id + ':' + cur.acc.id + ':' + tabId;
+  const wv = appWebviews.get(key);
+  if (wv) { wv.remove(); appWebviews.delete(key); }
+  ts.tabs.splice(idx, 1);
+  if (!ts.tabs.length) {
+    ts.tabs.push({ id: newTabId(), url: cur.app.url, autoTitle: '', customTitle: '' });
+  }
+  if (ts.activeId === tabId) {
+    ts.activeId = ts.tabs[Math.min(idx, ts.tabs.length - 1)].id;
+    ensureAppWebview(cur.app, cur.acc,
+      ts.tabs.find((t) => t.id === ts.activeId));
+  }
+  syncWebviews(); persistAppTabs(cur.app, cur.acc);
+}
+function cycleAppTab(shift) {
+  const cur = currentApp();
+  if (!cur) return;
+  const ts = appTabsOf(cur.app, cur.acc);
+  if (ts.tabs.length < 2) return;
+  const idx = ts.tabs.findIndex((t) => t.id === ts.activeId);
+  const next = ts.tabs[(idx + (shift ? -1 : 1) + ts.tabs.length) % ts.tabs.length];
+  ts.activeId = next.id;
+  ensureAppWebview(cur.app, cur.acc, next);
+  syncWebviews(); persistAppTabs(cur.app, cur.acc);
+}
+function activeAppWebview() {
+  const cur = currentApp();
+  if (!cur) return null;
+  const ts = appTabsOf(cur.app, cur.acc);
+  return appWebviews.get(cur.app.id + ':' + cur.acc.id + ':' + ts.activeId) || null;
+}
+function appIconHtml(app) {
+  return `<span class="avatar app-avatar" style="--ring-color:${esc(app.color)}">` +
+    (app.icon ? `<img src="${esc(app.icon)}" alt="" data-letter="${esc((app.name || '?').slice(0, 1).toUpperCase())}" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'app-letter',textContent:this.dataset.letter}))">`
+      : `<span class="app-letter">${esc((app.name || '?').slice(0, 1).toUpperCase())}</span>`) +
+    `</span>`;
+}
+function renderAppStrip() {
+  const strip = $('#app-strip');
+  if (!strip || !state) return;
+  strip.innerHTML = '';
+  const filter = normSearch(sidebarFilter);
+  for (const app of state.apps || []) {
+    if (filter && !normSearch(app.name).includes(filter) &&
+        !app.accounts.some((a) => normSearch(a.name).includes(filter))) continue;
+    const isActive = activeApp && activeApp.appId === app.id;
+    const el = document.createElement('button');
+    el.className = 'acc-item app-item' + (isActive ? ' active' : '');
+    el.title = app.name;
+    el.draggable = true;
+    el.innerHTML = `${appIconHtml(app)}<span class="acc-label">${esc(app.name)}</span>`;
+    el.onclick = () => openApp(app.id);
+    el.oncontextmenu = (e) => { e.preventDefault(); appMenu(e.clientX, e.clientY, app); };
+    el.ondragstart = (e) => e.dataTransfer.setData('text/plain', 'app:' + app.id);
+    el.ondragover = (e) => e.preventDefault();
+    el.ondrop = async (e) => {
+      e.preventDefault();
+      const fromId = e.dataTransfer.getData('text/plain').replace(/^app:/, '');
+      const ids = (state.apps || []).map((a) => a.id);
+      const from = ids.indexOf(fromId);
+      const to = ids.indexOf(app.id);
+      if (from < 0 || to < 0 || from === to) return;
+      const [moved] = ids.splice(from, 1);
+      ids.splice(to, 0, moved);
+      await window.api.appReorder(ids);
+      state = await window.api.getState(); renderStrip();
+    };
+    strip.appendChild(el);
+    if (isActive && app.accounts.length > 1) {
+      for (const acc of app.accounts) {
+        const sub = document.createElement('button');
+        sub.className = 'app-acc-item' +
+          (activeApp.accountId === acc.id ? ' active' : '');
+        sub.innerHTML = `<span class="acc-label">${esc(acc.name)}</span>`;
+        sub.title = acc.name;
+        sub.onclick = () => openApp(app.id, acc.id);
+        sub.oncontextmenu = (e) => {
+          e.preventDefault();
+          showMenu(e.clientX, e.clientY, [
+            ['Mở tài khoản', () => openApp(app.id, acc.id), '', 'external'],
+            ['Đổi tên tài khoản', () => renameAppAccountFlow(app, acc), '', 'edit'],
+            ['Xoá tài khoản', () => deleteAppAccountFlow(app, acc), 'danger', 'trash'],
+          ]);
+        };
+        strip.appendChild(sub);
+      }
+    }
+  }
+}
+function appMenu(x, y, app) {
+  showMenu(x, y, [
+    ['Mở ứng dụng', () => openApp(app.id), '', 'external'],
+    ['Thêm tài khoản', () => addAppAccountFlow(app), '', 'plus'],
+    ['Đổi tên ứng dụng', () => renameAppFlow(app), '', 'edit'],
+    '-',
+    ['Xoá ứng dụng', () => deleteAppFlow(app), 'danger', 'trash'],
+  ]);
+}
+async function saveAppAndRefresh(app, openAfter) {
+  const r = await window.api.appSave(app);
+  if (!r.ok) { toast(r.error, true); return null; }
+  state = await window.api.getState();
+  renderStrip();
+  if (openAfter) openApp(r.app.id);
+  return r.app;
+}
+function addAppAccountFlow(app) {
+  const m = modal(`<h2>Thêm tài khoản — ${esc(app.name)}</h2>
+    <div class="field"><label>Tên tài khoản</label>
+    <input type="text" id="aa-name" value="${esc(app.name)} ${app.accounts.length + 1}"></div>
+    <div class="modal-actions"><button class="btn" id="aa-no">Huỷ</button>
+    <button class="btn primary" id="aa-yes">Thêm</button></div>`);
+  const input = m.querySelector('#aa-name');
+  input.focus(); input.select();
+  m.querySelector('#aa-no').onclick = closeModal;
+  m.querySelector('#aa-yes').onclick = async () => {
+    const acc = { id: 'a' + Date.now().toString(36), name: input.value.trim() || app.name, tabs: [] };
+    closeModal();
+    const saved = await saveAppAndRefresh(
+      { ...app, accounts: [...app.accounts, acc], activeAccountId: acc.id }, false);
+    if (saved) openApp(saved.id, acc.id);
+  };
+}
+function renameAppFlow(app) {
+  const m = modal(`<h2>Đổi tên ứng dụng</h2>
+    <div class="field"><label>Tên ứng dụng</label>
+    <input type="text" id="ra-name" value="${esc(app.name)}"></div>
+    <div class="field"><label>Địa chỉ</label>
+    <input type="text" id="ra-url" value="${esc(app.url)}"></div>
+    <div class="modal-actions"><button class="btn" id="ra-no">Huỷ</button>
+    <button class="btn primary" id="ra-yes">Lưu</button></div>`);
+  m.querySelector('#ra-no').onclick = closeModal;
+  m.querySelector('#ra-yes').onclick = async () => {
+    closeModal();
+    await saveAppAndRefresh({ ...app,
+      name: m.querySelector('#ra-name').value,
+      url: m.querySelector('#ra-url').value }, false);
+  };
+}
+function renameAppAccountFlow(app, acc) {
+  const m = modal(`<h2>Đổi tên tài khoản</h2>
+    <div class="field"><label>Tên tài khoản</label>
+    <input type="text" id="rac-name" value="${esc(acc.name)}"></div>
+    <div class="modal-actions"><button class="btn" id="rac-no">Huỷ</button>
+    <button class="btn primary" id="rac-yes">Lưu</button></div>`);
+  m.querySelector('#rac-no').onclick = closeModal;
+  m.querySelector('#rac-yes').onclick = async () => {
+    closeModal();
+    await saveAppAndRefresh({ ...app, accounts: app.accounts.map((x) =>
+      x.id === acc.id ? { ...x, name: m.querySelector('#rac-name').value } : x) }, false);
+  };
+}
+async function deleteAppFlow(app) {
+  const ok = await confirmModal('Xoá ứng dụng?',
+    `Xoá <b>${esc(app.name)}</b> cùng mọi tài khoản và phiên đăng nhập của ứng dụng này?`,
+    'Xoá', true);
+  if (!ok) return;
+  if (activeApp && activeApp.appId === app.id) activeApp = null;
+  await window.api.appDelete(app.id);
+  state = await window.api.getState();
+  renderStrip(); syncWebviews();
+}
+async function deleteAppAccountFlow(app, acc) {
+  if (app.accounts.length < 2) return toast('Ứng dụng cần ít nhất một tài khoản.', true);
+  const ok = await confirmModal('Xoá tài khoản?',
+    `Xoá tài khoản <b>${esc(acc.name)}</b> của ${esc(app.name)}?`, 'Xoá', true);
+  if (!ok) return;
+  const accounts = app.accounts.filter((x) => x.id !== acc.id);
+  if (activeApp && activeApp.accountId === acc.id) {
+    activeApp = { appId: app.id, accountId: accounts[0].id };
+  }
+  await saveAppAndRefresh({ ...app, accounts, activeAccountId: accounts[0].id }, false);
+  syncWebviews();
+}
+function appCatalogFlow() {
+  const presets = state.appPresets || [];
+  const m = modal(`<h2>Thêm ứng dụng</h2>
+    <div class="app-catalog">
+      ${presets.map((p) => `<button class="app-preset" data-preset="${esc(p.key)}">
+        <img src="https://www.google.com/s2/favicons?domain=${esc(new URL(p.url).hostname)}&sz=64" alt="">
+        <span>${esc(p.name)}</span></button>`).join('')}
+    </div>
+    <div class="group-title" style="margin-top:14px">Ứng dụng tuỳ chỉnh</div>
+    <div class="field"><label>Tên ứng dụng</label><input type="text" id="ca-name" placeholder="Tên ứng dụng"></div>
+    <div class="field"><label>Địa chỉ</label><input type="text" id="ca-url" placeholder="https://…"></div>
+    <div class="row">
+      <div><label class="form-label">Màu</label><input type="color" id="ca-color" value="#0E7C86"></div>
+      <div><label class="form-label">Biểu tượng</label>
+      <button class="btn" id="ca-icon">${icon('folder')}<span>Tải biểu tượng</span></button></div>
+    </div>
+    <div class="modal-actions"><button class="btn" id="ca-no">Huỷ</button>
+    <button class="btn primary" id="ca-yes">Thêm ứng dụng</button></div>`);
+  let customIcon = '';
+  m.querySelectorAll('.app-preset').forEach((b) => b.onclick = async () => {
+    closeModal();
+    await saveAppAndRefresh({ preset: b.dataset.preset }, true);
+  });
+  m.querySelector('#ca-icon').onclick = async () => {
+    const r = await window.api.pickIcon();
+    if (r.ok) { customIcon = r.icon; toast('Đã chọn biểu tượng.'); }
+    else if (!r.canceled) toast(r.error, true);
+  };
+  m.querySelector('#ca-no').onclick = closeModal;
+  m.querySelector('#ca-yes').onclick = async () => {
+    const app = { name: m.querySelector('#ca-name').value,
+      url: m.querySelector('#ca-url').value,
+      color: m.querySelector('#ca-color').value, icon: customIcon };
+    closeModal();
+    await saveAppAndRefresh(app, true);
+  };
+}
+
 /* ---- Left account sidebar ---- */
 function renderStrip() {
   const strip = $('#strip');
   strip.innerHTML = '';
+  const filter = normSearch(sidebarFilter);
   for (const a of state.accounts) {
     if (!a.created) continue;
+    if (filter && !normSearch(a.name).includes(filter)) continue;
     const el = document.createElement('button');
-    el.className = 'acc-item' + (a.active ? ' active' : '');
+    el.className = 'acc-item' + (a.active && !activeApp ? ' active' : '');
     el.title = a.name;
     el.innerHTML = `${avatarHtml(a)}
       <span class="acc-label">${esc(a.name)}</span>`;
-    el.onclick = () => { if (!a.active) window.api.openAccount(a.slot); };
+    el.onclick = () => {
+      activeApp = null;
+      if (!a.active) window.api.openAccount(a.slot);
+      else { renderStrip(); syncWebviews(); }
+    };
     el.oncontextmenu = (e) => { e.preventDefault(); accountMenu(e.clientX, e.clientY, a); };
     strip.appendChild(el);
     if (a.active) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
-  const created = state.accounts.filter((a) => a.created).length;
-  $('#btn-add').style.display = created >= 15 ? 'none' : '';
-  if (!activeAcc()) $('#url-text').textContent = 'muse.ai';
+  $('#btn-add').style.display = '';
+  renderAppStrip();
+  if (!activeAcc() && !activeApp) $('#url-text').textContent = 'muse.ai';
   syncWebviews();
 }
 function showMenu(x, y, items, alignRight) {
@@ -381,6 +1021,12 @@ document.addEventListener('click', (e) => {
     if (!$('#modal-root').innerHTML) setOverlay(false);
   }
 });
+document.addEventListener('mousedown', (e) => {
+  if (e.target.closest('#panel, #btn-menu, #btn-dashboard, #ctx-menu, ' +
+      '#modal-root, #find-bar, #connector-overlay, .tab-rename')) return;
+  if (activePanel !== 'closed' ||
+      !$('#find-bar').classList.contains('hidden')) closeDrawers();
+}, true);
 
 /* ---- Modal helpers ---- */
 function setOverlay(_open) { /* DOM overlays sit above webviews by z-index. */ }
@@ -392,9 +1038,10 @@ function modal(html) {
   bg.addEventListener('mousedown', (e) => { if (e.target === bg) closeModal(); });
   return bg.querySelector('.modal');
 }
-function closeModal() { $('#modal-root').innerHTML = ''; setOverlay(false); reportBounds(); }
+function closeModal() { const r = $('#modal-root'); r.innerHTML = ''; delete r.dataset.confirm; setOverlay(false); reportBounds(); }
 function confirmModal(title, body, okLabel, danger) {
   return new Promise((resolve) => {
+    $('#modal-root').dataset.confirm = '1';
     const m = modal(`<h2>${esc(title)}</h2><p class="muted-text" style="font-size:13.5px">${body}</p>
       <div class="modal-actions"><button class="btn" id="cf-no">Huỷ</button>
       <button class="btn ${danger ? 'danger' : 'primary'}" id="cf-yes">${esc(okLabel)}</button></div>`);
@@ -406,11 +1053,11 @@ const switchHtml = (id, on) =>
   `<label class="switch"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><span></span></label>`;
 
 function createAccountFlow() {
-  const free = state.accounts.find((a) => !a.created);
-  if (!free) return toast('Đã đủ 15 tài khoản.', true);
+  const free = state.accounts.find((a) => !a.created) ||
+    { slot: Math.max(0, ...state.accounts.map((a) => a.slot)) + 1 };
   const m = modal(`<h2>Thêm tài khoản</h2>
     <div class="field"><label>Tên tài khoản</label>
-    <input type="text" id="new-name" value="Muse ${free.slot}"></div>
+    <input type="text" id="new-name" value="Muse ${state.accounts.filter((a) => a.created).length + 1}"></div>
     <div class="modal-actions"><button class="btn" id="cn-no">Huỷ</button>
     <button class="btn primary" id="cn-yes">Tạo & đăng nhập</button></div>`);
   const input = m.querySelector('#new-name');
@@ -451,7 +1098,7 @@ async function deleteAccountFlow(a) {
 
 /* ---- Per-account settings ---- */
 function accountSettingsModal(slot) {
-  const a = state.accounts[slot - 1];
+  const a = accBySlot(slot);
   const ad = a.settings.autoDownload;
   const jobs = state.jobs.filter((j) => j.slot === slot);
   const jobsOn = jobs.filter((j) => j.enabled).length;
@@ -569,7 +1216,7 @@ function jobMeta(j) {
   return `${when} · ${rep} · ${target}${att}`;
 }
 function jobsModal(slot) {
-  const a = state.accounts[slot - 1];
+  const a = accBySlot(slot);
   const jobs = state.jobs.filter((j) => j.slot === slot).slice().sort((x, y) => {
     const nx = x.enabled && x.nextRun ? new Date(x.nextRun).getTime() : Infinity;
     const ny = y.enabled && y.nextRun ? new Date(y.nextRun).getTime() : Infinity;
@@ -748,8 +1395,12 @@ function settingsModal() {
     <div class="group">
       <div class="group-title">Chuyển tài khoản</div>
       <div class="row-item"><span class="grow">Tài khoản giữ mở sẵn</span>
-        <select id="st-warm" style="background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:6px 8px">
-        ${[1, 2, 3, 5, 15].map((n) => `<option value="${n}" ${s.warmLimit === n ? 'selected' : ''}>${n}</option>`).join('')}
+        <input type="number" id="st-warm" min="1" max="50" value="${s.warmLimit || 3}"
+          style="width:72px;background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:6px 8px"></div>
+      <div class="row-item"><span class="grow">Kiểu thanh thu gọn</span>
+        <select id="st-layout" style="background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:6px 8px">
+        <option value="single" ${s.collapsedLayout !== 'grid' ? 'selected' : ''}>1 cột cuộn dọc</option>
+        <option value="grid" ${s.collapsedLayout === 'grid' ? 'selected' : ''}>Lưới 2 cột</option>
         </select></div>
     </div>
     <div class="group">
@@ -772,7 +1423,8 @@ function settingsModal() {
   m.querySelector('#st-log-jobs').onclick = () => logsModal('jobs');
   m.querySelector('#st-yes').onclick = async () => {
     await window.api.saveSettings({
-      warmLimit: +m.querySelector('#st-warm').value,
+      warmLimit: Math.max(1, Math.min(50, +m.querySelector('#st-warm').value || 3)),
+      collapsedLayout: m.querySelector('#st-layout').value,
       closeToTray: m.querySelector('#st-tray').checked,
       autoStart: m.querySelector('#st-auto').checked,
       startMinimized: m.querySelector('#st-min').checked,
@@ -880,7 +1532,9 @@ const PANEL_TITLES = {
 function setPanel(name) {
   activePanel = name;
   $('#panel').classList.toggle('hidden', name === 'closed');
-  $('#btn-menu').classList.toggle('active', name !== 'closed');
+  $('#btn-menu').classList.toggle('active', name === 'menu');
+  const dash = $('#btn-dashboard');
+  if (dash) dash.classList.toggle('active', name === 'dashboard');
   if (name !== 'closed') {
     $('#panel-title').textContent = PANEL_TITLES[name] || 'Menu';
     $('#panel-back').classList.toggle('hidden', name === 'menu');
@@ -889,6 +1543,19 @@ function setPanel(name) {
   reportBounds();
   setTimeout(reportBounds, 60);
   setTimeout(reportBounds, 250);
+}
+/* Clicking the same button again closes its panel. */
+function togglePanel(name) {
+  setPanel(activePanel === name ? 'closed' : name);
+}
+function closeDrawers() {
+  $('#ctx-menu').classList.add('hidden');
+  const fb = $('#find-bar');
+  if (fb && !fb.classList.contains('hidden')) {
+    fb.classList.add('hidden');
+    window.api.nav('find:');
+  }
+  if (activePanel !== 'closed') setPanel('closed');
 }
 function menuRow(iconName, label, sub, id) {
   return `<button class="menu-row" id="${id}">${icon(iconName)}
@@ -923,7 +1590,7 @@ function panelMenu(body, acc) {
       ${menuRow('restore', 'Khôi phục', '', 'm-restore')}
     </div>
     <div class="group"><div class="group-title">Quản lý</div>
-      ${menuRow('plus', 'Thêm tài khoản', 'Tối đa 15 tài khoản', 'm-add')}
+      ${menuRow('plus', 'Thêm tài khoản', 'Không giới hạn số lượng', 'm-add')}
       ${menuRow('settings', 'Cài đặt chung', '', 'm-settings')}
       ${acc ? menuRow('trash', 'Xoá tài khoản đang mở', acc.name, 'm-delete') : ''}
       ${menuRow('info', 'Giới thiệu', 'MuseLEHA Desktop ' + state.version + ' · by Le Ha', 'm-about')}
@@ -963,7 +1630,7 @@ function accountOptions(selected, includeHa) {
   return html;
 }
 const accountName = (slot) => {
-  const a = state.accounts[slot - 1];
+  const a = accBySlot(slot);
   return a && a.name ? a.name : 'Tài khoản ' + slot;
 };
 const connectorName = (id) => {
@@ -1169,6 +1836,15 @@ function workflowForm(body, wf) {
         <textarea id="wf-task" placeholder="Việc cần phối hợp…">${esc(wf ? wf.task : '')}</textarea>
         <textarea id="wf-checklist" placeholder="Checklist, mỗi dòng một mục…">${
           esc(wf ? wf.checklist.join('\n') : '')}</textarea>
+        <label class="form-label">File đầu vào (chuyển thẳng cho bước Làm)</label>
+        <div id="wf-files" class="job-meta">${(wf && wf.inputFiles || []).map((f) => esc(f.name)).join(', ') || 'Chưa chọn file'}</div>
+        <button class="btn" id="wf-pick-files">${icon('folder')}<span>Chọn file đầu vào</span></button>
+        <label class="form-label">Phân chia file/module — Làm</label>
+        <textarea id="wf-own-lam" placeholder="Mỗi dòng một file/module">${esc(wf && wf.ownership ? wf.ownership.lam : '')}</textarea>
+        <label class="form-label">Phân chia file/module — Kiểm chéo</label>
+        <textarea id="wf-own-kiem" placeholder="Mỗi dòng một file/module">${esc(wf && wf.ownership ? wf.ownership.kiem : '')}</textarea>
+        <label class="form-label">Phân chia file/module — Chốt final</label>
+        <textarea id="wf-own-chot" placeholder="Mỗi dòng một file/module">${esc(wf && wf.ownership ? wf.ownership.chot : '')}</textarea>
         <label class="form-label">Làm</label>
         <select id="wf-lam">${pick('lam', 0)}</select>
         <label class="form-label">Kiểm chéo</label>
@@ -1188,6 +1864,14 @@ function workflowForm(body, wf) {
         <button class="btn" id="wf-cancel">${icon('x')}<span>Huỷ</span></button>
       </div>
     </div>`;
+  let wfInputFiles = (wf && wf.inputFiles) || [];
+  body.querySelector('#wf-pick-files').onclick = async () => {
+    const r = await window.api.pickAttachments();
+    if (r.ok && r.files.length) {
+      wfInputFiles = r.files.map((f) => ({ name: f.name, path: f.sourcePath, size: f.size }));
+      body.querySelector('#wf-files').textContent = wfInputFiles.map((f) => f.name).join(', ');
+    }
+  };
   body.querySelector('#wf-cancel').onclick = () => renderPanel();
   body.querySelector('#wf-save').onclick = async () => {
     const r = await window.api.workflowSave({
@@ -1200,6 +1884,12 @@ function workflowForm(body, wf) {
         kiem: +body.querySelector('#wf-kiem').value,
         chot: +body.querySelector('#wf-chot').value,
       },
+      inputFiles: wfInputFiles,
+      ownership: {
+        lam: body.querySelector('#wf-own-lam').value,
+        kiem: body.querySelector('#wf-own-kiem').value,
+        chot: body.querySelector('#wf-own-chot').value,
+      },
       rounds: +body.querySelector('#wf-rounds').value,
       intervalMinutes: +body.querySelector('#wf-interval').value,
       haGate: body.querySelector('#wf-gate').checked,
@@ -1211,9 +1901,67 @@ function workflowForm(body, wf) {
   };
 }
 
+function teamFmtSize(n) {
+  if (!n) return '0 B';
+  if (n < 1024) return n + ' B';
+  if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+  return (n / 1048576).toFixed(1) + ' MB';
+}
+function pipelineHtml(wf) {
+  const pipe = wf.pipeline;
+  if (!pipe) return '';
+  const steps = [['lam', 'Làm'], ['kiem', 'Kiểm chéo'], ['chot', 'Chốt final']];
+  const order = { lam: 0, kiem: 1, chot: 2 };
+  const cur = order[pipe.step] || 0;
+  const badges = steps.map(([key, label], i) =>
+    `<span class="badge ${pipe.status === 'done' || i < cur ? 'ok' : i === cur ? 'live' : ''}">${label}</span>`)
+    .join(' <span class="muted-text">→</span> ');
+  const statusText = {
+    starting: 'Đang khởi động', sending: 'Đang chuyển file + gửi lệnh',
+    'waiting-output': 'Đang chờ file kết quả (tự chuyển bước khi có file)',
+    'waiting-approval': 'Chờ Ha duyệt Chốt', 'needs-manual-attach': 'Cần đính kèm thủ công một chạm',
+    done: 'Hoàn thành', failed: 'Thất bại: ' + (pipe.error || ''),
+  }[pipe.status] || pipe.status;
+  const stageFiles = wf.stageFiles || {};
+  const fileList = ['input', 'output', 'review', 'final'].map((stage) =>
+    (stageFiles[stage] || []).length
+      ? `<div class="job-meta">${stage}/: ${(stageFiles[stage] || [])
+          .map((f) => esc(f.name) + ' (' + teamFmtSize(f.size) + ')').join(', ')}</div>` : '')
+    .join('');
+  return `<div class="job-meta" style="margin-top:6px">${badges}<br>${esc(statusText)}` +
+    (pipe.round ? ' · vòng ' + pipe.round : '') + `</div>${fileList}
+    <div class="job-btns">
+      ${pipe.status === 'waiting-approval'
+        ? `<button class="wf-advance" data-id="${wf.id}">${icon('check')}<span>Duyệt Chốt ngay</span></button>` : ''}
+      ${pipe.status === 'needs-manual-attach'
+        ? `<button class="wf-advance" data-id="${wf.id}">${icon('folder')}<span>Đính kèm ngay</span></button>` : ''}
+      ${pipe.status === 'waiting-output'
+        ? `<button class="wf-advance" data-id="${wf.id}">${icon('send')}<span>Bước xong, chuyển tiếp</span></button>` : ''}
+      <button class="wf-folder" data-id="${wf.id}">${icon('folder')}<span>Mở thư mục Team</span></button>
+    </div>`;
+}
 function panelTeam(body) {
   const gateJobs = state.jobs.filter((j) => j.gate === 'ha');
+  const transfers = state.teamTransfers || [];
+  const created = state.accounts.filter((a) => a.created);
   body.innerHTML = `
+    <div class="group"><div class="group-title">Gửi file trực tiếp giữa các Muse</div>
+      <div class="panel-form">
+        <label class="form-label">Từ tài khoản</label>
+        <select id="team-from">${accountOptions(state.activeSlot, false)}</select>
+        <label class="form-label">Tới tài khoản</label>
+        <select id="team-to">${accountOptions(created[1] ? created[1].slot : state.activeSlot, false)}</select>
+        <button class="btn primary" id="team-send">${icon('send')}<span>Chọn file, đính kèm ngay</span></button>
+        <button class="btn" id="team-confirm">${icon('check')}<span>Gửi ngay (xác nhận)</span></button>
+      </div>
+    </div>
+    ${transfers.length ? `<div class="group"><div class="group-title">Chuyển file trực tiếp</div>
+      ${transfers.slice(0, 12).map((t) => `<div class="row-item"><span class="grow">
+        <b>${esc(t.name || '')}</b> <span class="sub" style="display:block">
+        ${esc(accountName(t.fromSlot) || 'Hệ thống')} → ${esc(accountName(t.toSlot) || 'Thu file')} ·
+        ${teamFmtSize(t.size)} · ${esc(t.status)} · ${t.progress || 0}% · ${fmtTime(t.time)}</span></span>
+        <span class="badge">${t.progress || 0}%</span></div>`).join('')}
+    </div>` : ''}` + `
     ${gateJobs.length ? `<div class="group"><div class="group-title">Chờ Ha duyệt bước Chốt</div>
       ${gateJobs.map((j) => `<div class="row-item"><span class="grow">
         <b>${esc(j.workflowName || 'Quy trình')}</b>
@@ -1229,7 +1977,9 @@ function panelTeam(body) {
         · Chốt: ${esc(accountName(wf.roles.chot))}<br>
         ${wf.rounds} vòng · cách nhau ${wf.intervalMinutes} phút
         ${wf.checklist.length ? ' · checklist ' + wf.checklist.length + ' mục' : ''}
-        ${wf.lastRunAt ? '<br>Chạy gần nhất: ' + fmtTime(wf.lastRunAt) : ''}</div>
+        ${wf.lastRunAt ? '<br>Chạy gần nhất: ' + fmtTime(wf.lastRunAt) : ''}
+        ${wf.workspace ? '<br>' + esc(wf.workspace) : ''}</div>
+      ${pipelineHtml(wf)}
       <div class="job-btns">
         <button class="wf-run" data-id="${wf.id}">${icon('play')}<span>Chạy ngay</span></button>
         <button class="wf-edit" data-id="${wf.id}">${icon('edit')}<span>Sửa</span></button>
@@ -1254,9 +2004,34 @@ function panelTeam(body) {
     if (!r.ok) return toast(r.error, true);
     state = await window.api.getState();
     renderPanel();
-    toast('Đã xếp ' + r.jobs + ' lệnh theo thứ tự' +
+    toast('Pipeline nhanh đã chạy: Làm → Kiểm chéo → Chốt' +
       (r.gate ? '; bước Chốt chờ Ha duyệt.' : '.'));
   });
+  body.querySelectorAll('.wf-advance').forEach((b) => b.onclick = async () => {
+    const r = await window.api.workflowAdvance(b.dataset.id);
+    if (!r.ok) return toast(r.error, true);
+    state = await window.api.getState(); renderPanel();
+  });
+  body.querySelectorAll('.wf-folder').forEach((b) => b.onclick = async () => {
+    await window.api.workflowOpenFolder(b.dataset.id);
+  });
+  const teamSend = body.querySelector('#team-send');
+  if (teamSend) teamSend.onclick = async () => {
+    const r = await window.api.teamSendFile({
+      fromSlot: +body.querySelector('#team-from').value,
+      toSlot: +body.querySelector('#team-to').value,
+    });
+    if (!r.ok && !r.canceled) return toast(r.error, true);
+    if (r.ok) toast('Đã đính kèm vào ô soạn tin, kiểm tra rồi bấm Gửi ngay.');
+    state = await window.api.getState(); renderPanel();
+  };
+  const teamConfirm = body.querySelector('#team-confirm');
+  if (teamConfirm) teamConfirm.onclick = async () => {
+    const r = await window.api.teamConfirmSend();
+    if (!r.ok) return toast(r.error || 'Không gửi được.', true);
+    toast('Đã gửi file.');
+    state = await window.api.getState(); renderPanel();
+  };
   body.querySelectorAll('.wf-edit').forEach((b) => b.onclick = () =>
     workflowForm(body, state.workflows.find((x) => x.id === b.dataset.id)));
   body.querySelectorAll('.wf-del').forEach((b) => b.onclick = async () => {
@@ -1354,6 +2129,12 @@ function panelSettings(body, acc) {
       <div class="segmented">${seg('theme', 'light', 'Sáng', s.theme || 'system')}${seg('theme', 'dark', 'Tối', s.theme || 'system')}${seg('theme', 'system', 'Hệ thống', s.theme || 'system')}</div>
       <div class="row-item"><span class="grow">Ngôn ngữ</span></div>
       <div class="segmented">${seg('language', 'vi', 'Tiếng Việt', s.language || 'vi')}${seg('language', 'en', 'English', s.language || 'vi')}</div>
+      <div class="row-item"><span class="grow">Kiểu thanh thu gọn</span></div>
+      <div class="segmented">${seg('collapsedLayout', 'single', '1 cột', s.collapsedLayout || 'single')}${seg('collapsedLayout', 'grid', 'Lưới 2 cột', s.collapsedLayout || 'single')}</div>
+      <div class="panel-form">
+        <label class="form-label">Tài khoản giữ mở sẵn (hiệu năng)</label>
+        <input type="number" id="ps-warm" min="1" max="50" value="${s.warmLimit || 3}">
+      </div>
       <div class="row-item"><span class="grow">Tỷ lệ giao diện</span></div>
       <div class="segmented">${[80, 90, 100, 110, 125, 150].map((v) =>
         `<button class="seg-btn ${Number(s.uiScale || 100) === v ? 'on' : ''}" data-set="uiScale" data-v="${v}">${v}%</button>`).join('')}</div>
@@ -1372,6 +2153,34 @@ function panelSettings(body, acc) {
       <div class="row-item"><span class="grow">Duyệt ngầm<span class="sub" style="display:block">Ẩn hộp duyệt, không che màn hình</span></span>
         ${switchHtml('ps-silent', acc && acc.settings.autoApproveSilent !== false)}</div>
       ${acc ? `<div class="row-item clickable danger-row" id="ps-delete">${icon('trash')}<span class="grow">Xoá tài khoản này</span><span class="chev">›</span></div>` : ''}
+    </div>
+    <div class="group">
+      <div class="group-title">Sao lưu tự động</div>
+      <div class="row-item"><span class="grow">Bật sao lưu tự động</span>
+        ${switchHtml('ps-ab-on', !!(s.autoBackup && s.autoBackup.enabled))}</div>
+      <div class="panel-form">
+        <label class="form-label">Tần suất</label>
+        <select id="ps-ab-freq">
+          <option value="daily" ${!s.autoBackup || s.autoBackup.frequency !== 'weekly' ? 'selected' : ''}>Hằng ngày</option>
+          <option value="weekly" ${s.autoBackup && s.autoBackup.frequency === 'weekly' ? 'selected' : ''}>Hằng tuần</option>
+        </select>
+        <label class="form-label">Giờ sao lưu</label>
+        <input type="time" id="ps-ab-time" value="${esc((s.autoBackup && s.autoBackup.time) || '02:00')}">
+        <label class="form-label">Thứ trong tuần (0=Chủ nhật)</label>
+        <input type="number" id="ps-ab-day" min="0" max="6" value="${s.autoBackup ? (s.autoBackup.day ?? 1) : 1}">
+        <label class="form-label">Thư mục đích</label>
+        <input type="text" id="ps-ab-dest" value="${esc((s.autoBackup && s.autoBackup.destination) || '')}" placeholder="Documents/MuseLEHA/Backup">
+        <button class="btn" id="ps-ab-pick">${icon('folder')}<span>Chọn thư mục</span></button>
+        <label class="form-label">Giữ lại số bản</label>
+        <input type="number" id="ps-ab-keep" min="1" max="100" value="${s.autoBackup ? (s.autoBackup.retention || 7) : 7}">
+        <div class="job-meta">${state.lastBackup
+          ? 'Sao lưu gần nhất: ' + fmtTime(state.lastBackup.time) + ' · ' +
+            (state.lastBackup.ok ? 'thành công' : 'thất bại: ' + esc(state.lastBackup.error || '')) +
+            '<br>' + esc(state.lastBackup.path || '')
+          : 'Chưa sao lưu lần nào.'}</div>
+        <button class="btn" id="ps-ab-save">${icon('check')}<span>Lưu lịch sao lưu</span></button>
+        <button class="btn primary" id="ps-ab-run">${icon('archive')}<span>Sao lưu ngay</span></button>
+      </div>
     </div>
     <div class="group">
       <div class="group-title">Dữ liệu</div>
@@ -1394,6 +2203,34 @@ function panelSettings(body, acc) {
   };
   const del = body.querySelector('#ps-delete');
   if (del) del.onclick = () => deleteAccountFlow(acc);
+  body.querySelector('#ps-warm').onchange = async (e) => {
+    await window.api.saveSettings({
+      warmLimit: Math.max(1, Math.min(50, +e.target.value || 3)) });
+    toast('Đã lưu cài đặt.');
+  };
+  body.querySelector('#ps-ab-pick').onclick = async () => {
+    const r = await window.api.pickFolder();
+    if (r.ok) body.querySelector('#ps-ab-dest').value = r.folder;
+  };
+  body.querySelector('#ps-ab-save').onclick = async () => {
+    await window.api.saveSettings({ autoBackup: {
+      enabled: body.querySelector('#ps-ab-on').checked,
+      frequency: body.querySelector('#ps-ab-freq').value,
+      time: body.querySelector('#ps-ab-time').value || '02:00',
+      day: Math.max(0, Math.min(6, +body.querySelector('#ps-ab-day').value || 0)),
+      destination: body.querySelector('#ps-ab-dest').value.trim(),
+      retention: Math.max(1, Math.min(100, +body.querySelector('#ps-ab-keep').value || 7)),
+    } });
+    state = await window.api.getState(); renderPanel();
+    toast('Đã lưu lịch sao lưu tự động.');
+  };
+  body.querySelector('#ps-ab-run').onclick = async () => {
+    toast('Đang sao lưu…');
+    const r = await window.api.autoBackupRun();
+    if (r.ok) toast('Đã sao lưu: ' + r.filePath);
+    else toast('Sao lưu thất bại: ' + r.error, true);
+    state = await window.api.getState(); renderPanel(); renderStrip();
+  };
   body.querySelector('#ps-backup').onclick = backupFlow;
   body.querySelector('#ps-restore').onclick = restoreFlow;
   body.querySelector('#ps-downloads').onclick = () => window.api.openDownloads();
@@ -1445,6 +2282,10 @@ function applyAppearance() {
   const ll = $('#lang-label');
   if (ll) ll.textContent = lang.toUpperCase();
   document.body.classList.toggle('collapsed', !!s.sidebarCollapsed);
+  document.body.classList.toggle('collapsed-grid', s.collapsedLayout === 'grid');
+  const layoutLabel = $('#layout-label');
+  if (layoutLabel) layoutLabel.textContent =
+    s.collapsedLayout === 'grid' ? 'Lưới 2 cột' : '1 cột';
   // UI scale: zoom the app chrome only. The guest page area is never
   // scaled, so it always fills the remaining window frame exactly.
   const uiScale = [80, 90, 100, 110, 125, 150].includes(Number(s.uiScale))
@@ -1611,8 +2452,21 @@ async function checkForUpdate(repo) {
 
 /* ---- Wiring ---- */
 $('#btn-add').onclick = createAccountFlow;
-$('#btn-dashboard').onclick = () => setPanel('dashboard');
-$('#btn-palette').onclick = openPalette;
+$('#btn-add-app').onclick = appCatalogFlow;
+$('#side-filter').addEventListener('input', (e) => {
+  sidebarFilter = e.target.value;
+  renderStrip();
+});
+$('#btn-layout').onclick = async () => {
+  const next = state.settings.collapsedLayout === 'grid' ? 'single' : 'grid';
+  await window.api.saveSettings({ collapsedLayout: next });
+  state = await window.api.getState();
+  applyAppearance();
+};
+$('#btn-dashboard').onclick = () => togglePanel('dashboard');
+$('#btn-palette').onclick = () => {
+  if ($('#modal-root').innerHTML) closeModal(); else openPalette();
+};
 $('#btn-collapse').onclick = async () => {
   const collapsed = !document.body.classList.contains('collapsed');
   await window.api.saveSettings({ sidebarCollapsed: collapsed });
@@ -1634,9 +2488,21 @@ $('#btn-lang').onclick = async () => {
   location.reload();
 };
 document.addEventListener('keydown', (e) => {
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+  if (e.key === 'Escape') {
+    if (!$('#ctx-menu').classList.contains('hidden')) {
+      $('#ctx-menu').classList.add('hidden');
+    } else if (!$('#connector-overlay').classList.contains('hidden')) {
+      closeConnectorOverlay();
+    } else if ($('#modal-root').innerHTML &&
+        !$('#modal-root').dataset.confirm) {
+      closeModal();
+    } else if (activePanel !== 'closed' ||
+        !$('#find-bar').classList.contains('hidden')) {
+      closeDrawers();
+    }
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault();
-    openPalette();
+    if ($('#modal-root').innerHTML) closeModal(); else openPalette();
   } else if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+')) {
     e.preventDefault(); zoomStep(1);
   } else if ((e.ctrlKey || e.metaKey) && e.key === '-') {
@@ -1648,25 +2514,54 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault(); newTab();
   } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'w') {
     e.preventDefault();
-    if (state && state.activeSlot) closeTab(state.activeSlot, tabsOf(state.activeSlot).activeId);
+    if (activeApp) closeAppTab(appTabsOf(currentApp().app, currentApp().acc).activeId);
+    else if (state && state.activeSlot) closeTab(state.activeSlot, tabsOf(state.activeSlot).activeId);
   } else if (e.ctrlKey && e.key === 'Tab') {
     e.preventDefault(); cycleTab(e.shiftKey);
   }
 });
-$('#btn-menu').onclick = () => setPanel(activePanel === 'closed' ? 'menu' : 'closed');
+$('#btn-menu').onclick = () => togglePanel('menu');
 $('#panel-close').onclick = () => setPanel('closed');
 $('#panel-back').onclick = () => setPanel('menu');
 $('#empty-add').onclick = createAccountFlow;
-$('#tb-back').onclick = () => window.api.nav('back');
-$('#tb-forward').onclick = () => window.api.nav('forward');
-$('#tb-reload').onclick = () => window.api.nav('reload');
-$('#tb-home').onclick = () => window.api.nav('home');
-$('#tb-copy').onclick = async () => { await window.api.nav('copy-link'); toast('Đã sao chép liên kết.'); };
-$('#tb-browser').onclick = () => window.api.nav('open-browser');
+$('#tb-back').onclick = () => {
+  const wv = activeApp && activeAppWebview();
+  if (wv) { if (wv.canGoBack()) wv.goBack(); } else window.api.nav('back');
+};
+$('#tb-forward').onclick = () => {
+  const wv = activeApp && activeAppWebview();
+  if (wv) { if (wv.canGoForward()) wv.goForward(); } else window.api.nav('forward');
+};
+$('#tb-reload').onclick = () => {
+  const wv = activeApp && activeAppWebview();
+  if (wv) wv.reload(); else window.api.nav('reload');
+};
+$('#tb-home').onclick = () => {
+  const cur = currentApp();
+  const wv = activeApp && activeAppWebview();
+  if (cur && wv) wv.src = cur.app.url; else window.api.nav('home');
+};
+$('#tb-copy').onclick = async () => {
+  const wv = activeApp && activeAppWebview();
+  if (wv) { await navigator.clipboard.writeText(wv.getURL()); }
+  else await window.api.nav('copy-link');
+  toast('Đã sao chép liên kết.');
+};
+$('#tb-browser').onclick = () => {
+  const wv = activeApp && activeAppWebview();
+  if (wv) { const a = document.createElement('a'); a.href = wv.getURL(); a.target = '_blank'; a.click(); }
+  else window.api.nav('open-browser');
+};
 $('#tb-zoom-in').onclick = () => zoomStep(1);
 $('#tb-zoom-out').onclick = () => zoomStep(-1);
 $('#tb-zoom-label').onclick = () => {
-  if (state && state.activeSlot) setZoom(state.activeSlot, 100);
+  if (activeApp) {
+    const cur = currentApp();
+    if (cur) { cur.acc.zoom = 100; const wv = activeAppWebview();
+      if (wv) { try { wv.setZoomFactor(1); } catch (_) {} }
+      $('#tb-zoom-label').textContent = '100%';
+      persistAppTabs(cur.app, cur.acc); }
+  } else if (state && state.activeSlot) setZoom(state.activeSlot, 100);
 };
 const findBar = $('#find-bar');
 $('#find-input').addEventListener('input', (e) => window.api.nav('find:' + e.target.value));
@@ -1679,11 +2574,42 @@ window.api.onEvent((ev) => {
   if (ev.type === 'ensure-webview') { ensureWebview(ev.slot); syncWebviews(); }
   else if (ev.type === 'destroy-webview') { destroyWebview(ev.slot); syncWebviews(); }
   else if (ev.type === 'destroy-connector-webview') closeConnectorOverlay();
+  else if (ev.type === 'destroy-app-webviews') {
+    for (const [key, wv] of [...appWebviews]) {
+      if (!ev.appId || wv.dataset.app === ev.appId) { wv.remove(); appWebviews.delete(key); }
+    }
+    if (ev.appId) {
+      for (const key of [...appTabState.keys()]) {
+        if (key.startsWith(ev.appId + ':')) appTabState.delete(key);
+      }
+    }
+  }
   else if (ev.type === 'tab-new') newTab();
   else if (ev.type === 'tab-close') {
-    if (state && state.activeSlot) closeTab(state.activeSlot, tabsOf(state.activeSlot).activeId);
+    if (activeApp) closeAppTab(appTabsOf(currentApp().app, currentApp().acc).activeId);
+    else if (state && state.activeSlot) closeTab(state.activeSlot, tabsOf(state.activeSlot).activeId);
   }
   else if (ev.type === 'tab-cycle') cycleTab(ev.shift);
+  else if (ev.type === 'tab-title' && ev.slot && ev.tabId) {
+    const tab = tabsOf(ev.slot).tabs.find((t) => t.id === ev.tabId);
+    if (tab) {
+      const a = accBySlot(ev.slot);
+      const name = TabTitle.chatName(ev.name, a && a.name);
+      let changed = false;
+      if (ev.url && TabTitle.threadKey(ev.url) !== TabTitle.threadKey(tab.url)) {
+        tab.url = ev.url;
+        tab.autoTitle = '';
+        tab.customTitle = namesOf(ev.slot)[TabTitle.threadKey(ev.url)] || '';
+        changed = true;
+      }
+      if (name && name !== tab.autoTitle) { tab.autoTitle = name; changed = true; }
+      if (changed) {
+        if (ev.slot === (state && state.activeSlot)) renderTabs();
+        persistTabs(ev.slot);
+      }
+    }
+  }
+  else if (ev.type === 'page-click') closeDrawers();
   else if (ev.type === 'palette-open') openPalette();
   else if (ev.type === 'zoom-step') zoomStep(ev.dir);
   else if (ev.type === 'zoom-reset') {
@@ -1703,11 +2629,22 @@ window.api.onEvent((ev) => {
     findBar.classList.remove('hidden'); reportBounds();
     $('#find-input').focus();
     $('#find-input').select();
+  } else if (ev.type === 'team-transfer') {
+    window.api.getState().then((s) => { state = s; if (activePanel === 'team') renderPanel(); });
   } else if (ev.type === 'logs') {
     window.api.getState().then((s) => { state = s; renderPanel(); });
   }
 });
 $('#tab-add').onclick = () => newTab();
+setInterval(() => {
+  if (!state || !state.activeSlot) return;
+  const slot = state.activeSlot;
+  const ts = tabsOf(slot);
+  for (const tab of ts.tabs) {
+    const wv = webviews.get(slot + ':' + tab.id);
+    if (wv) extractTabName(slot, tab, wv);
+  }
+}, 2500);
 $('#connector-close').onclick = closeConnectorOverlay;
 $('#connector-reload').onclick = () => { if (connectorView) try { connectorView.reload(); } catch (_) {} };
 /* Windows Snap / narrow widths: auto-collapse the sidebar below
