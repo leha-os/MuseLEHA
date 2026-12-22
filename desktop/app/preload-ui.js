@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('api', {
   closeAccount: (slot) => ipcRenderer.invoke('close-account', slot),
   nav: (action) => ipcRenderer.invoke('nav', action),
   setBounds: (b) => ipcRenderer.send('view-bounds', b),
+  setOverlay: (open) => ipcRenderer.send('view-overlay', !!open),
   saveSettings: (patch) => ipcRenderer.invoke('save-settings', patch),
   saveJob: (job) => ipcRenderer.invoke('save-job', job),
   deleteJob: (id) => ipcRenderer.invoke('delete-job', id),

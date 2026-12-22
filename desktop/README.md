@@ -1,4 +1,4 @@
-# MuseLEHA Desktop 1.7.5
+# MuseLEHA Desktop 1.8.0
 
 Windows desktop app by Le Ha for running 15 isolated Muse accounts
 side by side, with shared connectors and team coordination workflows.
@@ -8,14 +8,23 @@ see `LICENSE`.
 
 ## Features
 
-- 15 Muse accounts in isolated persistent partitions. The top tab
-  strip shows every account name with the Muse asterisk mark in a
-  colour ring, plus a labelled "+ Them" (add) button. Right-click a
-  tab to open, rename, configure, schedule, close, or delete the
-  account. Deleting clears the login session, scheduled jobs and
-  connector grants, and frees the slot.
-- No left rail. A grouped Menu panel (Page / Connectors / Automation /
-  Data / Manage) opens beside the page without reloading it.
+- 15 Muse accounts in isolated persistent partitions. A compact,
+  collapsible left sidebar (220 px, 64 px icon rail) lists every
+  account with the unified Muse logo mark, name, session-health
+  indicator and a labelled Add button. Right-click an account to
+  open, rename, configure, schedule, close, or delete it. Deleting
+  clears the login session, scheduled jobs and connector grants,
+  and frees the slot.
+- Professional compact UI: Light / Dark / System theme, full
+  English / Vietnamese interface (persisted), Ctrl+K command
+  palette, Ctrl+Tab account switching, status dashboard, keyboard
+  shortcuts help, settings export/import and an optional
+  GitHub-releases update check. Short labels only, no long
+  explanatory paragraphs.
+- A grouped Menu panel (Page / Connectors / Automation / Data /
+  Manage) opens as a right drawer beside the page; the native web
+  view shrinks beside it and hides under dialogs, so panels are
+  always visible and clickable, without reloading the page.
 - Connectors: shared service logins (GitHub, Facebook, Google,
   Cloudflare, aaPanel, phpMyAdmin, Hosting/cPanel, WordPress, or a
   custom URL), each in its own `persist:connector-<id>` window.
@@ -39,19 +48,19 @@ see `LICENSE`.
 
 ## Build
 
-Requires Node.js and the Electron win32-x64 prebuilt (taken from the
-local `@electron/get` cache when present, so the build works offline).
+Requires Node.js 20+.
 
 ```sh
+npm install
 npm test
-node tools/build-exe.js --out <delivery-dir>
+npm run dist:win
 ```
 
-This produces `MuseLEHA-1.7.5.exe` and `MuseLEHA-1.7.5-win64.zip`.
-The zip is the runnable portable package: the executable needs its
-sibling DLLs and `resources` folder. The binary is unsigned, so
-Windows SmartScreen may warn on first launch ("More info" then
-"Run anyway").
+One command builds both Windows artifacts with electron-builder
+into `dist/`: the NSIS installer `MuseLEHA-Setup-1.8.0.exe` and the
+portable `MuseLEHA-1.8.0-win64.zip` (unzip and run `MuseLEHA.exe`).
+The binaries are unsigned, so Windows SmartScreen may warn on first
+launch ("More info" then "Run anyway").
 
 ## Layout
 

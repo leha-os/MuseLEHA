@@ -1,15 +1,15 @@
 'use strict';
 /* Copyright 2026 Le Ha. SPDX-License-Identifier: Apache-2.0 */
 /**
- * Build MuseLEHA-1.7.5.exe (Windows x64) from the official Electron
+ * Build MuseLEHA-1.8.0.exe (Windows x64) from the official Electron
  * prebuilt: rename electron.exe, copy the app into resources/app, and
  * apply the icon and version info with resedit (a pure-JS PE editor,
  * so no Wine is needed). Electron is taken from the local
  * @electron/get cache when present, so the build works offline.
  *
  * Output (folder given with --out, default ./delivery):
- *   MuseLEHA-1.7.5.exe          branded executable
- *   MuseLEHA-1.7.5-win64.zip    portable folder: exe + DLLs + resources
+ *   MuseLEHA-1.8.0.exe          branded executable
+ *   MuseLEHA-1.8.0-win64.zip    portable folder: exe + DLLs + resources
  * The executable needs its sibling DLLs and resources folder, so the
  * zip is the runnable portable package; the bare .exe is provided
  * alongside it for convenience and is not standalone. The binary is
@@ -21,7 +21,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 
-const VERSION = '1.7.5';
+const VERSION = '1.8.0';
 const ELECTRON_VERSION = '45.7.0';
 const ROOT = path.join(__dirname, '..');
 const FOLDER = 'MuseLEHA-' + VERSION + '-win64';

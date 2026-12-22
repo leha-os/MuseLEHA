@@ -229,3 +229,74 @@ button{white-space:nowrap}
 .row-item{padding:12px 16px;gap:12px}
 .modal{border-radius:20px;padding:22px}
 .btn{border-radius:11px;padding:9px 16px}
+
+/* ---- 1.8.0: left sidebar, compact density, theme tokens ---- */
+:root{
+  --bg:#F5F6FA;--panel:#FFFFFF;--panel2:#EEF1F6;--line:#E2E7F0;
+  --text:#161B26;--muted:#667085;--accent:#0E7C86;--accent2:#0B6A73;
+  --danger:#D92D20;--shadow:0 16px 40px rgba(16,24,40,.16);--ring:#FFFFFF;
+}
+html[data-theme="dark"]{
+  --bg:#0F1117;--panel:#171B24;--panel2:#1F2532;--line:#2A3142;
+  --text:#EDF1F8;--muted:#98A2B8;--accent:#17B6C2;--accent2:#2DD4E0;
+  --danger:#FF6B61;--shadow:0 16px 40px rgba(0,0,0,.55);--ring:#171B24;
+}
+#app{flex-direction:row}
+#sidebar{width:220px;flex:0 0 220px;display:flex;flex-direction:column;gap:6px;
+  padding:10px;background:var(--panel);border-right:1px solid var(--line);min-height:0}
+#brand{display:flex;align-items:center;gap:8px;height:40px;padding:0 2px}
+.brand-mark{width:30px;height:30px;flex:0 0 30px;margin:0}
+.brand-mark .logo-mark{width:28px;height:28px}
+.brand-name{font-size:15px;font-weight:780;letter-spacing:-.2px;flex:1;white-space:nowrap}
+.side-icon{width:28px;height:28px;flex:0 0 28px;border:none;border-radius:8px;
+  background:transparent;color:var(--muted);cursor:pointer;display:flex;align-items:center;justify-content:center}
+.side-icon:hover{background:var(--panel2);color:var(--text)}
+.side-icon svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.side-label{font-size:10.5px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;
+  color:var(--muted);padding:6px 8px 2px;white-space:nowrap}
+#strip{flex:1;display:flex;flex-direction:column;align-items:stretch;gap:2px;
+  overflow-y:auto;overflow-x:hidden;height:auto;scrollbar-width:thin}
+.acc-item{flex-direction:row;align-items:center;gap:10px;width:auto;flex:0 0 auto;
+  min-height:44px;padding:5px 8px;border-radius:12px;text-align:left}
+.acc-item.active{background:var(--panel2);color:var(--text)}
+.avatar{width:34px;height:34px;flex:0 0 34px}
+.avatar .logo-mark{width:24px;height:24px}
+.acc-label{font-size:13px;font-weight:600;max-width:none;flex:1}
+#btn-add{height:36px;margin:2px 0;border-radius:11px;justify-content:center}
+#side-foot{display:flex;flex-direction:column;gap:4px;border-top:1px solid var(--line);padding-top:8px}
+.side-btn{height:34px;display:flex;align-items:center;gap:8px;padding:0 10px;border:none;
+  border-radius:10px;background:transparent;color:var(--text);cursor:pointer;
+  font-size:12.5px;font-weight:600;white-space:nowrap}
+.side-btn:hover{background:var(--panel2)}
+.side-btn svg{width:16px;height:16px;flex:0 0 16px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.side-btn span{flex:1;text-align:left;overflow:hidden;text-overflow:ellipsis}
+.side-btn kbd{font-size:10px;color:var(--muted);border:1px solid var(--line);
+  border-radius:5px;padding:1px 5px;font-family:inherit}
+.side-row{display:flex;gap:4px}
+.side-btn.half{flex:1;min-width:0;padding:0 8px}
+#main-col{flex:1}
+#toolbar{height:42px;flex-basis:42px;padding:0 8px}
+.menu-btn{height:32px;margin:0;padding:0 12px}
+#panel{width:400px;flex:0 0 400px;border-right:none;border-left:1px solid var(--line)}
+#panel-head{height:42px;flex-basis:42px}
+#panel-body{padding:10px}
+.group{border-radius:14px;margin-bottom:10px}
+.group-title{padding:9px 12px 1px}
+.menu-row{padding:8px 12px;gap:10px;min-height:36px;font-size:13px}
+.row-item{padding:8px 12px;gap:10px;min-height:36px;font-size:13px}
+.btn{padding:7px 13px;border-radius:10px}
+.modal{border-radius:18px;padding:18px}
+.job{padding:10px 12px;margin-bottom:8px;border-radius:14px}
+#find-bar{top:50px;right:12px}
+#toasts{pointer-events:none}
+kbd{font-family:inherit}
+/* Collapsed sidebar: icon rail */
+body.collapsed #sidebar{width:64px;flex-basis:64px;padding:10px 8px}
+body.collapsed .brand-name,body.collapsed .side-label,body.collapsed .acc-label,
+body.collapsed #btn-add span,body.collapsed .side-btn span,body.collapsed .side-btn kbd{display:none}
+body.collapsed #brand{justify-content:center}
+body.collapsed #btn-collapse{transform:rotate(180deg)}
+body.collapsed .acc-item{justify-content:center;padding:5px 0}
+body.collapsed .side-btn{justify-content:center;padding:0}
+body.collapsed .side-row{flex-direction:column}
+@media (max-width:900px){#panel{width:340px;flex-basis:340px}}

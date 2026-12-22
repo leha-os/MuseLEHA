@@ -6,6 +6,17 @@ versioning for the Android app (`android/version.properties`).
 
 <!-- CHANGELOG:INSERT -->
 
+## [1.8.0] - 2026-12-22
+
+Desktop public-grade rebuild: collapsible left account sidebar,
+compact Master UI, Light/Dark/System theme, full English/Vietnamese
+UI, Ctrl+K command palette, Ctrl+Tab switching, status dashboard,
+settings export/import, GitHub-releases update check, panel/dialog
+z-order fix over the web view, and one-command NSIS Setup + portable
+zip build (`npm run dist:win`). Drive distribution keeps only the
+latest version.
+
+
 ## [1.7.5] - 2026-12-22
 
 ### Fixed

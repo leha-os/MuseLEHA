@@ -1,20 +1,23 @@
 # MuseLEHA
 
-[![CI](https://github.com/leha-os/MuseLEHA/actions/workflows/build.yml/badge.svg)](https://github.com/leha-os/MuseLEHA/actions/workflows/build.yml)
-![Version](https://img.shields.io/badge/version-<!--VERSION-->1.7.5<!--/VERSION-->-blue)
+[![CI](https://github.com/OWNER/REPO/actions/workflows/build.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/build.yml)
+![Version](https://img.shields.io/badge/version-<!--VERSION-->1.8.0<!--/VERSION-->-blue)
 ![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-3DDC84?logo=android&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-x64-0078D6?logo=windows&logoColor=white)
 ![License](https://img.shields.io/badge/license-Apache--2.0-green)
 
+> Replace `OWNER/REPO` in the CI badge above with the real GitHub
+> owner and repository name after the first push.
+
 **MuseLEHA** is a multi-account shell for Muse by Le Ha. It keeps up
 to **15 isolated Muse accounts** signed in at the same time on Android
 (and on Windows via the desktop app in `desktop/`), each in its own
-profile and process, switchable in place from a top account strip -
+profile and process, switchable in place from the account sidebar (desktop) / top strip (Android) -
 no reload, no lost draft. One account equals one Muse: there is no
 side rail, no pinning and no separate saved-chat list.
 
-Current release: **<!--VERSION-->1.7.5<!--/VERSION-->** (Android
-versionCode 16, package `com.leha.museleha`).
+Current release: **<!--VERSION-->1.8.0<!--/VERSION-->** (Desktop 1.8.0;
+Android 1.7.5, versionCode 16, package `com.leha.museleha`).
 
 ## Overview
 
@@ -69,7 +72,16 @@ approval gate.
   reused by "+ Add". Connectors can be deleted with their session.
 - **Compact professional UI** - icon plus label on every button and
   menu, grouped menus (Page / Automation / Data / Manage), bundled
-  font, no text-only menus.
+  font, no text-only menus. Desktop 1.8.0 adds a collapsible left
+  account sidebar, Light / Dark / System theme, full English /
+  Vietnamese UI, a Ctrl+K command palette, Ctrl+Tab account
+  switching, a status dashboard, settings export/import and an
+  optional GitHub-releases update check. Panels and dialogs always
+  render above the web view (the native view shrinks beside the
+  panel and hides under dialogs, without reloading).
+- **One-command Windows build** - `npm run dist:win` in `desktop/`
+  produces the NSIS installer `MuseLEHA-Setup-<version>.exe` and the
+  portable `MuseLEHA-<version>-win64.zip` via electron-builder.
 
 ## Screenshots
 
@@ -297,3 +309,10 @@ Issues and pull requests are welcome. Please:
 
 MuseLEHA is licensed under the **Apache License, Version 2.0**.
 Copyright Le Ha. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
+
+## Release distribution
+
+Drive keeps only the latest version: after uploading a new build to
+the shared Drive folder (`<AppName>/<YYYY-MM-DD>/`), older superseded
+builds of the same app in that folder are moved to trash. The latest
+Android APK and the latest desktop installer/portable/source remain.

@@ -1,20 +1,20 @@
 {
-  "name": "museleha",
-  "version": "1.7.5",
-  "private": true,
-  "description": "MuseLEHA - multi-account Muse shell for Android and Windows, by Le Ha",
-  "license": "Apache-2.0",
-  "author": "Le Ha",
-  "scripts": {
-    "test:android": "bash android/test.sh",
-    "build:android": "bash android/build.sh",
-    "build:desktop": "npm --prefix desktop run build:exe",
-    "test:desktop": "npm --prefix desktop test",
-    "bump": "bash scripts/bump-version.sh",
-    "update-readme": "bash scripts/update-readme.sh",
-    "changelog": "bash scripts/changelog-from-commits.sh"
-  },
-  "engines": {
-    "node": ">=20"
-  }
+ "name": "museleha",
+ "version": "1.8.0",
+ "private": true,
+ "description": "MuseLEHA - multi-account Muse shell for Android and Windows, by Le Ha",
+ "license": "Apache-2.0",
+ "author": "Le Ha",
+ "scripts": {
+  "test:android": "bash android/test.sh",
+  "build:android": "bash android/build.sh",
+  "build:desktop": "npm --prefix desktop run build:exe",
+  "test:desktop": "npm --prefix desktop test",
+  "bump": "bash scripts/bump-version.sh",
+  "update-readme": "bash scripts/update-readme.sh",
+  "changelog": "bash scripts/changelog-from-commits.sh"
+ },
+ "engines": {
+  "node": ">=20"
+ }
 }

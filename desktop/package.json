@@ -2,6 +2,8 @@
  "description": "MuseLEHA Desktop - 15 Muse accounts, shared connectors and team workflows on Windows (by Le Ha)",
  "devDependencies": {
   "@electron/get": "^2.0.3",
+  "electron": "^45.7.0",
+  "electron-builder": "^25.1.8",
   "resedit": "^3.1.1"
  },
  "license": "Apache-2.0",
@@ -9,9 +11,50 @@
  "name": "museleha-desktop",
  "private": true,
  "scripts": {
+  "start": "electron app/main.js",
+  "test": "node --test test/backup.test.js test/filename.test.js test/schedule.test.js test/connectors.test.js test/workflows.test.js",
   "build:exe": "node tools/build-exe.js",
-  "test": "node --test test/backup.test.js test/filename.test.js test/schedule.test.js test/connectors.test.js test/workflows.test.js"
+  "dist:win": "node tools/dist-win.js"
  },
- "version": "1.7.5",
- "author": "Le Ha"
+ "version": "1.8.0",
+ "author": "Le Ha",
+ "build": {
+  "appId": "com.leha.museleha.desktop",
+  "productName": "MuseLEHA",
+  "copyright": "Copyright 2026 Le Ha",
+  "directories": {
+   "output": "dist",
+   "buildResources": "assets",
+   "app": "."
+  },
+  "files": [
+   "app/**",
+   "assets/icon.png",
+   "LICENSE",
+   "HUONG-DAN.txt"
+  ],
+  "asar": true,
+  "win": {
+   "target": [
+    "nsis",
+    "zip"
+   ],
+   "icon": "assets/icon.ico",
+   "artifactName": "MuseLEHA-${version}-win64.${ext}"
+  },
+  "nsis": {
+   "artifactName": "MuseLEHA-Setup-${version}.exe",
+   "oneClick": false,
+   "allowToChangeInstallationDirectory": true,
+   "createDesktopShortcut": true,
+   "createStartMenuShortcut": true,
+   "shortcutName": "MuseLEHA",
+   "license": "LICENSE",
+   "deleteAppDataOnUninstall": false
+  },
+  "publish": null,
+  "extraMetadata": {
+   "main": "app/main.js"
+  }
+ }
 }

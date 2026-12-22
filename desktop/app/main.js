@@ -1,6 +1,6 @@
 'use strict';
 /**
- * MuseLEHA Desktop 1.7.5 main process.
+ * MuseLEHA Desktop 1.8.0 main process.
  * Copyright 2026 Le Ha. SPDX-License-Identifier: Apache-2.0
  *
  * Fifteen isolated Muse accounts, shared connectors with an approval
@@ -54,7 +54,7 @@ function defaultConfig() {
     version: 1,
     accounts: Array.from({ length: SLOT_COUNT }, (_, i) => defaultAccount(i + 1)),
     jobs: [],
-    settings: { warmLimit: 3, closeToTray: true, autoStart: false, startMinimized: false },
+    settings: { warmLimit: 3, closeToTray: true, autoStart: false, startMinimized: false, theme: 'system', language: 'vi', sidebarCollapsed: false, updateRepo: '' },
     logs: { approve: [], downloads: [], jobs: [], team: [] },
     connectors: [],
     connectorRequests: [],
@@ -361,7 +361,12 @@ function createView(slot) {
   views.set(slot, { view, lastUsed: Date.now() });
   return views.get(slot);
 }
+let overlayOpen = false;
 function layoutViews() {
+  if (overlayOpen) {
+    for (const rec of views.values()) rec.view.setVisible(false);
+    return;
+  }
   // Warm views stay visible and stacked under the active one: hiding or
   // moving them offscreen makes the page think it was left and reload/
   // refetch (and lose the draft) when the user comes back.
@@ -920,8 +925,16 @@ function registerIpc() {
   ipcMain.on('view-bounds', (_e, b) => {
     if (b && b.width > 50 && b.height > 50) { bounds = b; layoutViews(); }
   });
+  // Dialogs and menus are DOM; the native account view would cover
+  // them, so it is hidden (never reloaded) while an overlay is open.
+  ipcMain.on('view-overlay', (_e, open) => {
+    overlayOpen = !!open;
+    layoutViews();
+  });
   ipcMain.handle('save-settings', (_e, patch) => {
     config.settings = { ...config.settings, ...patch };
+    nativeTheme.themeSource = ['light', 'dark'].includes(config.settings.theme)
+      ? config.settings.theme : 'system';
     saveConfig(true);
     applyLoginItem();
     enforceWarmLimit();
@@ -1245,7 +1258,7 @@ function createWindow(startHidden) {
     icon: path.join(__dirname, 'icon.png'),
     show: !startHidden,
     autoHideMenuBar: true,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0d1420' : '#f4f6f9',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0F1117' : '#F5F6FA',
     webPreferences: {
       preload: path.join(__dirname, 'preload-ui.js'),
       contextIsolation: true,

@@ -70,7 +70,7 @@ function reportBounds() {
 new ResizeObserver(reportBounds).observe($('#content'));
 window.addEventListener('resize', reportBounds);
 
-/* ---- Top avatar strip ---- */
+/* ---- Left account sidebar ---- */
 function renderStrip() {
   const strip = $('#strip');
   strip.innerHTML = '';
@@ -107,10 +107,11 @@ function showMenu(x, y, items, alignRight) {
     const d = document.createElement('div');
     d.innerHTML = (iconName ? icon(iconName) : '') + `<span>${esc(label)}</span>`;
     if (cls) d.className = cls;
-    d.onclick = () => { menu.classList.add('hidden'); fn(); };
+    d.onclick = () => { menu.classList.add('hidden'); setOverlay(false); fn(); };
     menu.appendChild(d);
   }
   menu.classList.remove('hidden');
+  setOverlay(true);
   const w = menu.offsetWidth;
   const h = menu.offsetHeight;
   menu.style.left = Math.max(8, Math.min(alignRight ? x - w : x, innerWidth - w - 8)) + 'px';
@@ -128,18 +129,25 @@ function accountMenu(x, y, a) {
   ]);
 }
 document.addEventListener('click', (e) => {
-  if (!e.target.closest('#ctx-menu')) $('#ctx-menu').classList.add('hidden');
+  if (!e.target.closest('#ctx-menu')) {
+    $('#ctx-menu').classList.add('hidden');
+    if (!$('#modal-root').innerHTML) setOverlay(false);
+  }
 });
 
 /* ---- Modal helpers ---- */
+function setOverlay(open) {
+  if (window.api.setOverlay) window.api.setOverlay(open);
+}
 function modal(html) {
+  setOverlay(true);
   const root = $('#modal-root');
   root.innerHTML = `<div class="modal-bg"><div class="modal">${html}</div></div>`;
   const bg = root.firstElementChild;
   bg.addEventListener('mousedown', (e) => { if (e.target === bg) closeModal(); });
   return bg.querySelector('.modal');
 }
-function closeModal() { $('#modal-root').innerHTML = ''; }
+function closeModal() { $('#modal-root').innerHTML = ''; setOverlay(false); reportBounds(); }
 function confirmModal(title, body, okLabel, danger) {
   return new Promise((resolve) => {
     const m = modal(`<h2>${esc(title)}</h2><p class="muted-text" style="font-size:13.5px">${body}</p>
@@ -603,7 +611,7 @@ async function restoreFlow() {
 }
 
 
-/* ---- Grouped menu panel (no left rail) ----
+/* ---- Grouped menu panel (right drawer) ----
  * The panel is DOM beside the content area: opening it shrinks the
  * content, the ResizeObserver reports new bounds, and the account
  * view is resized only, never destroyed or reloaded. */
@@ -611,6 +619,7 @@ let activePanel = 'closed';
 const PANEL_TITLES = {
   menu: 'Menu', connectors: 'Kết nối', team: 'Đội Muse phối hợp',
   jobs: 'Lịch gửi việc', downloads: 'Tải về', logs: 'Nhật ký', settings: 'Cài đặt',
+  dashboard: 'Bảng điều khiển',
 };
 function setPanel(name) {
   activePanel = name;
@@ -709,10 +718,6 @@ function panelConnectors(body) {
   const pending = (state.connectorRequests || []).filter((r) => r.status === 'pending');
   const grants = (state.connectorGrants || []).filter((g) => g.active);
   body.innerHTML = `
-    <p class="muted-text" style="margin-bottom:12px">Kết nối là dịch vụ dùng chung
-      (GitHub, Facebook, panel quản trị…), không phải tài khoản Muse.
-      Đăng nhập 1 lần trong cửa sổ riêng; Muse khác phải xin duyệt,
-      quyền có thời hạn và thu hồi được. Mật khẩu/cookie không hiện trong app.</p>
     <div class="group"><div class="group-title">Muse chính duyệt</div>
       <div class="row-item"><span class="grow">Người duyệt yêu cầu</span>
         <select id="cn-approver" class="mini-select">${accountOptions(state.mainApproverSlot, true)}</select>
@@ -949,11 +954,6 @@ function workflowForm(body, wf) {
 function panelTeam(body) {
   const gateJobs = state.jobs.filter((j) => j.gate === 'ha');
   body.innerHTML = `
-    <p class="muted-text" style="margin-bottom:12px">Chạy ngay sẽ xếp các lệnh
-      Làm → Kiểm chéo → Chốt final theo thứ tự vào Lịch gửi việc của từng tài khoản.
-      Giới hạn thật: app không đọc được câu trả lời của Muse nên không tự kết luận
-      ĐẠT/CHƯA ĐẠT được — Muse Kiểm chéo phải ghi kết luận, Ha xem lại trước khi
-      duyệt bước Chốt.</p>
     ${gateJobs.length ? `<div class="group"><div class="group-title">Chờ Ha duyệt bước Chốt</div>
       ${gateJobs.map((j) => `<div class="row-item"><span class="grow">
         <b>${esc(j.workflowName || 'Quy trình')}</b>
@@ -1084,7 +1084,25 @@ function panelLogs(body) {
     : '<p class="muted-text">Chưa có nhật ký nào.</p>';
 }
 function panelSettings(body, acc) {
+  const s = state.settings || {};
+  const seg = (id, v, label, cur) =>
+    `<button class="seg-btn ${cur === v ? 'on' : ''}" data-set="${id}" data-v="${v}">${label}</button>`;
   body.innerHTML = `
+    <div class="group">
+      <div class="group-title">Giao diện</div>
+      <div class="row-item"><span class="grow">Chế độ sáng/tối</span></div>
+      <div class="segmented">${seg('theme', 'light', 'Sáng', s.theme || 'system')}${seg('theme', 'dark', 'Tối', s.theme || 'system')}${seg('theme', 'system', 'Hệ thống', s.theme || 'system')}</div>
+      <div class="row-item"><span class="grow">Ngôn ngữ</span></div>
+      <div class="segmented">${seg('language', 'vi', 'Tiếng Việt', s.language || 'vi')}${seg('language', 'en', 'English', s.language || 'vi')}</div>
+      <div class="row-item clickable" id="ps-shortcuts">${icon('list')}<span class="grow">Phím tắt</span><span class="chev">›</span></div>
+      <div class="row-item clickable" id="ps-export">${icon('download')}<span class="grow">Xuất cài đặt</span><span class="chev">›</span></div>
+      <div class="row-item clickable" id="ps-import">${icon('archive')}<span class="grow">Nhập cài đặt</span><span class="chev">›</span></div>
+      <div class="panel-form">
+        <label class="form-label">Kho lưu trữ GitHub (owner/repo)</label>
+        <input type="text" id="ps-repo" value="${esc(s.updateRepo || '')}" placeholder="owner/repo">
+        <button class="btn" id="ps-update">${icon('refresh')}<span>Kiểm tra cập nhật</span></button>
+      </div>
+    </div>
     <div class="group">
       <div class="group-title">Tài khoản đang mở</div>
       <div class="row-item clickable" id="ps-acc">${icon('settings')}<span class="grow">${esc(acc ? acc.name : 'Chưa có tài khoản')}</span><span class="chev">›</span></div>
@@ -1118,6 +1136,20 @@ function panelSettings(body, acc) {
   body.querySelector('#ps-downloads').onclick = () => window.api.openDownloads();
   body.querySelector('#ps-general').onclick = settingsModal;
   body.querySelector('#ps-about').onclick = aboutModal;
+  body.querySelectorAll('.seg-btn').forEach((b) => b.onclick = async () => {
+    await window.api.saveSettings({ [b.dataset.set]: b.dataset.v });
+    state = await window.api.getState();
+    applyAppearance();
+    renderPanel();
+  });
+  body.querySelector('#ps-shortcuts').onclick = shortcutsModal;
+  body.querySelector('#ps-export').onclick = exportSettings;
+  body.querySelector('#ps-import').onclick = importSettings;
+  body.querySelector('#ps-update').onclick = async () => {
+    const repo = body.querySelector('#ps-repo').value.trim();
+    await window.api.saveSettings({ updateRepo: repo });
+    checkForUpdate(repo);
+  };
 }
 function renderPanel() {
   if (activePanel === 'closed' || !state) return;
@@ -1132,11 +1164,217 @@ function renderPanel() {
   } else if (activePanel === 'downloads') panelDownloads(body);
   else if (activePanel === 'logs') panelLogs(body);
   else if (activePanel === 'settings') panelSettings(body, acc);
+  else if (activePanel === 'dashboard') panelDashboard(body);
+}
+
+
+/* ---- Appearance: theme + language (persisted in settings) ---- */
+function applyAppearance() {
+  const s = (state && state.settings) || {};
+  const theme = s.theme || 'system';
+  const dark = theme === 'dark' ||
+    (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  document.documentElement.dataset.themePref = theme;
+  const tl = $('#theme-label');
+  if (tl) tl.textContent = theme === 'dark' ? 'Tối' : theme === 'light' ? 'Sáng' : 'Hệ thống';
+  const lang = s.language === 'en' ? 'en' : 'vi';
+  const ll = $('#lang-label');
+  if (ll) ll.textContent = lang.toUpperCase();
+  document.body.classList.toggle('collapsed', !!s.sidebarCollapsed);
+  if (window.MuseI18n) window.MuseI18n.setLanguage(lang);
+  reportBounds();
+}
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyAppearance);
+
+/* ---- Dashboard ---- */
+function panelDashboard(body) {
+  const created = state.accounts.filter((a) => a.created);
+  const grants = (state.connectorGrants || []).filter((g) => g.active);
+  const downloads = (state.logs.downloads || []).slice(0, 5);
+  const health = (a) => a.active ? 'Đang hoạt động' : a.warm ? 'Đang mở sẵn' : 'Chưa mở';
+  body.innerHTML = `
+    <div class="group"><div class="group-title">Tài khoản</div>
+      ${created.length ? created.map((a) => `<div class="row-item clickable dash-acc" data-slot="${a.slot}">
+        ${avatarHtml(a)}<span class="grow">${esc(a.name)}
+        <span class="sub" style="display:block">${health(a)}</span></span>
+        <span class="badge ${a.active ? 'ok' : ''}">${a.active ? 'Đang hoạt động' : a.warm ? 'Đang mở sẵn' : 'Chưa mở'}</span>
+      </div>`).join('') : '<div class="row-item"><span class="grow muted-text">Chưa có dữ liệu.</span></div>'}
+    </div>
+    <div class="group"><div class="group-title">Kết nối</div>
+      <div class="row-item"><span class="grow">Kết nối</span><span class="badge">${(state.connectors || []).length}</span></div>
+      <div class="row-item"><span class="grow">Kết nối đang cấp quyền</span><span class="badge ${grants.length ? 'ok' : ''}">${grants.length}</span></div>
+    </div>
+    <div class="group"><div class="group-title">Đội Muse phối hợp</div>
+      <div class="row-item"><span class="grow">Quy trình Đội Muse</span><span class="badge">${(state.workflows || []).length}</span></div>
+      <div class="row-item"><span class="grow">Lịch gửi việc</span><span class="badge">${state.jobs.filter((j) => j.enabled).length}</span></div>
+    </div>
+    <div class="group"><div class="group-title">File đã tải gần đây</div>
+      ${downloads.length ? downloads.map((l) =>
+        `<div class="log"><b>${esc(l.account || '')}</b> — ${esc(l.filename)}<br>${fmtTime(l.time)}</div>`).join('')
+        : '<div class="row-item"><span class="grow muted-text">Chưa có dữ liệu.</span></div>'}
+    </div>`;
+  body.querySelectorAll('.dash-acc').forEach((el) => el.onclick = () =>
+    window.api.openAccount(+el.dataset.slot));
+}
+
+/* ---- Command palette (Ctrl+K) ---- */
+function paletteItems() {
+  const items = [];
+  for (const a of state.accounts) {
+    if (a.created) items.push({ label: a.name, sub: 'Tài khoản', icon: 'users',
+      run: () => window.api.openAccount(a.slot) });
+  }
+  for (const c of state.connectors || []) {
+    items.push({ label: c.name, sub: 'Kết nối', icon: 'plug',
+      run: () => setPanel('connectors') });
+  }
+  const actions = [
+    ['Bảng điều khiển', 'dashboard', () => setPanel('dashboard')],
+    ['Kết nối', 'connectors', () => setPanel('connectors')],
+    ['Đội Muse phối hợp', 'team', () => setPanel('team')],
+    ['Lịch gửi việc', 'jobs', () => setPanel('jobs')],
+    ['File đã tải', 'downloads', () => setPanel('downloads')],
+    ['Nhật ký', 'logs', () => setPanel('logs')],
+    ['Cài đặt', 'settings', () => setPanel('settings')],
+    ['Thêm tài khoản', 'plus', createAccountFlow],
+    ['Sao lưu', 'archive', backupFlow],
+    ['Khôi phục', 'restore', restoreFlow],
+    ['Phím tắt', 'list', shortcutsModal],
+    ['Trang chủ Muse', 'home', () => window.api.nav('home')],
+    ['Tải lại trang', 'refresh', () => window.api.nav('reload')],
+  ];
+  for (const [label, ic, run] of actions) items.push({ label, sub: 'Menu', icon: ic, run });
+  return items;
+}
+function openPalette() {
+  const items = paletteItems();
+  const m = modal(`<h2>Tìm kiếm nhanh</h2>
+    <div class="field"><input type="text" id="pal-q"
+      placeholder="Gõ để tìm tài khoản, kết nối, chức năng…"></div>
+    <div id="pal-list"></div>`);
+  const list = m.querySelector('#pal-list');
+  const q = m.querySelector('#pal-q');
+  const render = () => {
+    const needle = q.value.trim().toLowerCase();
+    const hits = items.filter((i) =>
+      !needle || (i.label + ' ' + i.sub).toLowerCase().includes(needle)).slice(0, 12);
+    list.innerHTML = hits.length ? hits.map((i, idx) =>
+      `<button class="menu-row pal-row" data-i="${idx}">${icon(i.icon)}
+       <span class="grow"><span class="menu-label">${esc(i.label)}</span>
+       <span class="sub">${esc(i.sub)}</span></span></button>`).join('')
+      : '<p class="muted-text">Không tìm thấy kết quả.</p>';
+    list.querySelectorAll('.pal-row').forEach((el) => el.onclick = () => {
+      closeModal();
+      hits[+el.dataset.i].run();
+    });
+  };
+  q.oninput = render;
+  q.onkeydown = (e) => {
+    if (e.key === 'Enter') {
+      const first = list.querySelector('.pal-row');
+      if (first) first.click();
+    }
+  };
+  render();
+  q.focus();
+}
+
+/* ---- Shortcuts, settings export/import, update check ---- */
+function shortcutsModal() {
+  const rows = [
+    ['Ctrl+K', 'Tìm kiếm nhanh'], ['Ctrl+Tab', 'Chuyển tài khoản tiếp theo'],
+    ['Ctrl+F', 'Tìm trong trang'], ['Ctrl+R', 'Tải lại trang'],
+    ['Alt+← / Alt+→', 'Quay lại / Tiến'],
+  ];
+  const m = modal(`<h2>Phím tắt</h2>
+    <div class="group">${rows.map(([k, v]) =>
+      `<div class="row-item"><span class="grow">${v}</span><kbd>${k}</kbd></div>`).join('')}
+    </div>
+    <div class="modal-actions"><button class="btn primary" id="sc-close">Đóng</button></div>`);
+  m.querySelector('#sc-close').onclick = closeModal;
+}
+function exportSettings() {
+  const data = JSON.stringify({ app: 'MuseLEHA', version: state.version,
+    settings: state.settings }, null, 2);
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
+  a.download = 'museleha-settings.json';
+  a.click();
+  URL.revokeObjectURL(a.href);
+  toast('Đã xuất cài đặt.');
+}
+function importSettings() {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'application/json';
+  input.onchange = async () => {
+    try {
+      const parsed = JSON.parse(await input.files[0].text());
+      if (!parsed || typeof parsed.settings !== 'object') throw new Error('bad');
+      await window.api.saveSettings(parsed.settings);
+      state = await window.api.getState();
+      applyAppearance();
+      renderPanel();
+      toast('Đã nhập cài đặt.');
+    } catch (_) { toast('File cài đặt không hợp lệ.', true); }
+  };
+  input.click();
+}
+async function checkForUpdate(repo) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo || '')) {
+    return toast('Nhập owner/repo để kiểm tra cập nhật.', true);
+  }
+  toast('Đang kiểm tra cập nhật…');
+  try {
+    const res = await fetch(`https://api.github.com/repos/${repo}/releases/latest`,
+      { headers: { Accept: 'application/vnd.github+json' } });
+    if (!res.ok) throw new Error(String(res.status));
+    const rel = await res.json();
+    const latest = String(rel.tag_name || '').replace(/^v/, '');
+    if (latest && latest !== state.version) {
+      toast('Có bản mới: ' + latest + ' — ' + (rel.html_url || ''));
+    } else toast('Bạn đang dùng bản mới nhất.');
+  } catch (_) { toast('Không kiểm tra được cập nhật.', true); }
 }
 
 
 /* ---- Wiring ---- */
 $('#btn-add').onclick = createAccountFlow;
+$('#btn-dashboard').onclick = () => setPanel('dashboard');
+$('#btn-palette').onclick = openPalette;
+$('#btn-collapse').onclick = async () => {
+  const collapsed = !document.body.classList.contains('collapsed');
+  await window.api.saveSettings({ sidebarCollapsed: collapsed });
+  state = await window.api.getState();
+  applyAppearance();
+};
+$('#btn-theme').onclick = async () => {
+  const order = ['system', 'light', 'dark'];
+  const cur = (state.settings && state.settings.theme) || 'system';
+  await window.api.saveSettings({ theme: order[(order.indexOf(cur) + 1) % 3] });
+  state = await window.api.getState();
+  applyAppearance();
+};
+$('#btn-lang').onclick = async () => {
+  const next = state.settings && state.settings.language === 'en' ? 'vi' : 'en';
+  await window.api.saveSettings({ language: next });
+  location.reload();
+};
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    openPalette();
+  } else if (e.ctrlKey && e.key === 'Tab') {
+    e.preventDefault();
+    const created = state.accounts.filter((a) => a.created);
+    if (created.length > 1) {
+      const idx = created.findIndex((a) => a.slot === state.activeSlot);
+      const next = created[(idx + (e.shiftKey ? -1 : 1) + created.length) % created.length];
+      window.api.openAccount(next.slot);
+    }
+  }
+});
 $('#btn-menu').onclick = () => setPanel(activePanel === 'closed' ? 'menu' : 'closed');
 $('#panel-close').onclick = () => setPanel('closed');
 $('#panel-back').onclick = () => setPanel('menu');
@@ -1157,7 +1395,7 @@ $('#find-input').addEventListener('keydown', (e) => {
 $('#find-close').onclick = () => { findBar.classList.add('hidden'); window.api.nav('find:'); };
 
 window.api.onEvent((ev) => {
-  if (ev.type === 'state') { state = ev.state; renderStrip(); renderPanel(); }
+  if (ev.type === 'state') { state = ev.state; applyAppearance(); renderStrip(); renderPanel(); }
   else if (ev.type === 'nav-state' && state && ev.slot === state.activeSlot) {
     $('#url-text').textContent = ev.url || 'muse.ai';
     $('#tb-back').disabled = !ev.canBack;
@@ -1175,4 +1413,4 @@ window.api.onEvent((ev) => {
     window.api.getState().then((s) => { state = s; renderPanel(); });
   }
 });
-window.api.getState().then((s) => { state = s; renderStrip(); reportBounds(); });
+window.api.getState().then((s) => { state = s; applyAppearance(); renderStrip(); reportBounds(); });
