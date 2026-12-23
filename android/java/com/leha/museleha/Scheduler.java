@@ -1,7 +1,3 @@
-/*
- * MuseLEHA - Copyright Le Ha
- * SPDX-License-Identifier: Apache-2.0
- */
 package com.leha.museleha;
 
 import android.app.AlarmManager;
@@ -18,7 +14,7 @@ import java.util.Locale;
 /**
  * AlarmManager scheduling for per-account jobs. Exact alarms when the user
  * has granted SCHEDULE_EXACT_ALARM, otherwise inexact allow-while-idle.
- * Missed runs are never silent: within 2h grace they run late ("catch-up run"),
+ * Missed runs are never silent: within 2h grace they run late ("chạy bù"),
  * after that they are marked missed and notified.
  */
 public final class Scheduler {

@@ -11,10 +11,12 @@ const COLORS = ['#0e7c86','#2563eb','#7c3aed','#db2777','#ea580c','#16a34a','#ca
 /* Lucide-style stroke icons, drawn inline so buttons are icon + label. */
 const ICONS = {
   home: '<path d="M4 11l8-7 8 7M6 9.5V20h12V9.5"/>',
+  book: '<path d="M5 4h13a1 1 0 0 1 1 1v15H6a2 2 0 0 1-2-2V4z"/><path d="M4 18a2 2 0 0 1 2-2h13"/>',
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
   download: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>',
   list: '<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>',
   settings: '<circle cx="12" cy="12" r="3.2"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>',
+  grid: '<rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/>',
   plug: '<path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0zM12 17v5"/>',
   users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.2 3.4-5 6.5-5s5.7 1.8 6.5 5M16 5.2a3.5 3.5 0 0 1 0 5.9M17.8 15.3c2 .6 3.3 2.2 3.8 4.7"/>',
   shield: '<path d="M12 3l7 3v5c0 4.8-3 8.4-7 10-4-1.6-7-5.2-7-10V6z"/><path d="M9 12l2 2 4-4.5"/>',
@@ -40,16 +42,7 @@ const icon = (name) =>
   `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ''}</svg>`;
 /* Unified MuseLEHA logo mark: one eight-point spark, teal-to-blue,
    identical in the header, empty state, avatars, About and app icon. */
-const LOGO_MARK = '<svg class="logo-mark" viewBox="0 0 48 48" aria-hidden="true">' +
-  '<path fill="#0E7C86" d="M24 3 L27.4 20.8 L20.6 20.8 Z"/>' +
-  '<path fill="#1299A8" d="M38.8 9.2 L28.7 24.1 L23.9 19.3 Z"/>' +
-  '<path fill="#1B7FB8" d="M45 24 L27.2 27.4 L27.2 20.6 Z"/>' +
-  '<path fill="#2E6FD8" d="M38.8 38.8 L23.9 28.7 L28.7 23.9 Z"/>' +
-  '<path fill="#0E7C86" d="M24 45 L20.6 27.2 L27.4 27.2 Z"/>' +
-  '<path fill="#1299A8" d="M9.2 38.8 L19.3 23.9 L24.1 28.7 Z"/>' +
-  '<path fill="#1B7FB8" d="M3 24 L20.8 20.6 L20.8 27.4 Z"/>' +
-  '<path fill="#2E6FD8" d="M9.2 9.2 L24.1 19.3 L19.3 24.1 Z"/>' +
-  '<circle cx="24" cy="24" r="3.4" fill="#0E7C86"/></svg>';
+const LOGO_MARK = '<img class="logo-mark" src="logo.png" alt="">';
 const ASTERISK = LOGO_MARK;
 function avatarHtml(a, id) {
   return `<span class="avatar" ${id ? `id="${id}"` : ''} ` +
@@ -143,6 +136,18 @@ function persistTabs(slot) {
 function accountStartUrl(a) {
   return a && a.lastUrl && /muse\.ai/i.test(a.lastUrl) ? a.lastUrl : 'https://muse.ai/';
 }
+
+// 1.8.5: Google may still refuse sign-in inside any embedded shell.
+// Never claim a bypass: offer the system browser honestly instead.
+let googleFallbackUrl = '';
+function maybeGoogleFallback(url) {
+  const bar = $('#google-fallback');
+  if (!bar) return;
+  if (/accounts\.google\.com/i.test(url || '')) {
+    googleFallbackUrl = url;
+    bar.classList.remove('hidden');
+  } else bar.classList.add('hidden');
+}
 function ensureTabWebview(slot, tab) {
   const key = slot + ':' + tab.id;
   let wv = webviews.get(key);
@@ -177,6 +182,7 @@ function ensureTabWebview(slot, tab) {
   };
   wv.addEventListener('did-navigate', (e) => {
     onNavigate(e.url);
+    if (isActive()) maybeGoogleFallback(e.url);
     if (isActive()) $('#url-text').textContent = e.url || 'muse.ai';
   });
   wv.addEventListener('did-navigate-in-page', (e) => {
@@ -606,7 +612,7 @@ function ensureAppWebview(app, acc, tab) {
     if (isActive()) $('#url-text').textContent = url;
     persistAppTabs(app, acc);
   };
-  wv.addEventListener('did-navigate', (e) => onNav(e.url));
+  wv.addEventListener('did-navigate', (e) => { onNav(e.url); if (isActive()) maybeGoogleFallback(e.url); });
   wv.addEventListener('did-navigate-in-page', (e) => { if (e.isMainFrame) onNav(e.url); });
   wv.addEventListener('page-title-updated', (e) => {
     const name = TabTitle.chatName(e.title, app.name) ||
@@ -791,7 +797,7 @@ function renderAppStrip() {
     el.className = 'acc-item app-item' + (isActive ? ' active' : '');
     el.title = app.name;
     el.draggable = true;
-    el.innerHTML = `${appIconHtml(app)}<span class="acc-label">${esc(app.name)}</span>`;
+    el.innerHTML = appIconHtml(app); // 1.8.6 icon-only rail, name is the tooltip
     el.onclick = () => openApp(app.id);
     el.oncontextmenu = (e) => { e.preventDefault(); appMenu(e.clientX, e.clientY, app); };
     el.ondragstart = (e) => e.dataTransfer.setData('text/plain', 'app:' + app.id);
@@ -809,25 +815,6 @@ function renderAppStrip() {
       state = await window.api.getState(); renderStrip();
     };
     strip.appendChild(el);
-    if (isActive && app.accounts.length > 1) {
-      for (const acc of app.accounts) {
-        const sub = document.createElement('button');
-        sub.className = 'app-acc-item' +
-          (activeApp.accountId === acc.id ? ' active' : '');
-        sub.innerHTML = `<span class="acc-label">${esc(acc.name)}</span>`;
-        sub.title = acc.name;
-        sub.onclick = () => openApp(app.id, acc.id);
-        sub.oncontextmenu = (e) => {
-          e.preventDefault();
-          showMenu(e.clientX, e.clientY, [
-            ['Mở tài khoản', () => openApp(app.id, acc.id), '', 'external'],
-            ['Đổi tên tài khoản', () => renameAppAccountFlow(app, acc), '', 'edit'],
-            ['Xoá tài khoản', () => deleteAppAccountFlow(app, acc), 'danger', 'trash'],
-          ]);
-        };
-        strip.appendChild(sub);
-      }
-    }
   }
 }
 function appMenu(x, y, app) {
@@ -957,6 +944,29 @@ function appCatalogFlow() {
 function renderStrip() {
   const strip = $('#strip');
   strip.innerHTML = '';
+  const museRail = $('#rail-muse');
+  if (museRail) museRail.classList.toggle('active', !activeApp);
+  const accTitle = $('#acc-col-title');
+  if (activeApp) {
+    const cur = currentApp();
+    if (cur) {
+      if (accTitle) { const n=accTitle.querySelector('#acc-col-name'); if(n)n.textContent=cur.app.name; }
+      for (const acc of cur.app.accounts) {
+        const el = document.createElement('button');
+        el.className = 'acc-item' + (activeApp.accountId === acc.id ? ' active' : '');
+        el.title = acc.name;
+        el.innerHTML = `${appIconHtml(cur.app)}<span class="acc-label">${esc(acc.name)}</span>`;
+        el.onclick = () => openApp(cur.app.id, acc.id);
+        el.oncontextmenu = (e) => { e.preventDefault(); showMenu(e.clientX, e.clientY, [
+          ['Mở tài khoản', () => openApp(cur.app.id, acc.id), '', 'external'],
+          ['Đổi tên tài khoản', () => renameAppAccountFlow(cur.app, acc), '', 'edit'],
+          ['Xoá tài khoản', () => deleteAppAccountFlow(cur.app, acc), 'danger', 'trash']]); };
+        strip.appendChild(el);
+      }
+      renderAppStrip(); syncWebviews(); return;
+    }
+  }
+  if (accTitle) { const n=accTitle.querySelector('#acc-col-name'); if(n)n.textContent='Muse'; }
   const filter = normSearch(sidebarFilter);
   for (const a of state.accounts) {
     if (!a.created) continue;
@@ -1023,7 +1033,7 @@ document.addEventListener('click', (e) => {
 });
 document.addEventListener('mousedown', (e) => {
   if (e.target.closest('#panel, #btn-menu, #btn-dashboard, #ctx-menu, ' +
-      '#modal-root, #find-bar, #connector-overlay, .tab-rename')) return;
+      '#modal-root, #find-bar, #connector-overlay, .tab-rename, .dd-menu, .dd-wrap')) return;
   if (activePanel !== 'closed' ||
       !$('#find-bar').classList.contains('hidden')) closeDrawers();
 }, true);
@@ -1524,10 +1534,18 @@ async function restoreFlow() {
  * content shrinks beside it; the account webview is
  * resized by CSS only, never destroyed or reloaded. */
 let activePanel = 'closed';
+let panelPinned = false;
+function updatePanelPin() {
+  const btn = $('#panel-pin'); if (!btn) return;
+  btn.classList.toggle('pinned', panelPinned);
+  btn.setAttribute('aria-pressed', String(panelPinned));
+  btn.title = panelPinned ? 'Bỏ ghim panel' : 'Ghim panel';
+  btn.setAttribute('aria-label', btn.title);
+}
 const PANEL_TITLES = {
   menu: 'Menu', connectors: 'Kết nối', team: 'Đội Muse phối hợp',
   jobs: 'Lịch gửi việc', downloads: 'Tải về', logs: 'Nhật ký', settings: 'Cài đặt',
-  dashboard: 'Bảng điều khiển',
+  dashboard: 'Bảng điều khiển', library: 'Thư viện chung',
 };
 function setPanel(name) {
   activePanel = name;
@@ -1546,6 +1564,7 @@ function setPanel(name) {
 }
 /* Clicking the same button again closes its panel. */
 function togglePanel(name) {
+  if (panelPinned && activePanel === name) return; // pinned stays open
   setPanel(activePanel === name ? 'closed' : name);
 }
 function closeDrawers() {
@@ -1555,7 +1574,7 @@ function closeDrawers() {
     fb.classList.add('hidden');
     window.api.nav('find:');
   }
-  if (activePanel !== 'closed') setPanel('closed');
+  if (activePanel !== 'closed' && !panelPinned) setPanel('closed');
 }
 function menuRow(iconName, label, sub, id) {
   return `<button class="menu-row" id="${id}">${icon(iconName)}
@@ -1568,16 +1587,15 @@ function panelMenu(body, acc) {
   const gateJobs = state.jobs.filter((j) => j.gate === 'ha').length;
   body.innerHTML = `
     <div class="group"><div class="group-title">Trang</div>
-      ${menuRow('home', 'Trang chủ Muse', acc ? acc.name : 'Chưa có tài khoản', 'm-home')}
-      ${menuRow('refresh', 'Tải lại trang', '', 'm-reload')}
-      ${menuRow('search', 'Tìm trong trang', 'Ctrl+F', 'm-find')}
+      ${menuRow('grid', 'Bảng điều khiển', 'Tổng quan tài khoản · kết nối · Đội Muse', 'm-dashboard')}
       ${menuRow('external', 'Mở bằng trình duyệt', '', 'm-browser')}
     </div>
     <div class="group"><div class="group-title">Kết nối</div>
       ${menuRow('plug', 'Kết nối', (state.connectors || []).length + ' dịch vụ dùng chung' +
         (pending ? ' · ' + pending + ' yêu cầu chờ duyệt' : ''), 'm-connectors')}
+      ${menuRow('book', 'Thư viện chung', 'Kiến thức · phong cách · file dùng chung', 'm-library')}
       ${menuRow('users', 'Đội Muse phối hợp', (state.workflows || []).length + ' quy trình' +
-        (gateJobs ? ' · ' + gateJobs + ' bước Chốt chờ Ha duyệt' : ''), 'm-team')}
+        (gateJobs ? ' · ' + gateJobs + ' bước Chốt chờ duyệt' : ''), 'm-team')}
     </div>
     <div class="group"><div class="group-title">Tự động</div>
       ${menuRow('clock', 'Lịch gửi việc', acc ? acc.name : '', 'm-jobs')}
@@ -1590,22 +1608,16 @@ function panelMenu(body, acc) {
       ${menuRow('restore', 'Khôi phục', '', 'm-restore')}
     </div>
     <div class="group"><div class="group-title">Quản lý</div>
-      ${menuRow('plus', 'Thêm tài khoản', 'Không giới hạn số lượng', 'm-add')}
       ${menuRow('settings', 'Cài đặt chung', '', 'm-settings')}
       ${acc ? menuRow('trash', 'Xoá tài khoản đang mở', acc.name, 'm-delete') : ''}
-      ${menuRow('info', 'Giới thiệu', 'MuseLEHA Desktop ' + state.version + ' · by Le Ha', 'm-about')}
+      ${menuRow('info', 'Giới thiệu', 'MuseLEHA Desktop ' + state.version + '', 'm-about')}
     </div>`;
   const on = (id, fn) => { const el = body.querySelector('#' + id); if (el) el.onclick = fn; };
-  on('m-home', () => window.api.nav('home'));
-  on('m-reload', () => window.api.nav('reload'));
-  on('m-find', () => {
-    $('#find-bar').classList.remove('hidden');
-    $('#find-input').focus();
-    $('#find-input').select();
-  });
   on('m-browser', () => window.api.nav('open-browser'));
   on('m-connectors', () => setPanel('connectors'));
   on('m-team', () => setPanel('team'));
+  on('m-library', () => setPanel('library'));
+  on('m-dashboard', () => setPanel('dashboard'));
   on('m-jobs', () => { if (acc) setPanel('jobs'); else toast('Hãy thêm tài khoản trước.', true); });
   on('m-acc-settings', () => {
     if (acc) accountSettingsModal(acc.slot); else toast('Hãy thêm tài khoản trước.', true);
@@ -1614,7 +1626,6 @@ function panelMenu(body, acc) {
   on('m-downloads', () => setPanel('downloads'));
   on('m-backup', backupFlow);
   on('m-restore', restoreFlow);
-  on('m-add', createAccountFlow);
   on('m-settings', () => setPanel('settings'));
   on('m-delete', () => { if (acc) deleteAccountFlow(acc); });
   on('m-about', aboutModal);
@@ -1622,7 +1633,7 @@ function panelMenu(body, acc) {
 
 function accountOptions(selected, includeHa) {
   let html = includeHa
-    ? `<option value="0" ${!selected ? 'selected' : ''}>Ha tự duyệt</option>` : '';
+    ? `<option value="0" ${!selected ? 'selected' : ''}>Tự duyệt</option>` : '';
   for (const a of state.accounts) {
     if (!a.created) continue;
     html += `<option value="${a.slot}" ${a.slot === selected ? 'selected' : ''}>${esc(a.name)}</option>`;
@@ -1857,8 +1868,8 @@ function workflowForm(body, wf) {
           <div><label class="form-label">Cách nhau (phút)</label>
             <input type="number" id="wf-interval" min="1" max="240" value="${wf ? wf.intervalMinutes : 10}"></div>
         </div>
-        <div class="row-item" style="padding:4px 0"><span class="grow">Chờ Ha duyệt bước Chốt
-          <span class="sub" style="display:block">Bước Chốt chỉ bật khi Ha bấm duyệt</span></span>
+        <div class="row-item" style="padding:4px 0"><span class="grow">Chờ duyệt bước Chốt
+          <span class="sub" style="display:block">Bước Chốt chỉ bật khi bạn bấm duyệt</span></span>
           ${switchHtml('wf-gate', wf ? wf.haGate : true)}</div>
         <button class="btn primary" id="wf-save">${icon('check')}<span>Lưu quy trình</span></button>
         <button class="btn" id="wf-cancel">${icon('x')}<span>Huỷ</span></button>
@@ -1919,7 +1930,7 @@ function pipelineHtml(wf) {
   const statusText = {
     starting: 'Đang khởi động', sending: 'Đang chuyển file + gửi lệnh',
     'waiting-output': 'Đang chờ file kết quả (tự chuyển bước khi có file)',
-    'waiting-approval': 'Chờ Ha duyệt Chốt', 'needs-manual-attach': 'Cần đính kèm thủ công một chạm',
+    'waiting-approval': 'Chờ duyệt Chốt', 'needs-manual-attach': 'Cần đính kèm thủ công một chạm',
     done: 'Hoàn thành', failed: 'Thất bại: ' + (pipe.error || ''),
   }[pipe.status] || pipe.status;
   const stageFiles = wf.stageFiles || {};
@@ -1962,16 +1973,16 @@ function panelTeam(body) {
         ${teamFmtSize(t.size)} · ${esc(t.status)} · ${t.progress || 0}% · ${fmtTime(t.time)}</span></span>
         <span class="badge">${t.progress || 0}%</span></div>`).join('')}
     </div>` : ''}` + `
-    ${gateJobs.length ? `<div class="group"><div class="group-title">Chờ Ha duyệt bước Chốt</div>
+    ${gateJobs.length ? `<div class="group"><div class="group-title">Chờ duyệt bước Chốt</div>
       ${gateJobs.map((j) => `<div class="row-item"><span class="grow">
         <b>${esc(j.workflowName || 'Quy trình')}</b>
         <span class="sub" style="display:block">Chốt final: ${esc(accountName(j.slot))}</span></span>
-        <button class="btn primary mini wf-gate" data-id="${j.id}">${icon('check')}<span>Ha duyệt</span></button>
+        <button class="btn primary mini wf-gate" data-id="${j.id}">${icon('check')}<span>Duyệt</span></button>
       </div>`).join('')}</div>` : ''}
     ${(state.workflows || []).length ? state.workflows.map((wf) => `
     <div class="job">
       <div class="job-top"><div class="job-prompt">${esc(wf.name)}
-        ${wf.haGate ? '<span class="badge">Chờ Ha duyệt Chốt</span>' : ''}</div></div>
+        ${wf.haGate ? '<span class="badge">Chờ duyệt Chốt</span>' : ''}</div></div>
       <div class="job-meta">${esc(wf.task.slice(0, 160))}<br>
         Làm: ${esc(accountName(wf.roles.lam))} · Kiểm chéo: ${esc(accountName(wf.roles.kiem))}
         · Chốt: ${esc(accountName(wf.roles.chot))}<br>
@@ -1986,6 +1997,14 @@ function panelTeam(body) {
         <button class="wf-del" data-id="${wf.id}">${icon('trash')}<span>Xoá</span></button>
       </div>
     </div>`).join('') : '<p class="muted-text">Chưa có quy trình nào.</p>'}
+    <div class="group"><div class="group-title">Mẫu quy trình sẵn — bấm là tạo</div>
+      ${[['Làm – Kiểm – Chốt','Thực hiện nhiệm vụ, kiểm chéo độc lập, chốt bản final.'],
+         ['Nghiên cứu – Tổng hợp','Nghiên cứu nhiều nguồn, tổng hợp thành báo cáo rõ ràng.'],
+         ['Code – Review – Test','Viết code theo module, review, chạy kiểm thử và sửa lỗi.'],
+         ['Thiết kế – Phản biện – Chốt','Đề xuất thiết kế, phản biện điểm yếu, chốt phương án.'],
+         ['Nội dung – Biên tập','Soạn nội dung, biên tập giọng điệu và định dạng, chốt bản đăng.']]
+        .map(([n,d],i) => `<button class="menu-row wf-preset" data-i="${i}">${icon('users')}<span class="grow"><span class="menu-label">${n}</span><span class="sub">${d}</span></span><span class="chev">›</span></button>`).join('')}
+    </div>
     <button class="btn primary" id="wf-add" style="width:100%">${icon('plus')}<span>Thêm quy trình</span></button>
     <div class="group" style="margin-top:14px"><div class="group-title">Nhật ký Đội Muse</div>
       ${(state.logs.team || []).length
@@ -1993,6 +2012,24 @@ function panelTeam(body) {
           `<div class="log"><b>${esc(l.workflow || '')}</b> — ${esc(l.detail || '')}<br>${fmtTime(l.time)}</div>`).join('')
         : '<div class="row-item"><span class="grow muted-text">Chưa chạy quy trình nào.</span></div>'}
     </div>`;
+  body.querySelectorAll('.wf-preset').forEach((b) => b.onclick = async () => {
+    const presets = [
+      ['Làm – Kiểm – Chốt','Thực hiện nhiệm vụ được giao, kiểm chéo độc lập, chốt bản final.'],
+      ['Nghiên cứu – Tổng hợp','Nghiên cứu nhiều nguồn, đối chiếu, tổng hợp thành báo cáo.'],
+      ['Code – Review – Test','Viết code theo module được chia, review chéo, chạy kiểm thử.'],
+      ['Thiết kế – Phản biện – Chốt','Đề xuất thiết kế, phản biện điểm yếu, chốt phương án cuối.'],
+      ['Nội dung – Biên tập','Soạn nội dung, biên tập giọng điệu/định dạng, chốt bản đăng.']];
+    const [name, task] = presets[Number(b.dataset.i)];
+    const slots = created.map((a) => a.slot);
+    if (!slots.length) return toast('Hãy thêm tài khoản Muse trước.', true);
+    const r = await window.api.workflowSave({ name, task,
+      checklist: 'Đúng yêu cầu\nCó bằng chứng/kết quả kiểm chứng\nKhông lỗi hiển thị',
+      roles: { lam: slots[0], kiem: slots[1] || slots[0], chot: slots[2] || slots[0] },
+      rounds: 2, intervalMinutes: 5, haGate: true });
+    if (!r.ok) return toast(r.error, true);
+    state = await window.api.getState(); renderPanel();
+    toast('Đã tạo quy trình mẫu: ' + name);
+  });
   body.querySelector('#wf-add').onclick = () => {
     if (state.accounts.filter((a) => a.created).length < 1) {
       return toast('Hãy thêm tài khoản Muse trước.', true);
@@ -2005,7 +2042,7 @@ function panelTeam(body) {
     state = await window.api.getState();
     renderPanel();
     toast('Pipeline nhanh đã chạy: Làm → Kiểm chéo → Chốt' +
-      (r.gate ? '; bước Chốt chờ Ha duyệt.' : '.'));
+      (r.gate ? '; bước Chốt chờ duyệt.' : '.'));
   });
   body.querySelectorAll('.wf-advance').forEach((b) => b.onclick = async () => {
     const r = await window.api.workflowAdvance(b.dataset.id);
@@ -2063,7 +2100,7 @@ function panelJobs(body, acc) {
     (jobs.length ? jobs.map((j) => `<div class="job">
       <div class="job-top"><div class="job-prompt">${esc(j.prompt)}</div>
       ${switchHtml('', j.enabled).replace('id=""', `class="pjob-on" data-id="${j.id}"`)}</div>
-      <div class="job-meta">${esc(jobMeta(j))}${j.gate === 'ha' ? ' · chờ Ha duyệt bước Chốt' : ''}</div>
+      <div class="job-meta">${esc(jobMeta(j))}${j.gate === 'ha' ? ' · chờ duyệt bước Chốt' : ''}</div>
       <div class="job-btns">
         <button class="pjob-run" data-id="${j.id}">${icon('send')}<span>Gửi ngay</span></button>
         <button class="pjob-edit" data-id="${j.id}">${icon('edit')}<span>Sửa</span></button>
@@ -2135,9 +2172,14 @@ function panelSettings(body, acc) {
         <label class="form-label">Tài khoản giữ mở sẵn (hiệu năng)</label>
         <input type="number" id="ps-warm" min="1" max="50" value="${s.warmLimit || 3}">
       </div>
+      <div class="row-item"><span class="grow">Phím Enter<span class="sub" style="display:block">Shift+Enter làm ngược lại</span></span>
+        ${switchHtml('ps-enter-send', s.enterToSend !== false)}</div>
+      <div class="job-meta" id="ps-enter-label">${s.enterToSend !== false ? 'Enter = Gửi · Shift+Enter = Xuống hàng' : 'Enter = Xuống hàng · Shift+Enter = Gửi'}</div>
       <div class="row-item"><span class="grow">Tỷ lệ giao diện</span></div>
       <div class="segmented">${[80, 90, 100, 110, 125, 150].map((v) =>
         `<button class="seg-btn ${Number(s.uiScale || 100) === v ? 'on' : ''}" data-set="uiScale" data-v="${v}">${v}%</button>`).join('')}</div>
+      <div class="row-item"><span class="grow">Tăng tốc phần cứng<span class="sub" style="display:block">Tắt nếu app chụp màn hình (Voxtex) chụp bị đen — khởi động lại app để áp dụng</span></span>
+        ${switchHtml('ps-hwaccel', s.hardwareAcceleration !== false)}</div>
       <div class="row-item clickable" id="ps-shortcuts">${icon('list')}<span class="grow">Phím tắt</span><span class="chev">›</span></div>
       <div class="row-item clickable" id="ps-export">${icon('download')}<span class="grow">Xuất cài đặt</span><span class="chev">›</span></div>
       <div class="row-item clickable" id="ps-import">${icon('archive')}<span class="grow">Nhập cài đặt</span><span class="chev">›</span></div>
@@ -2242,6 +2284,15 @@ function panelSettings(body, acc) {
     applyAppearance();
     renderPanel();
   });
+  body.querySelector('#ps-enter-send').onchange = async (e) => {
+    await window.api.saveSettings({ enterToSend: e.target.checked });
+    state = await window.api.getState(); renderPanel();
+    toast(e.target.checked ? 'Enter = Gửi' : 'Enter = Xuống hàng');
+  };
+  body.querySelector('#ps-hwaccel').onchange = async (e) => {
+    await window.api.saveSettings({ hardwareAcceleration: e.target.checked });
+    toast('Đã lưu. Khởi động lại app để áp dụng tăng tốc phần cứng.');
+  };
   body.querySelector('#ps-shortcuts').onclick = shortcutsModal;
   body.querySelector('#ps-export').onclick = exportSettings;
   body.querySelector('#ps-import').onclick = importSettings;
@@ -2251,6 +2302,109 @@ function panelSettings(body, acc) {
     checkForUpdate(repo);
   };
 }
+
+/* ---- Shared library: knowledge + style for every Muse ---- */
+function panelLibrary(body) {
+  const lib = state.library || { version: 0, approvalGate: true, style: {}, items: [], pending: [], history: [], synced: {} };
+  const created = state.accounts.filter((a) => a.created);
+  const typeLabel = { note: 'Ghi chú', doc: 'Tài liệu', code: 'Code', image: 'Ảnh', file: 'File',
+    sheet: 'Bảng tính', pdf: 'PDF', link: 'Liên kết', prompt: 'Prompt', style: 'Phong cách' };
+  body.innerHTML = `
+    <p class="muted-text">Cập nhật một lần, app gửi gói ngữ cảnh (context pack) cho từng Muse khi giao việc / mở chat mới. App không ghi trực tiếp vào bộ nhớ riêng của từng tài khoản Muse.</p>
+    <div class="group"><div class="group-title">Phiên bản ${lib.version} · Cổng duyệt ${lib.approvalGate ? 'bật' : 'tắt'}</div>
+      <label class="row-item"><span class="grow">Duyệt trước khi đồng bộ<span class="sub" style="display:block">Xem trước, Duyệt/Từ chối, quay lại bản cũ</span></span>
+      <input type="checkbox" id="lib-gate" ${lib.approvalGate ? 'checked' : ''}></label>
+    </div>
+    ${(lib.pending || []).length ? `<div class="group"><div class="group-title">Chờ duyệt (${lib.pending.length})</div>
+      ${lib.pending.map((x) => `<div class="job"><div class="job-prompt">${esc(x.note)}</div>
+        <div class="job-meta">Từ: ${esc(x.from)} · ${fmtTime(x.time)} · ${(x.snapshot.items || []).length} mục · giọng: ${esc((x.snapshot.style || {}).tone || '')}</div>
+        <div class="job-btns"><button class="lib-approve" data-id="${x.id}">${icon('check')}<span>Duyệt</span></button>
+        <button class="lib-reject" data-id="${x.id}">${icon('trash')}<span>Từ chối</span></button></div></div>`).join('')}</div>` : ''}
+    <div class="group"><div class="group-title">Phong cách chung</div><div class="panel-form">
+      ${[['tone','Giọng điệu'],['format','Định dạng'],['taste','Gu thiết kế'],['dos','Nên làm'],['donts','Không nên']]
+        .map(([k,l]) => `<label class="form-label">${l}</label><input id="lib-style-${k}" value="${esc(lib.style[k] || '')}">`).join('')}
+    </div></div>
+    <div class="group"><div class="group-title">Thêm nội dung</div><div class="panel-form">
+      <label class="form-label">Loại</label>
+      <select id="lib-type">${Object.entries(typeLabel).map(([k,v]) => `<option value="${k}">${v}</option>`).join('')}</select>
+      <label class="form-label">Tiêu đề</label><input id="lib-title">
+      <label class="form-label">Nội dung / liên kết / đường dẫn file</label><textarea id="lib-content" rows="3"></textarea>
+      <label class="form-label">Thẻ (tags)</label><input id="lib-tags" placeholder="vd: thương hiệu, code, mẫu">
+      <button class="btn primary" id="lib-add">${icon('plus')}<span>Thêm vào thư viện</span></button>
+    </div></div>
+    <div class="group"><div class="group-title">Nội dung (${(lib.items || []).length})</div>
+      <input id="lib-search" placeholder="Tìm theo tiêu đề / thẻ…">
+      <div id="lib-items">${(lib.items || []).map((it, i) => `
+        <div class="job lib-item" data-search="${esc((it.title + ' ' + (it.tags || '')).toLowerCase())}">
+          <div class="job-prompt">[${esc(typeLabel[it.type] || it.type)}] ${esc(it.title)}</div>
+          ${it.type === 'image' && it.path ? `<img class="lib-thumb" src="file://${esc(it.path)}" alt="">` : ''}
+          ${it.type === 'code' ? `<pre class="lib-code">${esc((it.content || '').slice(0, 600))}</pre>`
+            : `<div class="job-meta">${esc((it.content || it.url || it.path || '').slice(0, 240))}${it.tags ? ' · #' + esc(it.tags) : ''}</div>`}
+          <div class="job-btns"><button class="lib-del" data-i="${i}">${icon('trash')}<span>Xoá</span></button></div>
+        </div>`).join('') || '<p class="muted-text">Chưa có nội dung.</p>'}
+      </div>
+    </div>
+    <div class="group"><div class="group-title">Đồng bộ cho Muse</div>
+      ${created.map((a) => `<label class="row-item"><input type="checkbox" class="lib-sync-acc" value="${a.slot}" checked>
+        <span class="grow">${esc(a.name || ('Tài khoản ' + a.slot))}</span>
+        <span class="badge">${(lib.synced || {})[a.slot] === lib.version ? 'Đã đồng bộ v' + lib.version : 'Chưa đồng bộ' + ((lib.synced || {})[a.slot] ? ' (v' + lib.synced[a.slot] + ')' : '')}</span></label>`).join('')}
+      <button class="btn primary" id="lib-sync" style="width:100%">${icon('send')}<span>Gửi gói ngữ cảnh v${lib.version}</span></button>
+    </div>
+    ${(lib.history || []).length ? `<div class="group"><div class="group-title">Lịch sử phiên bản</div>
+      ${lib.history.map((h) => `<div class="row-item"><span class="grow">v${h.version} · ${esc(h.note || '')}<span class="sub" style="display:block">${fmtTime(h.time)}</span></span>
+        <button class="btn mini lib-rollback" data-v="${h.version}">Quay lại</button></div>`).join('')}</div>` : ''}`;
+  const collect = (items) => ({
+    style: Object.fromEntries(['tone','format','taste','dos','donts']
+      .map((k) => [k, body.querySelector('#lib-style-' + k).value.trim()])),
+    items });
+  const propose = async (items, note) => {
+    const r = await window.api.libraryPropose({ ...collect(items), note, from: userNameSafe() });
+    toast(r.pending ? 'Đã gửi chờ duyệt — chưa đồng bộ.' : 'Đã cập nhật thư viện v' + r.version + '.');
+    state = await window.api.getState(); renderPanel();
+  };
+  body.querySelector('#lib-gate').onchange = async (e) => {
+    await window.api.libraryGate(e.target.checked);
+    state = await window.api.getState(); renderPanel();
+  };
+  body.querySelector('#lib-add').onclick = () => {
+    const title = body.querySelector('#lib-title').value.trim();
+    if (!title) return toast('Nhập tiêu đề.', true);
+    const type = body.querySelector('#lib-type').value;
+    const content = body.querySelector('#lib-content').value.trim();
+    const item = { type, title, tags: body.querySelector('#lib-tags').value.trim(),
+      content, url: /^https?:/i.test(content) ? content : '',
+      path: /^[a-zA-Z]:\\|^\//.test(content) ? content : '' };
+    propose([...(lib.items || []), item], 'Thêm: ' + title);
+  };
+  body.querySelectorAll('.lib-del').forEach((b) => b.onclick = () =>
+    propose((lib.items || []).filter((_, i) => i !== Number(b.dataset.i)), 'Xoá nội dung'));
+  body.querySelectorAll('.lib-approve').forEach((b) => b.onclick = async () => {
+    await window.api.libraryDecide(b.dataset.id, true);
+    state = await window.api.getState(); renderPanel(); toast('Đã duyệt phiên bản mới.');
+  });
+  body.querySelectorAll('.lib-reject').forEach((b) => b.onclick = async () => {
+    await window.api.libraryDecide(b.dataset.id, false);
+    state = await window.api.getState(); renderPanel(); toast('Đã từ chối đề xuất.');
+  });
+  body.querySelectorAll('.lib-rollback').forEach((b) => b.onclick = async () => {
+    await window.api.libraryRollback(Number(b.dataset.v));
+    state = await window.api.getState(); renderPanel(); toast('Đã quay lại phiên bản cũ.');
+  });
+  const search = body.querySelector('#lib-search');
+  if (search) search.oninput = () => body.querySelectorAll('.lib-item').forEach((el) =>
+    el.style.display = el.dataset.search.includes(search.value.toLowerCase()) ? '' : 'none');
+  body.querySelector('#lib-sync').onclick = async () => {
+    const slots = [...body.querySelectorAll('.lib-sync-acc:checked')].map((x) => Number(x.value));
+    if (!slots.length) return toast('Chọn ít nhất một Muse.', true);
+    const r = await window.api.librarySync(slots);
+    toast(r.ok ? 'Đã gửi gói ngữ cảnh v' + r.version + '.' : 'Một số Muse chưa nhận được: ' + (r.results || []).filter((x) => !x.ok).map((x) => x.error).join('; '), !r.ok);
+    state = await window.api.getState(); renderPanel();
+  };
+}
+function userNameSafe() {
+  return (state && state.settings && state.settings.userDisplayName) || 'Bạn';
+}
+
 function renderPanel() {
   if (activePanel === 'closed' || !state) return;
   const body = $('#panel-body');
@@ -2258,6 +2412,7 @@ function renderPanel() {
   if (activePanel === 'menu') panelMenu(body, acc);
   else if (activePanel === 'connectors') panelConnectors(body);
   else if (activePanel === 'team') panelTeam(body);
+  else if (activePanel === 'library') panelLibrary(body);
   else if (activePanel === 'jobs') {
     if (acc) panelJobs(body, acc);
     else body.innerHTML = '<p class="muted-text">Hãy thêm tài khoản trước.</p>';
@@ -2282,6 +2437,8 @@ function applyAppearance() {
   const ll = $('#lang-label');
   if (ll) ll.textContent = lang.toUpperCase();
   document.body.classList.toggle('collapsed', !!s.sidebarCollapsed);
+  panelPinned = !!s.panelPinned; updatePanelPin();
+  if (typeof updateCollapseToggle === 'function') updateCollapseToggle();
   document.body.classList.toggle('collapsed-grid', s.collapsedLayout === 'grid');
   const layoutLabel = $('#layout-label');
   if (layoutLabel) layoutLabel.textContent =
@@ -2321,11 +2478,16 @@ function panelDashboard(body) {
     </div>
     <div class="group"><div class="group-title">File đã tải gần đây</div>
       ${downloads.length ? downloads.map((l) =>
-        `<div class="log"><b>${esc(l.account || '')}</b> — ${esc(l.filename)}<br>${fmtTime(l.time)}</div>`).join('')
+        `<div class="dash-dl">${icon('download')}<span class="dash-dl-main">
+          <span class="dash-dl-name" title="${esc(l.filename || '')}">${esc(l.filename || '')}</span>
+          <span class="sub">${esc(l.account || '')}${l.size ? ' · ' + teamFmtSize(l.size) : ''} · ${fmtTime(l.time)}</span></span>
+          <button class="btn mini dash-dl-open">Mở thư mục</button></div>`).join('')
         : '<div class="row-item"><span class="grow muted-text">Chưa có dữ liệu.</span></div>'}
     </div>`;
   body.querySelectorAll('.dash-acc').forEach((el) => el.onclick = () =>
     window.api.openAccount(+el.dataset.slot));
+  body.querySelectorAll('.dash-dl-open').forEach((el) => el.onclick = () =>
+    window.api.openDownloads());
 }
 
 /* ---- Command palette (Ctrl+K) ---- */
@@ -2457,24 +2619,23 @@ $('#side-filter').addEventListener('input', (e) => {
   sidebarFilter = e.target.value;
   renderStrip();
 });
-$('#btn-layout').onclick = async () => {
-  const next = state.settings.collapsedLayout === 'grid' ? 'single' : 'grid';
-  await window.api.saveSettings({ collapsedLayout: next });
-  state = await window.api.getState();
-  applyAppearance();
-};
-$('#btn-dashboard').onclick = () => togglePanel('dashboard');
-$('#btn-palette').onclick = () => {
-  if ($('#modal-root').innerHTML) closeModal(); else openPalette();
-};
-$('#btn-collapse').onclick = async () => {
+async function toggleAccountColumn() {
   const collapsed = !document.body.classList.contains('collapsed');
+  document.body.classList.toggle('collapsed', collapsed);
+  updateCollapseToggle();
   await window.api.saveSettings({ sidebarCollapsed: collapsed });
   state = await window.api.getState();
-  applyAppearance();
-  reportBounds();
-  setTimeout(reportBounds, 60);
-};
+  applyAppearance(); updateCollapseToggle();
+  reportBounds(); setTimeout(reportBounds, 60);
+}
+function updateCollapseToggle() {
+  const btn = $('#btn-collapse'); if (!btn) return;
+  const collapsed = document.body.classList.contains('collapsed');
+  btn.title = collapsed ? 'Mở cột tài khoản (Ctrl+B)' : 'Thu gọn cột tài khoản (Ctrl+B)';
+  btn.setAttribute('aria-label', btn.title);
+  btn.setAttribute('aria-expanded', String(!collapsed));
+}
+$('#btn-collapse').onclick = toggleAccountColumn;
 $('#btn-theme').onclick = async () => {
   const order = ['system', 'light', 'dark'];
   const cur = (state.settings && state.settings.theme) || 'system';
@@ -2500,6 +2661,10 @@ document.addEventListener('keydown', (e) => {
         !$('#find-bar').classList.contains('hidden')) {
       closeDrawers();
     }
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+    e.preventDefault(); openFindBar();
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
+    e.preventDefault(); toggleAccountColumn();
   } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault();
     if ($('#modal-root').innerHTML) closeModal(); else openPalette();
@@ -2520,8 +2685,17 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault(); cycleTab(e.shiftKey);
   }
 });
+function openFindBar() {
+  $('#find-bar').classList.remove('hidden');
+  $('#find-input').focus(); $('#find-input').select();
+}
+$('#tb-find').onclick = openFindBar;
 $('#btn-menu').onclick = () => togglePanel('menu');
 $('#panel-close').onclick = () => setPanel('closed');
+$('#panel-pin').onclick = async () => {
+  panelPinned = !panelPinned; updatePanelPin();
+  await window.api.saveSettings({ panelPinned });
+};
 $('#panel-back').onclick = () => setPanel('menu');
 $('#empty-add').onclick = createAccountFlow;
 $('#tb-back').onclick = () => {
@@ -2552,6 +2726,14 @@ $('#tb-browser').onclick = () => {
   if (wv) { const a = document.createElement('a'); a.href = wv.getURL(); a.target = '_blank'; a.click(); }
   else window.api.nav('open-browser');
 };
+const gBtn = $('#btn-google-browser');
+if (gBtn) gBtn.onclick = () => {
+  const wv = activeApp && activeAppWebview();
+  const url = googleFallbackUrl || (wv && wv.getURL()) || 'https://mail.google.com/';
+  const a = document.createElement('a'); a.href = url; a.target = '_blank'; a.click();
+};
+const gHide = $('#btn-google-hide');
+if (gHide) gHide.onclick = () => $('#google-fallback').classList.add('hidden');
 $('#tb-zoom-in').onclick = () => zoomStep(1);
 $('#tb-zoom-out').onclick = () => zoomStep(-1);
 $('#tb-zoom-label').onclick = () => {
@@ -2610,6 +2792,7 @@ window.api.onEvent((ev) => {
     }
   }
   else if (ev.type === 'page-click') closeDrawers();
+  else if (ev.type === 'window-state') setMaximizedIcon(ev.maximized);
   else if (ev.type === 'palette-open') openPalette();
   else if (ev.type === 'zoom-step') zoomStep(ev.dir);
   else if (ev.type === 'zoom-reset') {
@@ -2636,15 +2819,43 @@ window.api.onEvent((ev) => {
   }
 });
 $('#tab-add').onclick = () => newTab();
+// Poll EVERY account/app webview (hidden/background included) so tab
+// names follow the conversation name everywhere, not only the
+// account currently on screen. Custom rename always wins.
 setInterval(() => {
-  if (!state || !state.activeSlot) return;
-  const slot = state.activeSlot;
-  const ts = tabsOf(slot);
-  for (const tab of ts.tabs) {
-    const wv = webviews.get(slot + ':' + tab.id);
-    if (wv) extractTabName(slot, tab, wv);
+  if (!state) return;
+  for (const a of state.accounts || []) {
+    if (!a.created) continue;
+    for (const tab of tabsOf(a.slot).tabs) {
+      const wv = webviews.get(a.slot + ':' + tab.id);
+      if (wv) extractTabName(a.slot, tab, wv);
+    }
+  }
+  for (const app of state.apps || []) {
+    for (const acc of app.accounts || []) {
+      for (const tab of appTabsOf(app, acc).tabs) {
+        const wv = appWebviews.get(app.id + ':' + acc.id + ':' + tab.id);
+        if (wv && wv.executeJavaScript) {
+          wv.executeJavaScript(EXTRACT_NAME_JS).then((name) => {
+            const clean = TabTitle.chatName(name, app.name) || TabTitle.cleanName(name);
+            if (clean && clean !== tab.autoTitle) {
+              tab.autoTitle = clean;
+              if (activeApp && activeApp.appId === app.id) renderTabs();
+              persistAppTabs(app, acc);
+            }
+          }).catch(() => {});
+        }
+      }
+    }
   }
 }, 2500);
+// Spellcheck permanently off in the shell UI too.
+(function noSpellcheck() {
+  const kill = () => document.querySelectorAll('textarea, input, [contenteditable]')
+    .forEach((el) => el.setAttribute('spellcheck', 'false'));
+  kill();
+  new MutationObserver(kill).observe(document.body, { childList: true, subtree: true });
+})();
 $('#connector-close').onclick = closeConnectorOverlay;
 $('#connector-reload').onclick = () => { if (connectorView) try { connectorView.reload(); } catch (_) {} };
 /* Windows Snap / narrow widths: auto-collapse the sidebar below
@@ -2655,3 +2866,308 @@ const applySnap = () => document.body.classList.toggle('auto-collapsed', snapQue
 snapQuery.addEventListener('change', applySnap);
 applySnap();
 window.api.getState().then((s) => { state = s; applyAppearance(); renderStrip(); });
+
+/* ---- 1.8.5: custom Master UI dropdowns (zero native <select>) ----
+ * Every native select is hidden and replaced by a rounded button +
+ * card menu: icon, label, check on the selected row, hover, dark/
+ * light via theme vars, arrows/Enter/Esc keyboard, click-outside
+ * close. The hidden select stays the source of truth, so existing
+ * value reads and onchange handlers keep working unchanged. */
+(function customDropdowns() {
+  const CHEV = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>';
+  const CHECK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+  let openMenu = null;
+  function closeMenu() {
+    if (openMenu) { openMenu.menu.remove(); openMenu.btn.setAttribute('aria-expanded', 'false'); openMenu = null; }
+  }
+  document.addEventListener('click', (e) => {
+    if (openMenu && !openMenu.wrap.contains(e.target) && !openMenu.menu.contains(e.target)) closeMenu();
+  }, true);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); }, true);
+  window.addEventListener('resize', closeMenu);
+  function labelOf(sel) {
+    const o = sel.options[sel.selectedIndex];
+    return o ? o.textContent.trim() : '';
+  }
+  function enhance(sel) {
+    if (sel.dataset.ddDone) return;
+    sel.dataset.ddDone = '1';
+    const wrap = document.createElement('span');
+    wrap.className = 'dd-wrap';
+    sel.parentNode.insertBefore(wrap, sel);
+    wrap.appendChild(sel);
+    sel.classList.add('dd-native');
+    sel.setAttribute('aria-hidden', 'true');
+    sel.tabIndex = -1;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'dd-btn';
+    btn.setAttribute('aria-haspopup', 'listbox');
+    btn.setAttribute('aria-expanded', 'false');
+    if (sel.id) btn.dataset.for = sel.id;
+    const sync = () => {
+      btn.innerHTML = '<span class="dd-label"></span>' + CHEV;
+      btn.querySelector('.dd-label').textContent = labelOf(sel);
+      btn.disabled = sel.disabled;
+    };
+    sync();
+    wrap.appendChild(btn);
+    sel.addEventListener('change', sync);
+    new MutationObserver(sync).observe(sel, { childList: true, subtree: true, attributes: true });
+    function choose(value) {
+      if (sel.value !== value) {
+        sel.value = value;
+        sel.dispatchEvent(new Event('input', { bubbles: true }));
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      sync(); closeMenu(); btn.focus();
+    }
+    function open() {
+      closeMenu();
+      const menu = document.createElement('div');
+      menu.className = 'dd-menu';
+      menu.setAttribute('role', 'listbox');
+      [...sel.options].forEach((o) => {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'dd-row' + (o.value === sel.value ? ' selected' : '');
+        row.setAttribute('role', 'option');
+        row.setAttribute('aria-selected', o.value === sel.value ? 'true' : 'false');
+        row.disabled = o.disabled;
+        row.innerHTML = '<span class="dd-row-label"></span><span class="dd-check">' +
+          (o.value === sel.value ? CHECK : '') + '</span>';
+        row.querySelector('.dd-row-label').textContent = o.textContent.trim();
+        row.onclick = () => choose(o.value);
+        menu.appendChild(row);
+      });
+      document.body.appendChild(menu);
+      const r = btn.getBoundingClientRect();
+      menu.style.minWidth = Math.max(r.width, 180) + 'px';
+      menu.style.left = Math.min(r.left, innerWidth - menu.offsetWidth - 8) + 'px';
+      const below = innerHeight - r.bottom;
+      menu.style.top = (below > menu.offsetHeight + 12 || below > r.top
+        ? r.bottom + 6 : r.top - menu.offsetHeight - 6) + 'px';
+      btn.setAttribute('aria-expanded', 'true');
+      openMenu = { menu, btn, wrap };
+      const rows = [...menu.querySelectorAll('.dd-row:not(:disabled)')];
+      let idx = Math.max(0, rows.findIndex((x) => x.classList.contains('selected')));
+      const paint = () => rows.forEach((x, i) => x.classList.toggle('active', i === idx));
+      paint();
+      menu.tabIndex = -1; menu.focus();
+      menu.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown') { e.preventDefault(); idx = Math.min(rows.length - 1, idx + 1); paint(); rows[idx].scrollIntoView({ block: 'nearest' }); }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); idx = Math.max(0, idx - 1); paint(); rows[idx].scrollIntoView({ block: 'nearest' }); }
+        else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); rows[idx].click(); }
+        else if (e.key === 'Escape') { e.preventDefault(); closeMenu(); btn.focus(); }
+        else if (e.key === 'Tab') closeMenu();
+      });
+    }
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      if (openMenu && openMenu.btn === btn) closeMenu(); else open();
+    };
+    btn.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); }
+    });
+  }
+  function sweep(root) {
+    (root.querySelectorAll ? root.querySelectorAll('select:not([data-dd-done])') : [])
+      .forEach(enhance);
+  }
+  sweep(document);
+  new MutationObserver((muts) => {
+    for (const m of muts) for (const n of m.addedNodes) {
+      if (n.nodeType !== 1) continue;
+      if (n.tagName === 'SELECT') enhance(n); else sweep(n);
+    }
+  }).observe(document.body, { childList: true, subtree: true });
+})();
+
+/* ---- 1.8.5: right Team drawer — direct talk + file/product exchange ----
+ * Two coordination modes: "Bạn điều phối" (you assign/files/approve
+ * the whole team) and "Muse chính điều phối" (you talk only to the
+ * main Muse, it assigns/collects/reports). Mode + display name
+ * persist in settings; default display name is the generic "Bạn". */
+(function teamDrawer() {
+  const drawer = $('#team-drawer');
+  if (!drawer) return;
+  let files = [];
+  const mode = () => (state && state.settings && state.settings.teamMode) || 'user';
+  const userName = () => (state && state.settings && state.settings.userDisplayName) || 'Bạn';
+  function renderTeamDrawer() {
+    const m = mode();
+    $('#team-mode-user').classList.toggle('on', m === 'user');
+    $('#team-mode-main').classList.toggle('on', m === 'main');
+    const nameEl = $('#team-user-name');
+    if (document.activeElement !== nameEl) nameEl.value = userName();
+    $('#team-user-avatar').textContent = (userName()[0] || 'B').toUpperCase();
+    const created = state ? state.accounts.filter((a) => a.created) : [];
+    const target = $('#team-target');
+    const prev = target.value;
+    const mainSlot = state && state.mainApproverSlot;
+    target.innerHTML = (m === 'main'
+      ? `<option value="${mainSlot || (created[0] && created[0].slot) || ''}">Muse chính${mainSlot ? ': ' + esc(accountName(mainSlot)) : ''}</option>`
+      : `<option value="all">Tất cả Muse</option>` +
+        created.map((a) => `<option value="${a.slot}">${esc(a.name || ('Tài khoản ' + a.slot))}</option>`).join('') +
+        (state.apps || []).flatMap((app) => (app.accounts || []).map((acc) =>
+          `<option value="app:${app.id}:${acc.id}">${esc(app.name)} · ${esc(acc.name)}</option>`)).join(''));
+    if ([...target.options].some((o) => o.value === prev)) target.value = prev;
+    const wfs = (state && state.workflows) || [];
+    $('#team-pipeline').innerHTML = wfs.length
+      ? wfs.map((wf) => `<div class="team-pipe"><b>${esc(wf.name)}</b><span>Làm: ${esc(accountName(wf.roles.lam))} · Kiểm: ${esc(accountName(wf.roles.kiem))} · Chốt: ${esc(accountName(wf.roles.chot))}</span>${wf.pipeline ? `<span class="badge">${esc(wf.pipeline.status || '')}</span>` : ''}</div>`).join('')
+      : '<div class="team-pipe"><span>Chưa có quy trình — giao việc trực tiếp bên dưới.</span></div>';
+    const feed = [];
+    for (const t of (state && state.teamTransfers) || []) feed.push({ time: t.time, html:
+      `<div class="team-card"><b>${esc(t.name || 'File')}</b><span>${esc(accountName(t.fromSlot) || 'Hệ thống')} → ${esc(accountName(t.toSlot) || '')} · ${teamFmtSize(t.size)} · ${esc(t.status)} ${t.progress || 0}%</span>
+       <div class="team-card-btns"><button class="btn mini team-approve">Duyệt</button><button class="btn mini team-reject">Từ chối</button><button class="btn mini" onclick="window.api.openDownloads()">Mở thư mục tải</button></div></div>` });
+    for (const l of (state && state.logs.team) || []) feed.push({ time: l.time, html:
+      `<div class="team-msg"><b>${esc(l.workflow || 'Đội Muse')}</b><span>${esc(l.detail || '')}</span><small>${fmtTime(l.time)}</small></div>` });
+    feed.sort((a, b) => b.time - a.time);
+    $('#team-feed').innerHTML = feed.length ? feed.slice(0, 40).map((f) => f.html).join('')
+      : '<div class="team-msg"><span>Chưa có trao đổi nào.</span></div>';
+    drawer.querySelectorAll('.team-approve,.team-reject').forEach((b) => {
+      b.onclick = () => { b.closest('.team-card').style.opacity = b.classList.contains('team-approve') ? '1' : '.45';
+        toast(b.classList.contains('team-approve') ? 'Đã duyệt sản phẩm.' : 'Đã từ chối sản phẩm.'); };
+    });
+  }
+  window.__renderTeamDrawer = renderTeamDrawer;
+  function toggle(force) {
+    const show = force !== undefined ? force : drawer.classList.contains('hidden');
+    drawer.classList.toggle('hidden', !show);
+    if (show) renderTeamDrawer();
+  }
+  $('#btn-team-drawer').onclick = (e) => { e.stopPropagation(); toggle(); };
+  $('#team-close').onclick = () => toggle(false);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') toggle(false); });
+  document.addEventListener('click', (e) => {
+    if (!drawer.classList.contains('hidden') && !drawer.contains(e.target) &&
+        !e.target.closest('.dd-menu, .dd-wrap') &&
+        e.target.id !== 'btn-team-drawer' && !$('#btn-team-drawer').contains(e.target)) toggle(false);
+  }, true);
+  async function setMode(m) {
+    if (state) { state.settings.teamMode = m; await window.api.saveSettings({ teamMode: m }); }
+    renderTeamDrawer();
+  }
+  $('#team-mode-user').onclick = () => setMode('user');
+  $('#team-mode-main').onclick = () => setMode('main');
+  $('#team-user-name').addEventListener('change', async (e) => {
+    const v = e.target.value.trim() || 'Bạn';
+    if (state) { state.settings.userDisplayName = v; await window.api.saveSettings({ userDisplayName: v }); }
+    renderTeamDrawer();
+  });
+  function addFiles(list) {
+    for (const f of list) files.push(f);
+    $('#team-previews').innerHTML = files.map((f, i) =>
+      f.type && f.type.startsWith('image/')
+        ? `<span class="team-thumb"><img src="${URL.createObjectURL(f)}" alt=""><small>${esc(f.name)}</small></span>`
+        : `<span class="team-thumb file"><small>${esc(f.name)}</small></span>`).join('');
+  }
+  $('#team-files').addEventListener('change', (e) => addFiles([...e.target.files]));
+  const drop = $('#team-drop');
+  drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); addFiles([...e.dataTransfer.files]); });
+  drawer.addEventListener('paste', (e) => {
+    const fs2 = [...(e.clipboardData.files || [])];
+    if (fs2.length) addFiles(fs2);
+  });
+  $('#team-send-now').onclick = async () => {
+    const msg = $('#team-msg').value.trim();
+    if (!msg && !files.length) return toast('Nhập nội dung hoặc đính kèm file.', true);
+    const paths = files.map((f) => window.api.pathForFile(f)).filter(Boolean);
+    const tv = $('#team-target').value;
+    const r = await window.api.teamSendPaths({
+      paths, message: msg, all: tv === 'all',
+      targets: tv === 'all' || tv.startsWith('app:') ? [] : [Number(tv)],
+      appTargets: tv.startsWith('app:') ? [tv.slice(4)] : [],
+    });
+    if (!r.ok) return toast(r.error || 'Không gửi được.', true);
+    toast(paths.length ? 'Đã đính kèm vào ô soạn tin của Muse nhận.' : 'Đã giao việc.');
+    files = []; $('#team-previews').innerHTML = ''; $('#team-msg').value = '';
+    state = await window.api.getState(); renderTeamDrawer();
+  };
+  // Resizable width (drag left edge), persisted locally.
+  const savedW = Number(localStorage.getItem('teamDrawerWidth')) || 380;
+  drawer.style.width = Math.min(640, Math.max(300, savedW)) + 'px';
+  $('#team-resize').addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    const move = (ev) => {
+      const w = Math.min(640, Math.max(300, innerWidth - ev.clientX));
+      drawer.style.width = w + 'px'; localStorage.setItem('teamDrawerWidth', w);
+    };
+    const up = () => { removeEventListener('mousemove', move); removeEventListener('mouseup', up); };
+    addEventListener('mousemove', move); addEventListener('mouseup', up);
+  });
+})();
+
+/* ---- 1.8.5: two-column left sidebar ----
+ * Column 1: app rail (Muse, Gmail, Facebook, Zalo, ChatGPT, custom
+ * apps, add app). Column 2: accounts of the selected app. */
+(function twoColumnSidebar() {
+  const sidebar = $('#sidebar');
+  if (!sidebar || $('#app-rail')) return;
+  const rail = document.createElement('div');
+  rail.id = 'app-rail';
+  const col = document.createElement('div');
+  col.id = 'acc-col';
+  const brand = $('#brand');
+  const museBtn = document.createElement('button');
+  museBtn.id = 'rail-muse';
+  museBtn.className = 'rail-app active';
+  museBtn.title = 'Muse';
+  museBtn.innerHTML = '<img src="logo.png" alt="">'; // icon-only, tooltip = title
+  museBtn.onclick = () => {
+    activeApp = null;
+    if (state && state.activeSlot) window.api.openAccount(state.activeSlot);
+    renderStrip(); syncWebviews();
+  };
+  rail.appendChild(brand);
+  rail.appendChild(museBtn);
+  rail.appendChild($('#app-strip'));
+  rail.appendChild($('#btn-add-app'));
+  const title = document.createElement('div');
+  title.id = 'acc-col-title';
+  title.innerHTML = '<span id="acc-col-name">Muse</span>';
+  col.appendChild(title);
+  col.appendChild($('#side-search'));
+  col.appendChild($('#side-scroll'));
+  col.appendChild($('#side-foot'));
+  title.appendChild(brand.querySelector('#btn-collapse'));
+  sidebar.appendChild(rail);
+  sidebar.appendChild(col);
+  sidebar.querySelectorAll('.side-label').forEach((el) => el.remove());
+  const addBtn = $('#btn-add');
+  addBtn.onclick = () => {
+    if (activeApp) { const cur = currentApp(); if (cur) return addAppAccountFlow(cur.app); }
+    createAccountFlow();
+  };
+})();
+
+/* ---- 1.8.6: frameless window controls ---- */
+function setMaximizedIcon(maximized) {
+  const btn = document.querySelector('#wc-max');
+  if (!btn) return;
+  btn.title = maximized ? 'Khôi phục' : 'Phóng to';
+  btn.setAttribute('aria-label', btn.title);
+  btn.innerHTML = maximized
+    ? '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="11" height="11" rx="1.5"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>'
+    : '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg>';
+}
+(function windowControls() {
+  const wire = (id, action) => {
+    const el = document.querySelector(id);
+    if (el) el.onclick = async () => {
+      const r = await window.api.windowControl(action);
+      if (r) setMaximizedIcon(r.maximized);
+    };
+  };
+  wire('#wc-min', 'minimize');
+  wire('#wc-max', 'maximize-toggle');
+  wire('#wc-close', 'close');
+  const bar = document.querySelector('#titlebar');
+  if (bar) bar.addEventListener('dblclick', async (e) => {
+    if (e.target.closest('#window-controls')) return;
+    const r = await window.api.windowControl('maximize-toggle');
+    if (r) setMaximizedIcon(r.maximized);
+  });
+})();

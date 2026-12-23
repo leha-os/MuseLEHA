@@ -1,7 +1,3 @@
-/*
- * MuseLEHA - Copyright Le Ha
- * SPDX-License-Identifier: Apache-2.0
- */
 package com.leha.museleha;
 
 import android.content.Context;
@@ -21,7 +17,7 @@ import java.util.Calendar;
 import java.util.List;
 
 /**
- * Scheduled jobs ("scheduled jobs") per account, stored in filesDir/jobs.json.
+ * Scheduled jobs ("lịch gửi việc") per account, stored in filesDir/jobs.json.
  * Main process writes; alarm receiver / account services read and update
  * run-state. Each occurrence id is jobId@scheduledTime so alarm + boot +
  * retry can never double-send the same occurrence.

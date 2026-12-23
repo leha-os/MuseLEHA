@@ -3,6 +3,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 contextBridge.exposeInMainWorld('api', {
   getState: () => ipcRenderer.invoke('get-state'),
+  windowControl: (action) => ipcRenderer.invoke('window-control', action),
   openAccount: (slot) => ipcRenderer.invoke('open-account', slot),
   createAccount: (slot, name) => ipcRenderer.invoke('create-account', slot, name),
   updateAccount: (slot, patch) => ipcRenderer.invoke('update-account', slot, patch),
@@ -45,6 +46,12 @@ contextBridge.exposeInMainWorld('api', {
   workflowOpenFolder: (id) => ipcRenderer.invoke('workflow-open-folder', id),
   teamSendFile: (input) => ipcRenderer.invoke('team-send-file', input),
   teamConfirmSend: () => ipcRenderer.invoke('team-confirm-send'),
+  teamSendPaths: (input) => ipcRenderer.invoke('team-send-paths', input),
+  libraryPropose: (input) => ipcRenderer.invoke('library-propose', input),
+  libraryDecide: (id, approve) => ipcRenderer.invoke('library-decide', id, approve),
+  libraryRollback: (version) => ipcRenderer.invoke('library-rollback', version),
+  libraryGate: (on) => ipcRenderer.invoke('library-gate', on),
+  librarySync: (slots) => ipcRenderer.invoke('library-sync', slots),
   appSave: (app) => ipcRenderer.invoke('app-save', app),
   appDelete: (id) => ipcRenderer.invoke('app-delete', id),
   appReorder: (ids) => ipcRenderer.invoke('app-reorder', ids),

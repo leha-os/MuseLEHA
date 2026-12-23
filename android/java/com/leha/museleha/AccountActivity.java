@@ -1,7 +1,3 @@
-/*
- * MuseLEHA - Copyright Le Ha
- * SPDX-License-Identifier: Apache-2.0
- */
 package com.leha.museleha;
 
 import android.Manifest;
@@ -87,6 +83,9 @@ public abstract class AccountActivity extends Activity {
     private LinearLayout rootLayout;
     private LinearLayout barLayout;
     private boolean compactWindow;
+    private long stripKey = -1;
+    private long lastResumeWriteAt;
+    private long createdAtMs;
     private boolean inPip;
     private static final String[] PANEL_LABELS = {"", "Lịch gửi việc", "Tải về",
             "Nhật ký", "Cài đặt tài khoản"};
@@ -104,6 +103,13 @@ public abstract class AccountActivity extends Activity {
         } catch (IllegalStateException ignored) {
         }
         super.onCreate(savedInstanceState);
+        createdAtMs = System.currentTimeMillis();
+        // Warm DNS/TLS host resolution off the main thread so the cold
+        // page load does not pay it serially.
+        new Thread(() -> {
+            try { java.net.InetAddress.getAllByName("muse.ai"); }
+            catch (Exception ignored) {}
+        }, "museleha-preconnect").start();
         Store.Account account = Store.loadAccount(this, slot());
         buildUi(account);
         setupWebView(webView);
@@ -123,9 +129,13 @@ public abstract class AccountActivity extends Activity {
         }
         if (!restored && webView.getUrl() == null) {
             // 1 account = 1 Muse: reopen this account's last page.
+            // This is the ONLY loadUrl on entry: cold start / process
+            // death. Warm return/switch never reloads (onResume).
             String startUrl = Store.homeUrlForSlot(this, slot());
             pendingDraft = Store.loadDraft(this, slot());
             webView.loadUrl(startUrl);
+            Perf.log(getFilesDir(), "cold-load acc" + slot(),
+                    System.currentTimeMillis() - createdAtMs);
         }
 
         registerCloseReceiver();
@@ -164,7 +174,7 @@ public abstract class AccountActivity extends Activity {
         stripScroll.addView(stripBox);
         avatarRow.addView(stripScroll, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        // The "+ Add" button sits OUTSIDE the scrolling strip so it is always
+        // "+ Thêm" pinned OUTSIDE the scrolling strip so it is always
         // visible however many accounts exist (Ha: add button missing).
         avatarRow.addView(addAccountStripButton());
         avatarRow.addView(Ui.iconButton(this, R.drawable.ic_more, "Menu",
@@ -241,7 +251,7 @@ public abstract class AccountActivity extends Activity {
 
     private void updateBrandSub() {}
 
-    /** Always-visible "+ Add" at the end of the top account strip. */
+    /** Always-visible "+ Thêm" at the end of the top account strip. */
     private View addAccountStripButton() {
         LinearLayout item = new LinearLayout(this);
         item.setOrientation(LinearLayout.VERTICAL);
@@ -253,7 +263,7 @@ public abstract class AccountActivity extends Activity {
                 Ui.accentSoft(this), 14));
         item.setClickable(true);
         item.setFocusable(true);
-        item.setContentDescription("Thêm tài khoản Muse");
+        item.setContentDescription("Thêm tài khoản");
 
         FrameLayout frame = new FrameLayout(this);
         int frameSize = Ui.dp(this, compactWindow ? 40 : 46);
@@ -285,6 +295,8 @@ public abstract class AccountActivity extends Activity {
     /** Avatar strip: used accounts (+ current), active ringed with name. */
     private void rebuildStrip() {
         if (stripBox == null) return;
+        stripKey = Store.accountsMtime(this) * 31 + slot()
+                + (compactWindow ? 1 : 0);
         stripBox.removeAllViews();
         activeItem = null;
         java.util.List<Store.Account> stripAccounts =
@@ -342,6 +354,13 @@ public abstract class AccountActivity extends Activity {
             dot.setLayoutParams(dotLp);
             frame.addView(dot);
         }
+        if (a.pinned) {
+            android.widget.ImageView star = Ui.icon(this,
+                    R.drawable.ic_star, Ui.accent(this), 13);
+            star.setLayoutParams(new FrameLayout.LayoutParams(
+                    Ui.dp(this, 13), Ui.dp(this, 13), Gravity.TOP | Gravity.END));
+            frame.addView(star);
+        }
         item.addView(frame);
 
         TextView name = new TextView(this);
@@ -355,6 +374,20 @@ public abstract class AccountActivity extends Activity {
         name.setMaxWidth(Ui.dp(this, 64));
         name.setPadding(0, Ui.dp(this, 2), 0, Ui.dp(this, 2));
         item.addView(name);
+        { String chat = Store.loadState(this, a.slot).title;
+            if (chat != null && !chat.trim().isEmpty()) {
+                TextView ct = new TextView(this);
+                ct.setText(chat.trim());
+                ct.setTextSize(8.5f);
+                ct.setTypeface(Ui.font(this, false));
+                ct.setTextColor(Ui.muted(this));
+                ct.setSingleLine(true);
+                ct.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                ct.setGravity(Gravity.CENTER);
+                ct.setMaxWidth(Ui.dp(this, 76));
+                item.addView(ct);
+            }
+        }
 
         item.setOnClickListener(v -> {
             if (a.slot == slot()) return;
@@ -433,7 +466,10 @@ public abstract class AccountActivity extends Activity {
         try {
             Store.Account a = Store.loadAccount(this, slot());
             setTaskDescription(new ActivityManager.TaskDescription(
-                    "MuseLEHA · " + a.displayName()));
+                    "MuseLEHA · " + a.displayName()
+                            + (Store.loadState(this, slot()).title.isEmpty()
+                                    ? "" : " · "
+                                    + Store.loadState(this, slot()).title)));
         } catch (Exception ignored) {
         }
     }
@@ -663,6 +699,13 @@ public abstract class AccountActivity extends Activity {
         profile.addView(Ui.menuRow(this, R.drawable.ic_note, "Ghi chú",
                 account.hasNote() ? account.note.trim().split("\n")[0] : null,
                 v -> noteDialog(account)));
+        profile.addView(Ui.divider(this));
+        profile.addView(Ui.row(this, R.drawable.ic_star, "Ưu tiên lên đầu", null,
+                Ui.toggle(this, account.pinned, v -> {
+                    account.pinned = v;
+                    Store.saveAccount(this, account);
+                    rebuildStrip();
+                }), null));
         content.addView(profile);
 
         content.addView(Ui.groupTitle(this, Ui.night(this)
@@ -715,8 +758,8 @@ public abstract class AccountActivity extends Activity {
     }
 
     /**
-     * Silent auto-approve: a visible per-account function, OFF by default.
-     * Turning it on sets mode "except payment/purchase" + silent hide;
+     * Tự duyệt ngầm: a visible per-account function, OFF by default.
+     * Turning it on sets mode "trừ thanh toán/mua hàng" + silent hide;
      * payment/purchase prompts always stay visible. Status pill in sub.
      */
     private View approveToggleRow(final Store.Account account, Runnable refresh) {
@@ -739,7 +782,7 @@ public abstract class AccountActivity extends Activity {
     }
 
 
-    /** Shared connectors (connectors, not accounts). */
+    /** Kết nối dùng chung (connectors, not accounts). */
     private void openVault() {
         Store.touchInternalNav(this);
         try {
@@ -807,7 +850,7 @@ public abstract class AccountActivity extends Activity {
                         })));
     }
 
-    /** Team Muse coordination screen (auto-order + cross-check). */
+    /** Đội Muse coordination screen (auto-order + cross-check). */
     private void openTeam() {
         Store.touchInternalNav(this);
         Intent i = new Intent();
@@ -849,6 +892,14 @@ public abstract class AccountActivity extends Activity {
                 "Ảnh đại diện", null,
                 v -> go.accept(() -> openSettings(a.slot, null))));
         box.addView(Ui.divider(this));
+        box.addView(Ui.menuRow(this, R.drawable.ic_star,
+                a.pinned ? "Bỏ ưu tiên" : "Ưu tiên lên đầu", null,
+                v -> go.accept(() -> {
+                    a.pinned = !a.pinned;
+                    Store.saveAccount(this, a);
+                    rebuildStrip();
+                })));
+        box.addView(Ui.divider(this));
         box.addView(Ui.menuRow(this, R.drawable.ic_palette, "Đổi màu",
                 null, v -> go.accept(() -> colorDialog(a))));
         box.addView(Ui.divider(this));
@@ -883,7 +934,7 @@ public abstract class AccountActivity extends Activity {
                                 false, false, null)));
     }
 
-    /** Manage menu > Manage accounts: every account + delete icon. */
+    /** Menu Quản lý > Quản lý tài khoản: every account + delete icon. */
     private void manageAccountsDialog() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -921,7 +972,7 @@ public abstract class AccountActivity extends Activity {
                     null, 0, null));
         }
         box.addView(Ui.menuRow(this, R.drawable.ic_user_plus,
-                "Thêm tài khoản Muse",
+                "Thêm tài khoản",
                 "Tối đa " + Store.SLOTS + " tài khoản", v -> {
                     if (holder[0] != null) holder[0].dismiss();
                     addAccountDialog();
@@ -1025,6 +1076,10 @@ public abstract class AccountActivity extends Activity {
                 }
                 row.addView(texts, new LinearLayout.LayoutParams(0,
                         ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                if (a.pinned) {
+                    row.addView(Ui.icon(this, R.drawable.ic_star,
+                            Ui.accent(this), 16));
+                }
                 row.addView(Ui.icon(this, R.drawable.ic_chevron_right,
                         Ui.muted(this), 18));
                 row.setOnClickListener(v -> {
@@ -1093,7 +1148,18 @@ public abstract class AccountActivity extends Activity {
             return;
         }
         final Store.Account target = empty;
-        String suggested = "Muse " + (used + 1);
+        final int finalUsed = used;
+        int[] appIcons = {R.drawable.ic_logo_muse, R.drawable.ic_star,
+                R.drawable.ic_globe, R.drawable.ic_message};
+        Ui.choiceSheet(this, R.drawable.ic_user_plus, "Thêm tài khoản · chọn app",
+                Store.APP_NAMES, appIcons, 0, which -> {
+                    target.app = Store.APP_IDS[which];
+                    addAccountNameDialog(target, finalUsed);
+                });
+    }
+
+    private void addAccountNameDialog(final Store.Account target, int used) {
+        String suggested = Store.appName(target.app) + " " + (used + 1);
         final EditText input = dialogInput("Tên tài khoản", suggested);
         Ui.sheet(this, R.drawable.ic_user_plus, "Thêm tài khoản", null,
                 dialogBox(input), java.util.Arrays.asList(
@@ -1103,7 +1169,7 @@ public abstract class AccountActivity extends Activity {
                             target.name = name.isEmpty() ? suggested : name;
                             target.createdAt = System.currentTimeMillis();
                             // New account: auto-approve OFF until user turns
-                            // it on in the Automation menu (not auto-default).
+                            // it on in menu Tự động (not auto-default).
                             target.approveMode = 0;
                             target.silentApprove = false;
                             Store.saveAccount(this, target);
@@ -1155,6 +1221,8 @@ public abstract class AccountActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
+        s.setOffscreenPreRaster(true);
+        view.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setSupportZoom(true);
         s.setBuiltInZoomControls(true);
@@ -1178,6 +1246,12 @@ public abstract class AccountActivity extends Activity {
         bridge = new AutoEngine.Bridge(this, slot());
         bridge.setUserAgent(s.getUserAgentString());
         bridge.setDownloadUi(downloadListenerUi());
+        bridge.setTitleUi(name -> {
+            if (name != null && !name.isEmpty()) {
+                updateTaskDescription();
+                rebuildStrip();
+            }
+        });
         view.addJavascriptInterface(bridge, "MuseLEHA");
 
         CookieManager cookies = CookieManager.getInstance();
@@ -1600,7 +1674,7 @@ public abstract class AccountActivity extends Activity {
 
     /**
      * Grouped menu (icon + label rows, frequent first, deduplicated):
-     * Page / Automation / Data / Manage. Bottom-sheet style,
+     * Trang / Tự động / Dữ liệu / Quản lý. Bottom-sheet style,
      * replaces the old text-only PopupMenu.
      */
     private void showMenu() {
@@ -1617,7 +1691,7 @@ public abstract class AccountActivity extends Activity {
         LinearLayout trang = menuCard();
         trang.addView(Ui.menuRow(this, R.drawable.ic_home, "Trang chủ",
                 null, v -> go.accept(
-                        () -> webView.loadUrl(Store.HOME_URL))));
+                        () -> webView.loadUrl(Store.appHome(Store.loadAccount(this, slot()).app)))));
         trang.addView(Ui.divider(this));
         trang.addView(Ui.menuRow(this, R.drawable.ic_refresh, "Tải lại",
                 null, v -> go.accept(() -> webView.reload())));
@@ -1673,6 +1747,26 @@ public abstract class AccountActivity extends Activity {
         auto.addView(Ui.menuRow(this, R.drawable.ic_users,
                 "Đội Muse phối hợp", "Làm · Kiểm chéo · Chốt",
                 v -> go.accept(this::openTeam)));
+        auto.addView(Ui.divider(this));
+        auto.addView(Ui.menuRow(this, R.drawable.ic_archive,
+                "Thư viện chung", "Kiến thức · phong cách · cổng duyệt",
+                v -> go.accept(() -> {
+                    Store.touchInternalNav(this);
+                    Intent i = new Intent(this, LibraryActivity.class);
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(i);
+                })));
+        auto.addView(Ui.divider(this));
+        auto.addView(Ui.row(this, R.drawable.ic_send, "Enter = Gửi",
+                Store.enterToSend(this)
+                        ? "Shift+Enter = xuống hàng"
+                        : "Enter = xuống hàng · Shift+Enter = gửi",
+                Ui.toggle(this, Store.enterToSend(this), v -> {
+                    Store.putSetting(this, "enterToSend", v);
+                    if (webView != null && bridge != null) {
+                        AutoEngine.attachAndInject(webView, bridge, slot());
+                    }
+                }), null));
         auto.addView(Ui.divider(this));
         final Store.Account curAcc = Store.loadAccount(this, slot());
         auto.addView(Ui.row(this, R.drawable.ic_download, "Tự tải file",
@@ -1733,9 +1827,6 @@ public abstract class AccountActivity extends Activity {
         manage.addView(Ui.menuRow(this, R.drawable.ic_search,
                 "Tìm tài khoản", null, v -> go.accept(this::searchDialog)));
         manage.addView(Ui.divider(this));
-        manage.addView(Ui.menuRow(this, R.drawable.ic_user_plus,
-                "Thêm tài khoản Muse", "Tối đa " + Store.SLOTS + " tài khoản", v -> go.accept(this::addAccountDialog)));
-        manage.addView(Ui.divider(this));
         manage.addView(Ui.menuRow(this, R.drawable.ic_users,
                 "Quản lý tài khoản", "Đổi tên · xoá tài khoản",
                 v -> go.accept(this::manageAccountsDialog)));
@@ -1759,14 +1850,92 @@ public abstract class AccountActivity extends Activity {
                 null, Ui.valueChevron(this, null),
                 v -> go.accept(() -> Store.sendCloseAll(this, false)), true));
         manage.addView(Ui.divider(this));
+        manage.addView(Ui.row(this, R.drawable.ic_zap, "Chế độ mượt",
+                Store.smoothMode(this)
+                        ? "Đang bật · ẩn là dừng quét trang"
+                        : "Đang tắt",
+                Ui.toggle(this, Store.smoothMode(this), v -> {
+                    Store.setSmoothMode(this, v);
+                    Toast.makeText(this, v
+                            ? "Chế độ mượt: bật"
+                            : "Chế độ mượt: tắt",
+                            Toast.LENGTH_SHORT).show();
+                }), null));
+        manage.addView(Ui.divider(this));
+        manage.addView(Ui.menuRow(this, R.drawable.ic_list,
+                "Nhật ký hiệu năng", "Thời gian mở · chuyển acc",
+                v -> go.accept(this::perfLogDialog)));
+        manage.addView(Ui.divider(this));
         manage.addView(Ui.menuRow(this, R.drawable.ic_info, "Giới thiệu",
-                "1.7.5", v -> go.accept(() -> openMain("about", slot()))));
+                "1.8.7", v -> go.accept(() -> openMain("about", slot()))));
         content.addView(manage);
 
+        compactMenuGrid(content);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(content);
         holder[0] = Ui.sheet(this, R.drawable.ic_more, "Menu MuseLEHA",
                 null, scroll, java.util.Collections.singletonList(
+                        new Ui.Action(R.drawable.ic_x, "Đóng",
+                                false, false, null)));
+    }
+
+    /** 2-column compact grid: every function kept, short label, minimal scroll. */
+    private void compactMenuGrid(LinearLayout content) {
+        for (int i = 0; i < content.getChildCount(); i++) {
+            if (!(content.getChildAt(i) instanceof LinearLayout)) continue;
+            LinearLayout card = (LinearLayout) content.getChildAt(i);
+            java.util.List<View> rows = new java.util.ArrayList<>();
+            for (int j = 0; j < card.getChildCount(); j++) {
+                View v = card.getChildAt(j);
+                if (v instanceof LinearLayout) rows.add(v);
+            }
+            if (rows.size() < 2) continue;
+            card.removeAllViews();
+            for (int j = 0; j < rows.size(); j += 2) {
+                LinearLayout pair = new LinearLayout(this);
+                pair.setOrientation(LinearLayout.HORIZONTAL);
+                for (int k = j; k < Math.min(j + 2, rows.size()); k++) {
+                    View row = rows.get(k);
+                    row.setPadding(Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8));
+                    if (row instanceof LinearLayout) {
+                        LinearLayout r = (LinearLayout) row;
+                        r.setMinimumHeight(Ui.dp(this, 56));
+                        for (int t = 0; t < r.getChildCount(); t++) {
+                            if (r.getChildAt(t) instanceof LinearLayout) {
+                                LinearLayout texts = (LinearLayout) r.getChildAt(t);
+                                if (texts.getChildCount() > 1) texts.getChildAt(1).setVisibility(View.GONE);
+                                if (texts.getChildCount() > 0 && texts.getChildAt(0) instanceof TextView) {
+                                    TextView tv = (TextView) texts.getChildAt(0);
+                                    tv.setTextSize(12.5f); tv.setMaxLines(2); tv.setSingleLine(false);
+                                }
+                            }
+                        }
+                    }
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                    lp.setMargins(Ui.dp(this, 3), Ui.dp(this, 3), Ui.dp(this, 3), Ui.dp(this, 3));
+                    pair.addView(row, lp);
+                }
+                card.addView(pair);
+            }
+        }
+    }
+
+    private void perfLogDialog() {
+        java.util.List<String> lines = Perf.recent(getFilesDir(), 30);
+        String body = lines.isEmpty()
+                ? "Chưa có dữ liệu. Thoát ra vào lại app vài lần rồi xem lại."
+                : String.join("\n", lines);
+        TextView tv = Ui.label(this, body, 12, Ui.muted(this), false);
+        tv.setPadding(Ui.dp(this, 4), Ui.dp(this, 4),
+                Ui.dp(this, 4), Ui.dp(this, 4));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(tv);
+        Ui.sheet(this, R.drawable.ic_list, "Nhật ký hiệu năng",
+                "Giữ nóng tối đa " + Perf.effectiveWarmLimit(
+                        Store.warmLimit(this), Store.smoothMode(this))
+                        + " acc · Chế độ mượt "
+                        + (Store.smoothMode(this) ? "bật" : "tắt"),
+                scroll, java.util.Collections.singletonList(
                         new Ui.Action(R.drawable.ic_x, "Đóng",
                                 false, false, null)));
     }
@@ -1854,30 +2023,52 @@ public abstract class AccountActivity extends Activity {
 
     @Override
     protected void onResume() {
+        long t0 = System.currentTimeMillis();
         super.onResume();
         AppLock.check(this, null);
-        // No reload/resumeTimers here: page was never paused, show as left.
-        rebuildStrip();
-        updateBrandSub();
+        // No reload ever on return/switch: the warm WebView shows the
+        // page exactly as left; we only unpause its timers/scanning.
+        if (webView != null) {
+            try { webView.onResume(); } catch (Exception ignored) {}
+            AutoEngine.setPageActive(webView, true);
+        }
+        // Rebuild the strip only when account data actually changed.
+        long key = Store.accountsMtime(this) * 31 + slot()
+                + (compactWindow ? 1 : 0);
+        if (key != stripKey) rebuildStrip();
         adaptWindow();
-        updateTaskDescription();
-        if (panelIndex != 0) showPanel(panelIndex);
-        Store.setLastSlot(this, slot());
-        Store.saveState(this, slot(), null, null, System.currentTimeMillis());
+        // Panel already built stays as-is; do not rebuild on every resume.
+        long now = System.currentTimeMillis();
+        if (now - lastResumeWriteAt > 30000) {
+            lastResumeWriteAt = now;
+            final int slot = slot();
+            new Thread(() -> {
+                Store.setLastSlot(AccountActivity.this, slot);
+                Store.saveState(AccountActivity.this, slot, null, null,
+                        System.currentTimeMillis());
+            }, "museleha-state").start();
+        }
+        Perf.log(getFilesDir(), "resume acc" + slot(),
+                System.currentTimeMillis() - t0);
     }
 
     @Override
     protected void onPause() {
-        // Deliberately NO webView.onPause()/pauseTimers(): pausing froze the
-        // page and returning felt like a reload (lost composer/scroll state,
-        // auto-download/approve stalled). The warm task keeps the live page;
-        // we only flush cookies, remember URL and snapshot the draft.
+        // Pause this page's JS timers + automation scanning while hidden
+        // (smooth mode). The page itself, scroll and draft stay intact;
+        // onResume unpauses without any reload. Previously every warm
+        // account kept scanning its DOM in the background: main lag cause.
         try {
-            CookieManager.getInstance().flush();
             if (webView != null) {
-                Store.saveState(this, slot(), webView.getUrl(), webView.getTitle(), 0);
+                AutoEngine.setPageActive(webView, false);
+                if (Store.smoothMode(this) && !inPip) {
+                    try { webView.onPause(); } catch (Exception ignored) {}
+                }
+                Store.saveState(this, slot(), webView.getUrl(),
+                        webView.getTitle(), 0);
                 snapshotDraft();
             }
+            CookieManager.getInstance().flush();
         } catch (Exception ignored) {
         }
         AppLock.onPaused();

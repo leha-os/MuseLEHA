@@ -1,7 +1,3 @@
-/*
- * MuseLEHA - Copyright Le Ha
- * SPDX-License-Identifier: Apache-2.0
- */
 package com.leha.museleha;
 
 import android.app.Activity;
@@ -226,10 +222,10 @@ public final class Ui {
         return icon(ctx, resId, tint, 22);
     }
 
-    /** Muse asterisk/spark logo mark (own colours, never tinted). */
+    /** Final MuseLEHA logo (option 5, font 5) (own colours, never tinted). */
     public static ImageView logo(Context ctx, int sizeDp) {
         ImageView iv = new ImageView(ctx);
-        iv.setImageResource(R.drawable.ic_logo_muse);
+        iv.setImageResource(R.drawable.logo_final);
         iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
         iv.setContentDescription("MuseLEHA");
         int s = dp(ctx, sizeDp);
@@ -296,7 +292,7 @@ public final class Ui {
         if (primary && danger) fg = Color.WHITE;
         box.setClipToOutline(true);
         box.setBackground(ripple(ctx, base, dp(ctx, RADIUS_BUTTON)));
-        box.setElevation(dp(ctx, 1));
+        box.setElevation(dp(ctx, Perf.elevationDp(Store.smoothMode(ctx), 1)));
         ImageView iv = icon(ctx, resId, fg, 19);
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
                 dp(ctx, 19), dp(ctx, 19));
@@ -532,7 +528,7 @@ public final class Ui {
         row.setPadding(dp(ctx, 14), dp(ctx, 11), dp(ctx, 14), dp(ctx, 11));
         row.setContentDescription(title);
         row.setClipToOutline(true);
-        row.setElevation(dp(ctx, 2));
+        row.setElevation(dp(ctx, Perf.elevationDp(Store.smoothMode(ctx), 2)));
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -624,7 +620,7 @@ public final class Ui {
         return sw;
     }
 
-    /** Status pill: soft bg + coloured label (On/Connected...). */
+    /** Status pill: soft bg + coloured label (Đang bật/Đã kết nối…). */
     public static TextView statusPill(Context ctx, String text, boolean ok) {
         TextView v = label(ctx, text, 12, ok ? success(ctx) : muted(ctx), true);
         v.setSingleLine(true);
@@ -645,7 +641,7 @@ public final class Ui {
         box.setGravity(Gravity.CENTER_HORIZONTAL);
         box.setPadding(dp(ctx, 32), dp(ctx, 28), dp(ctx, 32), dp(ctx, 20));
         box.setBackground(rounded(surface(ctx), dp(ctx, RADIUS_CARD)));
-        box.setElevation(dp(ctx, 2));
+        box.setElevation(dp(ctx, Perf.elevationDp(Store.smoothMode(ctx), 2)));
         LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -791,10 +787,10 @@ public final class Ui {
                             View.MeasureSpec.makeMeasureSpec(0,
                                     View.MeasureSpec.UNSPECIFIED));
                     int wanted = content.getMeasuredHeight();
-                    int cap = (int) (screenH * 0.62f);
+                    int cap = (int) (screenH * 0.92f);
                     if (wanted > cap) clp.height = cap;
                 } catch (Exception ignored) {
-                    clp.height = (int) (screenH * 0.62f);
+                    clp.height = (int) (screenH * 0.92f);
                 }
             }
             content.setLayoutParams(clp);
@@ -845,7 +841,7 @@ public final class Ui {
         return dialog;
     }
 
-    /** Confirm sheet: danger/primary icon+label + Cancel. */
+    /** Confirm sheet: danger/primary icon+label + Huỷ. */
     public static AlertDialog confirm(Context ctx, int icon, String title,
                                       String message, int okIcon, String okLabel,
                                       boolean danger, Runnable onOk) {

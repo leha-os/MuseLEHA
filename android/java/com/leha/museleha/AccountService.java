@@ -1,7 +1,3 @@
-/*
- * MuseLEHA - Copyright Le Ha
- * SPDX-License-Identifier: Apache-2.0
- */
 package com.leha.museleha;
 
 import android.app.Service;
@@ -524,7 +520,7 @@ public abstract class AccountService extends Service {
                             "Báo cáo gửi thiếu file đính kèm (không mở được hộp chọn file)");
                     tryTeamSend(spec, workflowId, stepKey, occurrence, 0);
                 } else {
-                    // Never send a Do/Review/Finalize prompt without its files:
+                    // Never send a Làm/Kiểm/Chốt prompt without its files:
                     // the next Muse would judge/produce garbage.
                     completeTeamStep(workflowId, stepKey, occurrence, false, "",
                             "Không đính kèm được file vào chat Muse (giao diện "

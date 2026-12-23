@@ -1,7 +1,3 @@
-/*
- * MuseLEHA - Copyright Le Ha
- * SPDX-License-Identifier: Apache-2.0
- */
 package com.leha.museleha;
 
 import java.util.Arrays;
@@ -37,7 +33,7 @@ public final class TeamEngineTest {
                 "ĐẠT\n1. Đủ mục.\n" + TeamEngine.verdictMarker(token, true), token));
         eq("verdict-marker-fail", TeamEngine.VERDICT_FAIL, TeamEngine.parseVerdict(
                 "CHƯA ĐẠT\n1. Thiếu mục 2.\n" + TeamEngine.verdictMarker(token, false), token));
-        // NOT YET PASS contains PASS: must not be read as pass.
+        // CHƯA ĐẠT contains ĐẠT: must not be read as pass.
         eq("verdict-chua-dat-not-pass", TeamEngine.VERDICT_FAIL,
                 TeamEngine.parseVerdict(TeamEngine.verdictMarker(token, false), token));
         // Old round's marker in same chat must not override this round.

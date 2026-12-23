@@ -1,7 +1,3 @@
-/*
- * MuseLEHA - Copyright Le Ha
- * SPDX-License-Identifier: Apache-2.0
- */
 package com.leha.museleha;
 
 import java.util.ArrayList;
@@ -10,8 +6,8 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Pure logic for TEAM MUSE COORDINATION MODE ("Team Muse coordination"):
- * verdict parsing, the Do -> Cross-check -> Finalize state machine,
+ * Pure logic for TEAM MUSE COORDINATION MODE ("Đội Muse phối hợp"):
+ * verdict parsing, the Làm -> Kiểm chéo -> Chốt final state machine,
  * prompt builders, wakeup schedule math and report text.
  *
  * No Android imports on purpose: this file compiles and tests on a plain
@@ -30,19 +26,19 @@ public final class TeamEngine {
     private TeamEngine() {}
 
     // ---------- statuses ----------
-    public static final String ST_IDLE = "idle";               // Ready
-    public static final String ST_RUNNING = "running";         // Running
-    public static final String ST_WAIT_APPROVAL = "wait_approval"; // Waiting for owner approval
-    public static final String ST_DONE = "done";               // Done
-    public static final String ST_ERROR = "error";             // Error
-    public static final String ST_PAUSED = "paused";           // Paused
+    public static final String ST_IDLE = "idle";               // Sẵn sàng
+    public static final String ST_RUNNING = "running";         // Đang chạy
+    public static final String ST_WAIT_APPROVAL = "wait_approval"; // Chờ bạn duyệt
+    public static final String ST_DONE = "done";               // Hoàn tất
+    public static final String ST_ERROR = "error";             // Lỗi
+    public static final String ST_PAUSED = "paused";           // Tạm dừng
 
     // ---------- steps ----------
-    public static final String STEP_LAM = "lam";         // Do
-    public static final String STEP_KIEM = "kiem";       // Cross-check
-    public static final String STEP_CHOT = "chot";       // Finalize
-    public static final String STEP_REPORT = "report";   // Send report to target
-    public static final String STEP_CAPTURE = "capture"; // Re-read the conclusion
+    public static final String STEP_LAM = "lam";         // Làm
+    public static final String STEP_KIEM = "kiem";       // Kiểm chéo
+    public static final String STEP_CHOT = "chot";       // Chốt final
+    public static final String STEP_REPORT = "report";   // Gửi báo cáo đích
+    public static final String STEP_CAPTURE = "capture"; // Đọc lại kết luận
 
     // ---------- wakeup repeat ----------
     public static final int REPEAT_ONCE = 0;
@@ -51,8 +47,8 @@ public final class TeamEngine {
 
     // ---------- verdicts ----------
     public static final int VERDICT_UNKNOWN = 0;
-    public static final int VERDICT_PASS = 1;  // PASS
-    public static final int VERDICT_FAIL = 2;  // NOT YET PASS
+    public static final int VERDICT_PASS = 1;  // ĐẠT
+    public static final int VERDICT_FAIL = 2;  // CHƯA ĐẠT
 
     public static final int DEFAULT_MAX_ROUNDS = 2;
     public static final int DEFAULT_DELAY_MINUTES = 2;
@@ -78,7 +74,7 @@ public final class TeamEngine {
             }
             return s;
         }
-        if (ST_WAIT_APPROVAL.equals(status)) return "Chờ Ha duyệt";
+        if (ST_WAIT_APPROVAL.equals(status)) return "Chờ bạn duyệt";
         if (ST_DONE.equals(status)) return "Hoàn tất";
         if (ST_ERROR.equals(status)) return "Lỗi";
         if (ST_PAUSED.equals(status)) return "Tạm dừng";
@@ -115,12 +111,12 @@ public final class TeamEngine {
         return String.format(Locale.ROOT, "%06x", h & 0xffffff).toUpperCase(Locale.ROOT);
     }
 
-    /** Line the Do/Finalize Muse must end its reply with. */
+    /** Line the Làm/Chốt Muse must end its reply with. */
     public static String completionMarker(String token) {
         return "===HOÀN THÀNH " + token + "===";
     }
 
-    /** Line the Cross-check Muse must end its reply with. */
+    /** Line the Kiểm chéo Muse must end its reply with. */
     public static String verdictMarker(String token, boolean pass) {
         return "===KẾT LUẬN " + token + ": " + (pass ? "ĐẠT" : "CHƯA ĐẠT") + "===";
     }
@@ -160,12 +156,12 @@ public final class TeamEngine {
      * Parse the checker verdict from captured reply text.
      * Primary: the token marker line (last occurrence wins, so an earlier
      * round quoted in the same chat cannot override this round).
-     * Fallback: a standalone line that is exactly PASS / NOT YET PASS
+     * Fallback: a standalone line that is exactly ĐẠT / CHƯA ĐẠT
      * (the checker is told to put that as its first line). Our own prompt
      * never contains such a standalone line, so the fallback cannot match
      * the prompt echo; it can in principle match an old reply in the same
      * chat, which is why the token marker is primary.
-     * "NOT YET PASS" is always tested before "PASS" (it contains it).
+     * "CHƯA ĐẠT" is always tested before "ĐẠT" (it contains it).
      */
     public static int parseVerdict(String text, String token) {
         if (text == null || text.trim().isEmpty()) return VERDICT_UNKNOWN;
@@ -198,7 +194,7 @@ public final class TeamEngine {
     }
 
     /**
-     * Defect list from a NOT YET PASS reply: everything after the verdict
+     * Defect list from a CHƯA ĐẠT reply: everything after the verdict
      * marker/first line, capped. Empty string when nothing usable.
      */
     public static String extractDefects(String text, String token) {
@@ -246,7 +242,7 @@ public final class TeamEngine {
         public String nextStep = "";   // "" = no further step
         public int nextRound;
         public String status = ST_RUNNING;
-        public boolean roundsExhausted; // NOT YET PASS but out of rounds -> Finalize
+        public boolean roundsExhausted; // CHƯA ĐẠT but out of rounds -> Chốt
         public String reason = "";
     }
 
@@ -287,9 +283,9 @@ public final class TeamEngine {
             }
         } else if (STEP_CHOT.equals(step)) {
             if (approvalGate) {
-                t.nextStep = STEP_REPORT; // held until Ha approves
+                t.nextStep = STEP_REPORT; // held until Bạn approves
                 t.status = ST_WAIT_APPROVAL;
-                t.reason = "Chốt final xong, chờ Ha duyệt trước khi gửi báo cáo ra ngoài";
+                t.reason = "Chốt final xong, chờ bạn duyệt trước khi gửi báo cáo ra ngoài";
             } else if (hasReportDest) {
                 t.nextStep = STEP_REPORT;
                 t.reason = "Chốt final xong, gửi báo cáo tới đích đã chọn";
@@ -344,7 +340,7 @@ public final class TeamEngine {
     }
 
     // ---------- prompt builders ----------
-    // NOTE: no prompt below contains a standalone PASS / NOT YET PASS line, so
+    // NOTE: no prompt below contains a standalone ĐẠT / CHƯA ĐẠT line, so
     // the verdict fallback parser can never match our own prompt echo.
 
     public static String lamPrompt(String workflowName, String task,
@@ -462,7 +458,7 @@ public final class TeamEngine {
         }
         sb.append("\nLưu ý: quy trình chạy tự động qua giao diện web Muse; "
                 + "kết luận kiểm chéo và file thu về là best-effort, "
-                + "Ha nên xem lại bản final trước khi dùng chính thức.");
+                + "Bạn nên xem lại bản final trước khi dùng chính thức.");
         return sb.toString();
     }
 

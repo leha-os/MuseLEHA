@@ -1,7 +1,3 @@
-/*
- * MuseLEHA - Copyright Le Ha
- * SPDX-License-Identifier: Apache-2.0
- */
 package com.leha.museleha;
 
 import android.content.Context;
@@ -14,7 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Shared vault data (vault.json). One login per service lives in the
+ * Kho dùng chung data (vault.json). One login per service lives in the
  * isolated :vault WebView profile; this file holds only service metadata,
  * approval queue, grants and audit — never passwords or cookies.
  */
@@ -27,7 +23,7 @@ public final class VaultStore {
         public String url = "";
         public String note = "";
         public boolean sensitive;
-        public boolean loggedIn; // Ha marked after signing in once
+        public boolean loggedIn; // Bạn marked after signing in once
         public List<Integer> allowed = new ArrayList<>();
     }
 

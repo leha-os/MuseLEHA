@@ -1,7 +1,7 @@
 # MuseLEHA
 
 [![CI](https://github.com/OWNER/REPO/actions/workflows/build.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/build.yml)
-![Version](https://img.shields.io/badge/version-<!--VERSION-->1.8.4<!--/VERSION-->-blue)
+![Version](https://img.shields.io/badge/version-<!--VERSION-->1.8.7<!--/VERSION-->-blue)
 ![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-3DDC84?logo=android&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-x64-0078D6?logo=windows&logoColor=white)
 ![License](https://img.shields.io/badge/license-Apache--2.0-green)
@@ -9,15 +9,17 @@
 > Replace `OWNER/REPO` in the CI badge above with the real GitHub
 > owner and repository name after the first push.
 
-**MuseLEHA** is a multi-account shell for Muse by Le Ha. It keeps up
-to **15 isolated Muse accounts** signed in at the same time on Android
-(and on Windows via the desktop app in `desktop/`), each in its own
-profile and process, switchable in place from the account sidebar (desktop) / top strip (Android) -
-no reload, no lost draft. One account equals one Muse: there is no
-side rail, no pinning and no separate saved-chat list.
+**MuseLEHA** is a multi-account workspace for Muse. On Android it
+keeps up to **15 isolated Muse accounts** signed in at the same time;
+the Windows desktop app in `desktop/` has **no account or app limit**.
+Every account has its own profile and session and switches in place -
+no reload, no lost draft. One account equals one Muse.
 
-Current release: **<!--VERSION-->1.8.4<!--/VERSION-->** (Desktop 1.8.4;
-Android 1.7.5, versionCode 16, package `com.leha.museleha`).
+> MuseLEHA is an independent project by Le Ha. It is not affiliated
+> with or endorsed by Meta or Muse.
+
+Current release: **<!--VERSION-->1.8.7<!--/VERSION-->** — unified Android + Desktop
+(Android versionCode 17, package `com.leha.museleha`; Desktop Windows).
 
 ## Overview
 
@@ -79,6 +81,30 @@ approval gate.
   optional GitHub-releases update check. Panels and dialogs always
   render above the web view (the native view shrinks beside the
   panel and hides under dialogs, without reloading).
+- **Unified 1.8.7** - Android and Desktop share one version and feature
+  set where the platform allows: final logo, public copy, Team workflows
+  with presets, shared knowledge/style library with approval gate,
+  Master UI dropdowns/sheets, spellcheck permanently off, chat-name
+  tabs/strip, deduplicated menus, shared connectors, and an
+  **Enter = Send / Enter = New line** setting (Shift+Enter does the
+  opposite) applied to every account/app composer. Android keeps its
+  15-account cap, top account strip and no left rail; Desktop keeps
+  unlimited accounts/apps and the two-column app/account sidebar.
+- **Desktop multi-app workspace (1.8.5, refined in 1.8.6)** - a
+  two-column left sidebar (icon-only apps, then the selected app's
+  accounts, collapsible with Ctrl+B) with no account or app limit,
+  Chrome-style chat tabs named after their conversation, custom
+  dropdowns throughout, a pinnable side panel, find-in-page from the
+  address bar, spellcheck underlines off, and a frameless window
+  with a compact in-app drag bar (thick frame kept, so screenshot,
+  split-screen and Snap tools work normally).
+- **Team panel and shared library (Desktop 1.8.5)** - a right-hand
+  team feed with file/image exchange, product approval cards and
+  five ready-made workflows, coordinated by the owner or by a main
+  Muse, across Muse, Gemini, Meta AI, ChatGPT and custom apps. The
+  shared library holds knowledge, style, code, images and files in
+  one place, versioned, and syncs to accounts only after owner
+  approval.
 - **One-command Windows build** - `npm run dist:win` in `desktop/`
   produces the NSIS installer `MuseLEHA-Setup-<version>.exe` and the
   portable `MuseLEHA-<version>-win64.zip` via electron-builder.
@@ -114,10 +140,14 @@ it only for testing on a clean install.
 
 ### Windows
 
-1. Download the `MuseLEHA-Desktop-win64` zip from GitHub Releases.
-2. Unzip it anywhere and run `MuseLEHA.exe` from the extracted
-   folder. Keep the sibling DLLs and `resources/` folder next to the
-   executable; it is a portable build, no installer is required.
+1. Download `MuseLEHA-Setup-<version>.exe` from GitHub Releases and
+   run it (per-user install, Start Menu and desktop shortcuts,
+   uninstaller included), or download the portable
+   `MuseLEHA-<version>-win64.zip`, unzip it anywhere and run the
+   executable inside, keeping the sibling DLLs and `resources/`
+   folder next to it.
+2. The Windows build is not code-signed yet, so SmartScreen may warn
+   on first run: choose **More info**, then **Run anyway**.
 
 ## Usage
 
@@ -215,7 +245,7 @@ Requirements: Node.js 20 on Windows.
 cd desktop
 npm install        # or npm ci when a lockfile is present
 npm test
-npm run build:exe  # portable build into desktop/dist/
+npm run dist:win   # NSIS Setup exe + portable zip into desktop/dist/
 ```
 
 ### Repository scripts

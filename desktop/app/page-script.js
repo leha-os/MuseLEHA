@@ -191,6 +191,50 @@ function buildPageScript(config) {
     return { name: name, url: location.href, threadId: threadIdFromUrl() };
   };
   setInterval(reportChatName, 1500);
+  // Spellcheck permanently off: no red underlines in any composer.
+  function killSpellcheck() {
+    document.querySelectorAll('textarea, input, [contenteditable]').forEach(function (el) {
+      el.setAttribute('spellcheck', 'false');
+    });
+    if (document.body) document.body.setAttribute('spellcheck', 'false');
+  }
+  killSpellcheck(); setInterval(killSpellcheck, 2000);
+  // Enter behaviour (1.8.7): enterToSend=true -> Enter sends,
+  // Shift+Enter newline; false -> Enter newline, Shift+Enter sends.
+  function isComposerEl(el) {
+    return !!el && (el.tagName === 'TEXTAREA' ||
+      el.getAttribute('contenteditable') === 'true' ||
+      el.getAttribute('role') === 'textbox');
+  }
+  function insertNewline(el) {
+    el.focus();
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+      var start = el.selectionStart == null ? el.value.length : el.selectionStart;
+      var end = el.selectionEnd == null ? start : el.selectionEnd;
+      var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, 'value').set.call(el,
+        el.value.slice(0, start) + '\n' + el.value.slice(end));
+      try { el.setSelectionRange(start + 1, start + 1); } catch (e) {}
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    } else if (!document.execCommand('insertText', false, '\n')) {
+      document.execCommand('insertParagraph', false, null);
+    }
+  }
+  document.addEventListener('keydown', function (ev) {
+    if (!ev.isTrusted || ev.key !== 'Enter' || ev.isComposing || ev.keyCode === 229) return;
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    var el = ev.target;
+    if (!isComposerEl(el)) return;
+    var enterToSend = cfg().enterToSend !== false;
+    var wantSend = enterToSend !== !!ev.shiftKey;
+    ev.preventDefault(); ev.stopPropagation();
+    if (wantSend) {
+      var btn = findSendButton(el);
+      if (btn) btn.click();
+      else el.dispatchEvent(new KeyboardEvent('keydown',
+        { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+    } else insertNewline(el);
+  }, true);
   reportChatName();
 
   function findComposer() {

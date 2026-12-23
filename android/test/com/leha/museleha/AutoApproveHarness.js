@@ -1,7 +1,3 @@
-/*
- * MuseLEHA - Copyright Le Ha
- * SPDX-License-Identifier: Apache-2.0
- */
 // Synthetic-DOM harness for AutoEngine silent auto-approve.
 // Usage: node AutoApproveHarness.js <script.js>
 // script.js = AutoEngine.buildScript("{autoDownload:false,onlyNew:true,

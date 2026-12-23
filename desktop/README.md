@@ -1,6 +1,6 @@
-# MuseLEHA Desktop 1.8.4
+# MuseLEHA Desktop 1.8.7
 
-Windows desktop app by Le Ha for running unlimited isolated Muse accounts and apps
+Windows desktop app for running unlimited isolated Muse accounts and apps
 side by side, with shared connectors and team coordination workflows.
 
 Copyright 2026 Le Ha. Licensed under the Apache License, Version 2.0;
@@ -42,7 +42,7 @@ see `LICENSE`.
   an owner gate on the final step by default. Running a workflow
   creates the ordered sequence of scheduled order jobs and logs it.
   The app cannot read Muse replies, so it never claims a check
-  passed; the cross-checker must state a verdict and Ha approves the
+  passed; the cross-checker must state a verdict and you approve the
   final step before it is sent.
 - Chrome-like tabs per account: a tab is named after its chat/thread
   automatically (never the generic page title), double-click or
@@ -84,8 +84,8 @@ npm run dist:win
 ```
 
 One command builds both Windows artifacts with electron-builder
-into `dist/`: the NSIS installer `MuseLEHA-Setup-1.8.4.exe` and the
-portable `MuseLEHA-1.8.4-win64.zip` (unzip and run `MuseLEHA.exe`).
+into `dist/`: the NSIS installer `MuseLEHA-Setup-1.8.7.exe` and the
+portable `MuseLEHA-1.8.7-win64.zip` (unzip and run `MuseLEHA.exe`).
 The binaries are unsigned, so Windows SmartScreen may warn on first
 launch ("More info" then "Run anyway").
 

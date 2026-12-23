@@ -1,7 +1,3 @@
-/*
- * MuseLEHA - Copyright Le Ha
- * SPDX-License-Identifier: Apache-2.0
- */
 package com.leha.museleha;
 
 import java.util.List;
@@ -42,7 +38,7 @@ public final class DeleteLogic {
     }
 
     /** First free slot 1..max not in usedSlots, else 0 (full). Deleted
-     *  slots are absent from usedSlots, so +Add reuses them. */
+     *  slots are absent from usedSlots, so +Thêm reuses them. */
     public static int firstFreeSlot(List<Integer> usedSlots, int max) {
         for (int i = 1; i <= max; i++) {
             if (usedSlots == null || !usedSlots.contains(i)) return i;

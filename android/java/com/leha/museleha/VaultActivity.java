@@ -1,7 +1,3 @@
-/*
- * MuseLEHA - Copyright Le Ha
- * SPDX-License-Identifier: Apache-2.0
- */
 package com.leha.museleha;
 
 import android.app.Activity;
@@ -34,11 +30,11 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Connectors (shared connection profiles): GitHub/Facebook/Google/Cloudflare/
+ * Kết nối (trình kết nối dùng chung): GitHub/Facebook/Google/Cloudflare/
  * aaPanel/phpMyAdmin/cPanel/WordPress/custom. These are CONNECTORS, not
  * Muse accounts: never in the account strip. One login per connector in
  * this isolated :vault profile; Muse accounts request access, the main
- * Muse (designated approver) / Ha approves from the queue, grants are
+ * Muse (designated approver) / Bạn approves from the queue, grants are
  * time-limited and revocable, everything is audit-logged. Cookies stay in
  * this profile — never copied into a Muse profile, passwords never stored
  * or displayed.

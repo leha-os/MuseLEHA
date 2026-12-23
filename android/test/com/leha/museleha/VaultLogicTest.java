@@ -1,13 +1,9 @@
-/*
- * MuseLEHA - Copyright Le Ha
- * SPDX-License-Identifier: Apache-2.0
- */
 package com.leha.museleha;
 
 import java.util.Arrays;
 import java.util.Collections;
 
-/** JVM tests for Shared vault / connector grant rules. */
+/** JVM tests for Kho dùng chung / Kết nối grant rules. */
 public final class VaultLogicTest {
     private static int pass, fail;
 

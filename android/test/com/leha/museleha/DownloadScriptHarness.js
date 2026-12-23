@@ -1,7 +1,3 @@
-/*
- * MuseLEHA - Copyright Le Ha
- * SPDX-License-Identifier: Apache-2.0
- */
 // Node harness for DownloadScript (1.7.3): fake DOM + bridge recorder.
 // Usage: java printer > /tmp/dl-script.js && node DownloadScriptHarness.js /tmp/dl-script.js
 const fs = require('fs');

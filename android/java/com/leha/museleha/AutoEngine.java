@@ -1,7 +1,3 @@
-/*
- * MuseLEHA - Copyright Le Ha
- * SPDX-License-Identifier: Apache-2.0
- */
 package com.leha.museleha;
 
 import android.content.Context;
@@ -47,6 +43,26 @@ public final class AutoEngine {
         }
 
         public void setPageUrl(String url) { this.pageUrl = url; }
+
+        private volatile java.util.function.Consumer<String> titleUi;
+        public void setTitleUi(java.util.function.Consumer<String> cb) {
+            this.titleUi = cb;
+        }
+
+        /** Chat name from the page (tab/strip title, all accounts). */
+        @JavascriptInterface
+        public void chatTitle(final String name) {
+            if (name == null) return;
+            final String clean = name.replaceAll("\\s+", " ").trim();
+            final String title = clean.length() > 90
+                    ? clean.substring(0, 90) : clean;
+            Store.State st = Store.loadState(ctx, slot);
+            if (!title.equals(st.title)) {
+                Store.saveState(ctx, slot, st.lastUrl, title, 0);
+            }
+            java.util.function.Consumer<String> cb = titleUi;
+            if (cb != null) main.post(() -> cb.accept(title));
+        }
 
         private static final class BlobSession {
             java.io.File tmp;
@@ -215,13 +231,112 @@ public final class AutoEngine {
         } catch (Exception ignored) {
         }
         Store.Account account = Store.loadAccount(webView.getContext(), slot);
+        boolean smooth = Store.smoothMode(webView.getContext());
         String config = "{autoDownload:" + account.autoDownload
                 + ",onlyNew:" + account.dlOnlyNew
                 + ",silentApprove:" + account.silentApprove
-                + ",approveMode:" + account.approveMode + "}";
+                + ",approveMode:" + account.approveMode
+                + ",debounceMs:" + Perf.debounceMs(smooth)
+                + ",intervalMs:" + Perf.approveIntervalMs(smooth)
+                + ",enterToSend:" + Store.enterToSend(webView.getContext())
+                + "}";
         bridge.setPageUrl(webView.getUrl());
-        webView.evaluateJavascript(buildScript(config), null);
+        // Manual file tap handler is cheap and always needed; the heavy
+        // MutationObserver/polling only runs when a feature needs it.
         webView.evaluateJavascript(DownloadScript.script(), null);
+        // Always: spellcheck off, Enter behaviour, chat title.
+        webView.evaluateJavascript(composerPageScript(
+                Store.enterToSend(webView.getContext())), null);
+        if (Perf.needsObserver(account.autoDownload, account.approveMode)) {
+            webView.evaluateJavascript(buildScript(config), null);
+        }
+    }
+
+    /** Spellcheck off + Enter send/newline + chat-title reporting.
+     *  Re-injection only updates the Enter mode. */
+    static String composerPageScript(boolean enterToSend) {
+        return "(function(){window.__muselehaEnterToSend=" + enterToSend + ";"
+            + "if(window.__muselehaComposer)return;"
+            + "window.__muselehaComposer=true;"
+            + "function killSpell(){document.querySelectorAll('textarea,input,[contenteditable]')"
+            + ".forEach(function(el){el.setAttribute('spellcheck','false');});"
+            + "if(document.body)document.body.setAttribute('spellcheck','false');}"
+            + "killSpell();setInterval(killSpell,2000);"
+            + "function isComposer(el){return !!el&&(el.tagName==='TEXTAREA'"
+            + "||el.getAttribute('contenteditable')==='true'"
+            + "||el.getAttribute('role')==='textbox');}"
+            + "function findSend(c){var btns=document.querySelectorAll('button,[role=\"button\"]');"
+            + "var cand=null;btns.forEach(function(b){if(b.disabled||b.offsetParent===null)return;"
+            + "var label=((b.getAttribute('aria-label')||'')+' '+(b.innerText||'')).toLowerCase();"
+            + "if(/(^|\\s)(send|gửi)(\\s|$)/.test(label))cand=b;});"
+            + "if(cand)return cand;var cr=c.getBoundingClientRect();var best=null,bd=1e9;"
+            + "btns.forEach(function(b){if(b.disabled||b.offsetParent===null)return;"
+            + "var r=b.getBoundingClientRect();if(r.width>80||r.height>80)return;"
+            + "var d=Math.abs(r.bottom-cr.bottom)+Math.abs(r.right-cr.right);"
+            + "if(d<bd&&r.bottom>cr.top-40){bd=d;best=b;}});return best;}"
+            + "function newline(el){el.focus();"
+            + "if(el.tagName==='TEXTAREA'||el.tagName==='INPUT'){"
+            + "var st=el.selectionStart==null?el.value.length:el.selectionStart;"
+            + "var en=el.selectionEnd==null?st:el.selectionEnd;"
+            + "var proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;"
+            + "Object.getOwnPropertyDescriptor(proto,'value').set.call(el,"
+            + "el.value.slice(0,st)+'\\n'+el.value.slice(en));"
+            + "try{el.setSelectionRange(st+1,st+1);}catch(e){}"
+            + "el.dispatchEvent(new Event('input',{bubbles:true}));}"
+            + "else if(!document.execCommand('insertText',false,'\\n'))"
+            + "document.execCommand('insertParagraph',false,null);}"
+            + "document.addEventListener('keydown',function(ev){"
+            + "if(!ev.isTrusted||ev.key!=='Enter'||ev.isComposing||ev.keyCode===229)return;"
+            + "if(ev.ctrlKey||ev.metaKey||ev.altKey)return;"
+            + "var el=ev.target;if(!isComposer(el))return;"
+            + "var wantSend=(window.__muselehaEnterToSend!==false)!==!!ev.shiftKey;"
+            + "ev.preventDefault();ev.stopPropagation();"
+            + "if(wantSend){var btn=findSend(el);if(btn)btn.click();}"
+            + "else newline(el);},true);"
+            + "var tx=0,ty=0,tt=0,tel=null;"
+            + "function msgEl(el){while(el&&el!==document.body){var t=(el.innerText||'').trim();"
+            + "if(t.length>2&&t.length<4000&&el.getBoundingClientRect().height>24)return el;el=el.parentElement;}return null;}"
+            + "function quote(el){var m=msgEl(el);if(!m)return;var text=(m.innerText||'').trim().slice(0,500);"
+            + "var c=document.querySelector('textarea,[contenteditable=\"true\"],[role=\"textbox\"]');if(!c)return;c.focus();"
+            + "var q=text.split('\\n').map(function(l){return '> '+l;}).join('\\n')+'\\n\\n';"
+            + "if(c.tagName==='TEXTAREA'){var proto=HTMLTextAreaElement.prototype;"
+            + "Object.getOwnPropertyDescriptor(proto,'value').set.call(c,q+c.value);"
+            + "c.dispatchEvent(new Event('input',{bubbles:true}));}"
+            + "else document.execCommand('insertText',false,q);}"
+            + "document.addEventListener('touchstart',function(ev){var t=ev.touches[0];tx=t.clientX;ty=t.clientY;tt=Date.now();tel=ev.target;},{passive:true});"
+            + "document.addEventListener('touchend',function(ev){var t=ev.changedTouches[0];var dx=t.clientX-tx,dy=t.clientY-ty;"
+            + "if(Math.abs(dx)>70&&Math.abs(dy)<50)quote(tel);"
+            + "else if(Date.now()-tt>650&&Math.abs(dx)<12&&Math.abs(dy)<12)quote(tel);},{passive:true});"
++ "var GEN=['','muse','chat','new chat','chat mới','đoạn chat mới',"
+            + "'cuộc trò chuyện mới','new conversation','trang chủ','home'];"
+            + "function clean(v){var s=String(v||'').replace(/\\s+/g,' ').trim();"
+            + "s=s.replace(/\\s*[—–\\-:|]\\s*(muse(\\s+\\d+)?|muse\\.ai)$/i,'');"
+            + "if(s.length<2||s.length>90)return '';"
+            + "if(GEN.indexOf(s.toLowerCase())>=0)return '';"
+            + "if(/^muse\\s+\\d+$/i.test(s))return '';return s;}"
+            + "var last='';function report(){var name='';"
+            + "var els=document.querySelectorAll('[data-thread-title],[data-chat-title],"
+            + "header h1,header h2,main h1,h1');"
+            + "for(var i=0;i<els.length&&!name;i++){"
+            + "if(els[i].getBoundingClientRect().top>220)continue;"
+            + "name=clean(els[i].getAttribute('data-thread-title')"
+            + "||els[i].getAttribute('data-chat-title')"
+            + "||(els[i].innerText||'').split('\\n')[0]);}"
+            + "if(!name)name=clean(document.title);"
+            + "var key=location.href+'|'+name;if(key===last)return;last=key;"
+            + "try{MuseLEHA.chatTitle(name);}catch(e){}}"
+            + "report();setInterval(report,2500);"
+            + "})();";
+    }
+
+    /** Pause/resume in-page scanning with page visibility (1.7.5). */
+    public static void setPageActive(WebView webView, boolean active) {
+        try {
+            webView.evaluateJavascript(
+                    "window.__museleha&&window.__museleha.setActive&&"
+                            + "window.__museleha.setActive(" + active + ")", null);
+        } catch (Exception ignored) {
+        }
     }
 
     static String buildScript(String config) {
@@ -229,7 +344,7 @@ public final class AutoEngine {
                 + "var CFG=" + config + ";"
                 + "if(window.__museleha){window.__museleha.cfg=CFG;"
                 + "  if(window.__museleha.scanApprove)window.__museleha.scanApprove();return;}"
-                + "var S={cfg:CFG,seenDl:{},seenPrompt:{},baselineDone:!CFG.onlyNew,timer:null};"
+                + "var S={cfg:CFG,seenDl:{},seenPrompt:{},baselineDone:!CFG.onlyNew,timer:null,active:true};"
                 + "window.__museleha=S;"
                 + "var EXTS=['pdf','docx','doc','xlsx','xls','pptx','ppt','txt','md','csv','zip','rar','7z','apk','json','xml','png','jpeg','jpg','gif','webp','svg','bmp','heic','mp4','mov','webm','mkv','avi','m4v','mp3','wav','m4a','ogg','flac','aac'];"
                 + "function isFileLink(a){"
@@ -333,14 +448,14 @@ public final class AutoEngine {
                 + "      },900);"
                 + "    })(b,root,text,key);"
                 + "  }}"
-                + "function scan(){scanDownloads();scanApprove();}"
-                + "S.scanApprove=scanApprove;"
+                + "function scan(){if(!S.active||document.visibilityState==='hidden')return;scanDownloads();scanApprove();}"
+                + "S.scanApprove=function(){if(S.active)scanApprove();};"
+                + "S.setActive=function(v){S.active=!!v;if(S.active)scan();};"
                 + "function schedule(){if(S.timer)return;"
-                + "  S.timer=setTimeout(function(){S.timer=null;scan();},250);}"
+                + "  S.timer=setTimeout(function(){S.timer=null;scan();},CFG.debounceMs||900);}"
                 + "var obs=new MutationObserver(schedule);"
-                + "obs.observe(document.documentElement,{childList:true,subtree:true,"
-                + "  attributes:true,attributeFilter:['disabled','class','style','hidden','aria-hidden','aria-disabled']});"
-                + "setInterval(scanApprove,2000);"
+                + "obs.observe(document.documentElement,{childList:true,subtree:true});"
+                + "setInterval(function(){if(S.active&&document.visibilityState!=='hidden')scanApprove();},CFG.intervalMs||6000);"
                 + "if(CFG.onlyNew){"
                 + "  scanDownloads();"
                 + "  setTimeout(function(){scanDownloads();S.baselineDone=true;scan();},3000);"

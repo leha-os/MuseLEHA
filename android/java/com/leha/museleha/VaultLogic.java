@@ -1,12 +1,8 @@
-/*
- * MuseLEHA - Copyright Le Ha
- * SPDX-License-Identifier: Apache-2.0
- */
 package com.leha.museleha;
 
 import java.util.List;
 
-/** Pure grant/approval rules for Shared vault (unit-tested on JVM). */
+/** Pure grant/approval rules for Kho dùng chung (unit-tested on JVM). */
 public final class VaultLogic {
     private VaultLogic() {}
 

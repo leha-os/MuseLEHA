@@ -1,6 +1,6 @@
 'use strict';
 /**
- * MuseLEHA Desktop 1.8.4 main process.
+ * MuseLEHA Desktop 1.8.7 main process.
  * Copyright 2026 Le Ha. SPDX-License-Identifier: Apache-2.0
  *
  * Fifteen isolated Muse accounts, shared connectors with an approval
@@ -28,6 +28,17 @@ const AUTH_HOST = /(^|\.)(muse\.ai|meta\.com|facebook\.com|google\.com|googleapi
 const CACHE_DIRS = new Set(['Cache', 'Code Cache', 'GPUCache', 'DawnCache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'blob_storage', 'CacheStorage', 'ScriptCache', 'GrShaderCache', 'ShaderCache']);
 
 if (!app.requestSingleInstanceLock()) app.quit();
+// Capture-app compatibility (Voxtex/screenshot/pin tools): some GPU
+// compositing paths capture as black. Settings can turn hardware
+// acceleration off; that must happen before the app is ready.
+try {
+  const early = JSON.parse(fs.readFileSync(
+    path.join(app.getPath('userData'), 'museleha-config.json'), 'utf8'));
+  if (early.settings && early.settings.hardwareAcceleration === false) {
+    app.disableHardwareAcceleration();
+    app.commandLine.appendSwitch('disable-gpu-compositing');
+  }
+} catch (_) {}
 
 let win = null;
 let tray = null;
@@ -42,6 +53,7 @@ let activeSlot = 0;
 const views = new Map(); // slot -> {wc, lastUsed}
 let connectorOpenId = '';
 const tabWc = new Map(); // slot:tabId -> webContents
+const appWc = new Map(); // appId:accountId -> webContents (cross-app team)
 let pendingRestore = null; // {zipPath, tmpDir, summary}
 let schedulerTimer = null;
 const runningJobs = new Set();
@@ -66,9 +78,11 @@ function defaultConfig() {
     version: 1,
     accounts: [defaultAccount(1)],
     jobs: [],
-    settings: { warmLimit: 3, closeToTray: true, autoStart: false, startMinimized: false, theme: 'system', language: 'vi', sidebarCollapsed: false, collapsedLayout: 'single', updateRepo: '', uiScale: 100,
+    settings: { warmLimit: 10, closeToTray: true, autoStart: false, startMinimized: false, theme: 'system', language: 'vi', sidebarCollapsed: false, collapsedLayout: 'single', updateRepo: '', uiScale: 100, enterToSend: true,
       autoBackup: { enabled: false, frequency: 'daily', time: '02:00', day: 1, destination: '', retention: 7 } },
     apps: [],
+    library: { version: 0, approvalGate: true, style: { tone: '', format: '', taste: '', dos: '', donts: '' },
+      items: [], pending: [], history: [], synced: {} },
     lastBackup: null,
     logs: { approve: [], downloads: [], jobs: [], team: [] },
     connectors: [],
@@ -96,6 +110,14 @@ function loadConfig() {
       .map((a) => appsCatalog.normalizeApp(a, a.createdAt, a.id))
       .filter((r) => r.ok).map((r) => r.app);
     config.lastBackup = raw.lastBackup || null;
+    if (raw.library && typeof raw.library === 'object') {
+      config.library = { ...config.library, ...raw.library,
+        style: { ...config.library.style, ...(raw.library.style || {}) },
+        items: Array.isArray(raw.library.items) ? raw.library.items : [],
+        pending: Array.isArray(raw.library.pending) ? raw.library.pending : [],
+        history: Array.isArray(raw.library.history) ? raw.library.history : [],
+        synced: raw.library.synced || {} };
+    }
     for (const key of ['connectors', 'connectorRequests', 'connectorGrants',
       'connectorAudit', 'workflows', 'teamTransfers']) {
       config[key] = Array.isArray(raw[key]) ? raw[key] : [];
@@ -186,18 +208,59 @@ function publicState() {
     workflows: config.workflows.map((wf) => ({ ...wf, stageFiles: teamStageFiles(wf) })),
     teamTransfers: (config.teamTransfers || []).slice(0, 50),
     apps: config.apps || [],
+    library: config.library || { version: 0, approvalGate: true, style: {}, items: [], pending: [], history: [], synced: {} },
     appPresets: appsCatalog.PRESETS,
     lastBackup: config.lastBackup || null,
   };
 }
 function pushState() { sendUi({ type: 'state', state: publicState() }); }
 
-function cleanUA() {
-  return app.userAgentFallback
-    .replace(/\sElectron\/[\d.]+/i, '')
-    .replace(/\smuseleha-desktop\/[\d.]+/i, '')
-    .replace(/\sMuseLEHA\/[\d.]+/i, '');
+// 1.8.5: present as plain desktop Chrome. Google sign-in rejects
+// embedded shells whose UA or client hints still carry Electron/app
+// tokens ("browser or app may not be secure"), so the UA is built
+// from the bundled Chromium version only and the sec-ch-ua hints are
+// rewritten to match it on every session.
+function chromeMajor() {
+  return String(process.versions.chrome || '131').split('.')[0];
 }
+function cleanUA() {
+  const v = process.versions.chrome || '131.0.0.0';
+  const osPart = process.platform === 'darwin'
+    ? 'Macintosh; Intel Mac OS X 10_15_7'
+    : process.platform === 'linux'
+      ? 'X11; Linux x86_64'
+      : 'Windows NT 10.0; Win64; x64';
+  return 'Mozilla/5.0 (' + osPart + ') AppleWebKit/537.36 (KHTML, like Gecko) Chrome/' + v + ' Safari/537.36';
+}
+function clientHintHeaders() {
+  const major = chromeMajor();
+  const platform = process.platform === 'darwin' ? '"macOS"'
+    : process.platform === 'linux' ? '"Linux"' : '"Windows"';
+  return {
+    'User-Agent': cleanUA(),
+    'sec-ch-ua': '"Chromium";v="' + major + '", "Google Chrome";v="' + major + '", "Not-A.Brand";v="99"',
+    'sec-ch-ua-mobile': '?0',
+    'sec-ch-ua-platform': platform,
+    'Accept-Language': 'vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7',
+  };
+}
+const headerConfigured = new WeakSet();
+function configureSessionIdentity(ses) {
+  ses.setUserAgent(cleanUA(), 'vi-VN,vi,en-US,en');
+  try { ses.setSpellCheckerEnabled(false); } catch (_) {} // no red underlines, permanently
+  if (headerConfigured.has(ses)) return;
+  headerConfigured.add(ses);
+  ses.webRequest.onBeforeSendHeaders((details, cb) => {
+    const headers = { ...details.requestHeaders, ...clientHintHeaders() };
+    for (const k of Object.keys(headers)) {
+      if (/electron|museleha/i.test(String(headers[k]))) delete headers[k];
+    }
+    cb({ requestHeaders: headers });
+  });
+}
+try { app.userAgentFallback = cleanUA(); } catch (_) {}
+// No automation surface: pages must not see navigator.webdriver.
+try { app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled'); } catch (_) {}
 const partitionOf = (slot) => 'persist:acc' + String(slot).padStart(2, '0');
 const VAULT_PARTITION = 'persist:vault';
 // One-time profile migration from the pre-1.8.2 partition names so
@@ -225,7 +288,7 @@ function setupVaultSession() {
   const ses = session.fromPartition(VAULT_PARTITION);
   if (configuredSessions.has('vault')) return ses;
   configuredSessions.add('vault');
-  ses.setUserAgent(cleanUA());
+  configureSessionIdentity(ses);
   ses.on('will-download', (_e, item) => handleDownload(0, item));
   return ses;
 }
@@ -234,7 +297,7 @@ function setupSession(slot) {
   const ses = session.fromPartition(partitionOf(slot));
   if (configuredSessions.has(slot)) return ses;
   configuredSessions.add(slot);
-  ses.setUserAgent(cleanUA());
+  configureSessionIdentity(ses);
   ses.setPermissionRequestHandler((wc, permission, cb, details) => {
     const url = (details && details.requestingUrl) || wc.getURL();
     const okOrigin = /muse\.ai/i.test(url);
@@ -343,6 +406,7 @@ function injectAutomation(slot, targetWc) {
     autoDownload: a.settings.autoDownload,
     autoApprove: a.settings.autoApprove,
     autoApproveSilent: a.settings.autoApproveSilent !== false,
+    enterToSend: config.settings.enterToSend !== false,
     draft,
     seenUrls: (config.seenDownloads[slot] || []).slice(-500),
   });
@@ -519,7 +583,7 @@ function setupAppSession(appId, accountId, label) {
   const ses = session.fromPartition(partition);
   if (!configuredAppSessions.has(partition)) {
     configuredAppSessions.add(partition);
-    ses.setUserAgent(cleanUA());
+    configureSessionIdentity(ses);
     ses.setPermissionRequestHandler((wc, permission, cb) => {
       cb(['media', 'geolocation', 'notifications', 'fullscreen'].includes(permission));
     });
@@ -529,6 +593,7 @@ function setupAppSession(appId, accountId, label) {
 }
 function attachAppWebContents(msg, wc) {
   setupAppSession(msg.appId, msg.accountId, msg.label);
+  appWc.set(msg.appId + ':' + msg.accountId, wc);
   wc.setUserAgent(cleanUA());
   if (wc.__muselehaAppAttached) return;
   wc.__muselehaAppAttached = true;
@@ -644,7 +709,7 @@ function destroyView(slot) {
   sendUi({ type: 'destroy-webview', slot });
 }
 function enforceWarmLimit() {
-  const limit = config.settings.warmLimit || 3;
+  const limit = Math.max(config.settings.warmLimit || 10, 10);
   while (views.size > limit) {
     let oldest = null;
     for (const [slot, rec] of views) {
@@ -1061,7 +1126,7 @@ function advanceTeam(wf, reason) {
   if (next.step === 'chot' && wf.haGate && !pipe.gateApproved) {
     pipe.status = 'waiting-approval';
     pipe.step = 'chot';
-    teamLog(wf, 'Chờ Ha duyệt một chạm trước bước Chốt final.');
+    teamLog(wf, 'Chờ duyệt một chạm trước bước Chốt final.');
     notify('MuseLEHA — chờ duyệt Chốt', wf.name, wf.roles.chot);
     saveConfig(true); pushState();
     return;
@@ -1357,6 +1422,14 @@ function openConnectorWindow(connector, actorLabel) {
 
 function registerIpc() {
   ipcMain.handle('get-state', () => publicState());
+  ipcMain.handle('window-control', (_e, action) => {
+    if (!win) return { maximized: false };
+    if (action === 'minimize') win.minimize();
+    else if (action === 'maximize-toggle') {
+      if (win.isMaximized()) win.unmaximize(); else win.maximize();
+    } else if (action === 'close') win.close();
+    return { maximized: win.isMaximized() };
+  });
   ipcMain.handle('open-account', (_e, slot) => openAccount(slot));
   ipcMain.handle('create-account', (_e, slot, name) => {
     let a = account(slot);
@@ -1543,7 +1616,10 @@ function registerIpc() {
     // shrink the layout viewport and leave the guest page not filling
     // the window frame, so the host zoom factor stays at 1.
     if (win && !win.isDestroyed()) win.webContents.setZoomFactor(1);
+    config.settings.enterToSend = config.settings.enterToSend !== false;
     saveConfig(true);
+    // Apply Enter behaviour to every open account/app immediately.
+    for (const slot of views.keys()) injectAutomation(slot);
     applyLoginItem();
     enforceWarmLimit();
     pushState();
@@ -1775,7 +1851,7 @@ function registerIpc() {
     config.mainApproverSlot = Number(slot) || 0;
     const label = config.mainApproverSlot
       ? (account(config.mainApproverSlot).name || 'Tài khoản ' + config.mainApproverSlot)
-      : 'Ha tự duyệt';
+      : 'Tự duyệt';
     auditConnector('Đặt Muse chính duyệt kết nối: ' + label);
     return { ok: true };
   });
@@ -1934,6 +2010,112 @@ function registerIpc() {
     updateTransfer(rec, { status: 'awaiting-confirm', progress: 90 });
     return { ok: true, transferId: rec.id };
   });
+  // ---- Shared library (knowledge + style) with approval gate ----
+  const libSnapshot = () => JSON.parse(JSON.stringify({
+    version: config.library.version, style: config.library.style, items: config.library.items }));
+  const libApply = (snap, note) => {
+    config.library.history.unshift({ ...libSnapshot(), time: Date.now(), note: note || '' });
+    config.library.history = config.library.history.slice(0, 30);
+    config.library.style = snap.style || config.library.style;
+    config.library.items = Array.isArray(snap.items) ? snap.items : config.library.items;
+    config.library.version = (config.library.version || 0) + 1;
+    saveConfig(true); pushState();
+    return config.library.version;
+  };
+  ipcMain.handle('library-propose', (_e, input) => {
+    const snap = { style: (input && input.style) || config.library.style,
+      items: Array.isArray(input && input.items) ? input.items : config.library.items };
+    if (config.library.approvalGate === false) {
+      return { ok: true, version: libApply(snap, 'applied') };
+    }
+    const id = 'lib-' + Date.now();
+    config.library.pending.unshift({ id, time: Date.now(), from: String((input && input.from) || 'Bạn'),
+      note: String((input && input.note) || 'Cập nhật thư viện'), snapshot: snap });
+    saveConfig(true); pushState();
+    return { ok: true, pending: id };
+  });
+  ipcMain.handle('library-decide', (_e, id, approve) => {
+    const i = config.library.pending.findIndex((x) => x.id === id);
+    if (i < 0) return { ok: false, error: 'Không tìm thấy đề xuất.' };
+    const [entry] = config.library.pending.splice(i, 1);
+    const version = approve ? libApply(entry.snapshot, entry.note) : config.library.version;
+    saveConfig(true); pushState();
+    return { ok: true, version };
+  });
+  ipcMain.handle('library-rollback', (_e, version) => {
+    const h = config.library.history.find((x) => x.version === Number(version));
+    if (!h) return { ok: false, error: 'Không tìm thấy phiên bản.' };
+    return { ok: true, version: libApply({ style: h.style, items: h.items }, 'rollback v' + version) };
+  });
+  ipcMain.handle('library-gate', (_e, on) => {
+    config.library.approvalGate = !!on; saveConfig(true); pushState();
+    return { ok: true, approvalGate: config.library.approvalGate };
+  });
+  ipcMain.handle('library-sync', async (_e, slots) => {
+    const lib = config.library;
+    const dir = path.join(app.getPath('userData'), 'library');
+    fs.mkdirSync(dir, { recursive: true });
+    const pack = path.join(dir, 'thu-vien-chung-v' + lib.version + '.md');
+    const lines = ['# Thư viện chung — phiên bản ' + lib.version, '',
+      '## Phong cách', '- Giọng điệu: ' + (lib.style.tone || ''),
+      '- Định dạng: ' + (lib.style.format || ''), '- Gu thiết kế: ' + (lib.style.taste || ''),
+      '- Nên: ' + (lib.style.dos || ''), '- Không nên: ' + (lib.style.donts || ''), '', '## Nội dung'];
+    for (const it of lib.items) lines.push('### [' + it.type + '] ' + it.title +
+      (it.tags ? ' (' + it.tags + ')' : ''), it.content || it.url || it.path || '', '');
+    fs.writeFileSync(pack, lines.join('\n'));
+    const files = [pack, ...lib.items.map((i) => i.path).filter((x) => x && fs.existsSync(x))];
+    const targets = (Array.isArray(slots) ? slots : []).map(Number)
+      .filter((s) => account(s) && account(s).created);
+    const results = [];
+    for (const slot of targets) {
+      const ar = await attachToAccount(slot, files).catch((e) => ({ ok: false, error: e.message }));
+      if (ar.ok) lib.synced[slot] = lib.version;
+      results.push({ slot, ok: ar.ok, error: ar.error || '' });
+    }
+    saveConfig(true); pushState();
+    return { ok: results.every((r) => r.ok), version: lib.version, results, pack };
+  });
+  ipcMain.handle('team-send-paths', async (_e, input) => {
+    const paths = (Array.isArray(input && input.paths) ? input.paths : [])
+      .map(String).filter((x) => x && fs.existsSync(x));
+    const message = String((input && input.message) || '').slice(0, 4000);
+    let targets = (Array.isArray(input && input.targets) ? input.targets : [])
+      .map(Number).filter((s) => account(s) && account(s).created);
+    if (input && input.all) targets = config.accounts.filter((a) => a.created).map((a) => a.slot);
+    if (!targets.length && !(input && input.appTargets && input.appTargets.length)) return { ok: false, error: 'Hãy chọn Muse nhận.' };
+    const results = [];
+    for (const toSlot of targets) {
+      let ok = true, error = '';
+      if (paths.length) {
+        const ar = await attachToAccount(toSlot, paths).catch((e) => ({ ok: false, error: e.message }));
+        ok = ar.ok; error = ar.error || '';
+        for (const fp of paths) addTransfer({ workflowId: '', workflow: 'Đội Muse trực tiếp',
+          step: 'manual', fromSlot: activeSlot, toSlot, name: path.basename(fp),
+          size: fs.statSync(fp).size, status: ok ? 'awaiting-confirm' : 'needs-manual-attach',
+          progress: ok ? 90 : 50 });
+        if (ok) pendingManualSend = { slot: toSlot, path: paths[0], transferId: '' };
+      }
+      if (message) addLog('team', { workflow: 'Đội Muse trực tiếp',
+        detail: 'Giao việc cho ' + (account(toSlot).name || ('Tài khoản ' + toSlot)) + ': ' + message.slice(0, 200) });
+      results.push({ slot: toSlot, ok, error });
+    }
+    for (const key of (Array.isArray(input && input.appTargets) ? input.appTargets : [])) {
+      const wc = appWc.get(String(key));
+      let ok = false, error = 'Ứng dụng chưa mở — hãy mở app đó trước.';
+      if (wc && !wc.isDestroyed() && paths.length) {
+        const ar = await attachFilesToComposer(wc, paths).catch((e) => ({ ok: false, error: e.message }));
+        ok = ar.ok; error = ar.error || '';
+      } else if (!paths.length && message) { ok = true; error = ''; }
+      if (message) addLog('team', { workflow: 'Đội xuyên ứng dụng', detail: 'Giao việc cho ' + key + ': ' + message.slice(0, 200) });
+      for (const fp of paths) addTransfer({ workflowId: '', workflow: 'Đội xuyên ứng dụng',
+        step: 'manual', fromSlot: activeSlot, toSlot: 0, name: path.basename(fp),
+        size: fs.statSync(fp).size, status: ok ? 'awaiting-confirm' : 'needs-manual-attach', progress: ok ? 90 : 50 });
+      results.push({ slot: 0, app: key, ok, error });
+    }
+    pushState();
+    return { ok: results.every((r) => r.ok), results,
+      error: results.filter((r) => !r.ok).map((r) => r.error).join('; ') };
+  });
   ipcMain.handle('team-confirm-send', async () => {
     if (!pendingManualSend) return { ok: false, error: 'Không có file đang chờ gửi.' };
     const { slot, transferId } = pendingManualSend;
@@ -1959,7 +2141,7 @@ function registerIpc() {
     job.gate = '';
     saveConfig(true);
     addLog('team', { workflowId: job.workflowId, workflow: job.workflowName,
-      detail: 'Ha đã duyệt bước Chốt final, lệnh sẽ gửi sau khoảng 1 phút.' });
+      detail: 'Đã duyệt bước Chốt final, lệnh sẽ gửi sau khoảng 1 phút.' });
     pushState();
     return { ok: true };
   });
@@ -2038,8 +2220,16 @@ function buildTrayMenu() {
 }
 function createWindow(startHidden) {
   win = new BrowserWindow({
-    width: 1280, height: 820, useContentSize: true, minWidth: 480, minHeight: 400, resizable: true, maximizable: true, minimizable: true, fullscreenable: true,
-    title: 'MuseLEHA — by Le Ha',
+    // 1.8.6: native title bar hidden (frameless) with a compact
+    // in-app drag bar + custom window controls. thickFrame keeps
+    // the Windows resize border, Snap/split-screen behaviour and
+    // shadow; never always-on-top, no content protection, no
+    // transparency/overlay, so screenshot tools (Voxtex) capture a
+    // normal top-level window.
+    width: 1280, height: 820, useContentSize: true, minWidth: 480, minHeight: 400,
+    frame: false, thickFrame: true, transparent: false, alwaysOnTop: false, skipTaskbar: false,
+    resizable: true, maximizable: true, minimizable: true, fullscreenable: true, movable: true,
+    title: 'MuseLEHA',
     icon: path.join(__dirname, 'icon.png'),
     show: !startHidden,
     autoHideMenuBar: true,
@@ -2052,6 +2242,8 @@ function createWindow(startHidden) {
       sandbox: true,
     },
   });
+  try { win.setContentProtection(false); } catch (_) {}
+  try { win.setAlwaysOnTop(false); } catch (_) {}
   win.loadFile(path.join(__dirname, 'index.html'));
   win.webContents.once('did-finish-load', () => {
     win.webContents.setZoomFactor(1); // chrome-only UI scale, see above
@@ -2059,6 +2251,11 @@ function createWindow(startHidden) {
   // Standard resizable frame + DOM layout: Windows Snap (drag to
   // edge, Win+Arrow, half/quarter), multi-monitor and DPI scaling
   // need no native-view relayout code.
+  const sendWindowState = () => sendUi({ type: 'window-state', maximized: win.isMaximized() });
+  win.on('maximize', sendWindowState);
+  win.on('unmaximize', sendWindowState);
+  win.on('enter-full-screen', sendWindowState);
+  win.on('leave-full-screen', sendWindowState);
   win.on('close', (e) => {
     if (!quitting && config.settings.closeToTray) {
       e.preventDefault();
@@ -2083,7 +2280,7 @@ app.whenReady().then(() => {
   try {
     const icon = nativeImage.createFromPath(path.join(__dirname, 'icon.png'));
     tray = new Tray(icon.resize({ width: 16, height: 16 }));
-    tray.setToolTip('MuseLEHA — by Le Ha');
+    tray.setToolTip('MuseLEHA');
     tray.on('click', showWindow);
     buildTrayMenu();
   } catch (e) { console.error('tray', e); }

@@ -1,7 +1,3 @@
-/*
- * MuseLEHA - Copyright Le Ha
- * SPDX-License-Identifier: Apache-2.0
- */
 package com.leha.museleha;
 
 import android.content.Context;
@@ -88,6 +84,23 @@ public final class Store {
         }
     }
 
+    /** Non-critical state: no fsync (fsync on every resume/pause janked). */
+    static void writeJsonFast(File f, JSONObject obj) {
+        try {
+            File tmp = new File(f.getParentFile(), f.getName() + ".tmp");
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(obj.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            if (!tmp.renameTo(f)) {
+                try (FileOutputStream out = new FileOutputStream(f)) {
+                    out.write(obj.toString().getBytes(StandardCharsets.UTF_8));
+                }
+                tmp.delete();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     static void writeJson(File f, JSONObject obj) {
         try {
             File tmp = new File(f.getParentFile(), f.getName() + ".tmp");
@@ -119,7 +132,9 @@ public final class Store {
         public int approveMode = 0; // 0 off (default), 1 except payment, 2 all
         public boolean keepAlive = false;
         public boolean silentApprove = false; // hide prompt before auto-click
+        public String app = "muse";
         public String note = "";   // shown only in edit/settings; dot on avatar
+        public boolean pinned = false; // priority accounts first in the strip
 
         public boolean hasNote() { return note != null && !note.trim().isEmpty(); }
 
@@ -158,7 +173,9 @@ public final class Store {
                         a.keepAlive = o.optBoolean("keepAlive", false);
                         a.silentApprove = o.has("silentApprove")
                                 && o.optBoolean("silentApprove", false);
+                        a.app = o.optString("app", "muse");
                         a.note = o.optString("note", "");
+                        a.pinned = o.optBoolean("pinned", false);
                         // Legacy fields from older versions are ignored:
                         // 1 account = 1 Muse, accounts/logins untouched.
                         break;
@@ -189,7 +206,9 @@ public final class Store {
                 o.put("approveMode", a.approveMode);
                 o.put("keepAlive", a.keepAlive);
                 o.put("silentApprove", a.silentApprove);
+                o.put("app", a.app == null ? "muse" : a.app);
                 o.put("note", a.note == null ? "" : a.note);
+                o.put("pinned", a.pinned);
                 arr.put(o);
             }
             JSONObject root = new JSONObject();
@@ -200,7 +219,7 @@ public final class Store {
     }
 
     /** Reset a slot to a brand-new empty account (delete account):
-     *  no name/login settings/note; the slot is free for +Add reuse. */
+     *  no name/login settings/note; the slot is free for +Thêm reuse. */
     public static void resetAccount(Account a) {
         a.name = "";
         a.color = PALETTE[(a.slot - 1) % PALETTE.length];
@@ -211,7 +230,9 @@ public final class Store {
         a.approveMode = 0;
         a.keepAlive = false;
         a.silentApprove = false;
+        a.app = "muse";
         a.note = "";
+        a.pinned = false;
     }
 
     public static void saveAccount(Context ctx, Account updated) {
@@ -220,9 +241,15 @@ public final class Store {
         saveAccounts(ctx, list);
     }
 
-    /** Accounts in slot order (1 account = 1 Muse; no pinning). */
+    /** Accounts, priority first (slot order kept inside each group). */
     public static List<Account> orderedAccounts(Context ctx) {
-        return loadAccounts(ctx);
+        List<Account> pinned = new ArrayList<>();
+        List<Account> rest = new ArrayList<>();
+        for (Account a : loadAccounts(ctx)) {
+            if (a.pinned) pinned.add(a); else rest.add(a);
+        }
+        pinned.addAll(rest);
+        return pinned;
     }
 
     public static String normalizeUrl(String raw) {
@@ -234,12 +261,24 @@ public final class Store {
     }
 
     /** Page an account opens on cold start: its last page, else Muse home. */
+    public static final String[] APP_IDS = {"muse", "gemini", "metaai", "chatgpt"};
+    public static final String[] APP_NAMES = {"Muse", "Gemini", "Meta AI", "ChatGPT"};
+    public static String appHome(String app) {
+        if ("gemini".equals(app)) return "https://gemini.google.com/app";
+        if ("metaai".equals(app)) return "https://www.meta.ai/";
+        if ("chatgpt".equals(app)) return "https://chatgpt.com/";
+        return HOME_URL;
+    }
+    public static String appName(String app) {
+        for (int i = 0; i < APP_IDS.length; i++) if (APP_IDS[i].equals(app)) return APP_NAMES[i];
+        return "Muse";
+    }
     public static String homeUrlForSlot(Context ctx, int slot) {
         State state = loadState(ctx, slot);
         if (state.lastUrl != null && state.lastUrl.startsWith("http")) {
             return state.lastUrl;
         }
-        return HOME_URL;
+        return appHome(loadAccount(ctx, slot).app);
     }
 
     /** Custom avatar photo for a slot: files/avatars/accNN.jpg (may not exist). */
@@ -262,9 +301,28 @@ public final class Store {
 
     // ---------- settings ----------
 
+    /** Smooth mode (default ON): pause hidden pages, throttle scans. */
+    /** Enter key: true = Enter sends (Shift+Enter newline), default on. */
+    public static boolean enterToSend(Context ctx) {
+        return settingBool(ctx, "enterToSend", true);
+    }
+
+    public static boolean smoothMode(Context ctx) {
+        return settingBool(ctx, "smoothMode", true);
+    }
+
+    public static void setSmoothMode(Context ctx, boolean v) {
+        putSetting(ctx, "smoothMode", v);
+    }
+
+    public static long accountsMtime(Context ctx) {
+        File f = file(ctx, "accounts.json");
+        return f.isFile() ? f.lastModified() : 0L;
+    }
+
     public static int warmLimit(Context ctx) {
         JSONObject o = readJson(file(ctx, "settings.json"));
-        int v = o != null ? o.optInt("warmLimit", 3) : 3;
+        int v = o != null ? o.optInt("warmLimit", 8) : 8;
         if (v != 1 && v != 2 && v != 3 && v != 5 && v != 15) v = 3;
         return v;
     }
@@ -278,7 +336,7 @@ public final class Store {
         try {
             JSONObject o = settings(ctx);
             o.put("warmLimit", v);
-            writeJson(file(ctx, "settings.json"), o);
+            writeJsonFast(file(ctx, "settings.json"), o);
         } catch (Exception ignored) {
         }
     }
@@ -293,7 +351,7 @@ public final class Store {
         try {
             JSONObject o = settings(ctx);
             o.put("lastSlot", slot);
-            writeJson(file(ctx, "settings.json"), o);
+            writeJsonFast(file(ctx, "settings.json"), o);
         } catch (Exception ignored) {
         }
     }
@@ -318,7 +376,7 @@ public final class Store {
         try {
             JSONObject o = settings(ctx);
             if (value == null) o.remove(key); else o.put(key, value);
-            writeJson(file(ctx, "settings.json"), o);
+            writeJsonFast(file(ctx, "settings.json"), o);
         } catch (Exception ignored) {
         }
     }
@@ -359,7 +417,7 @@ public final class Store {
             o.put("lastUrl", url != null && !url.isEmpty() ? url : old.lastUrl);
             o.put("title", title != null && !title.isEmpty() ? title : old.title);
             o.put("lastOpened", opened > 0 ? opened : old.lastOpened);
-            writeJson(file(ctx, suffix(slot) + "-state.json"), o);
+            writeJsonFast(file(ctx, suffix(slot) + "-state.json"), o);
         } catch (Exception ignored) {
         }
     }
@@ -428,7 +486,7 @@ public final class Store {
             for (int v : order) arr.put(v);
             JSONObject o = new JSONObject();
             o.put("order", arr);
-            writeJson(file(ctx, "open-order.json"), o);
+            writeJsonFast(file(ctx, "open-order.json"), o);
         } catch (Exception ignored) {
         }
     }
@@ -451,7 +509,7 @@ public final class Store {
         List<Integer> order = openOrder(ctx);
         order.remove(Integer.valueOf(slot));
         order.add(slot);
-        int limit = warmLimit(ctx);
+        int limit = Perf.effectiveWarmLimit(warmLimit(ctx), smoothMode(ctx));
         while (order.size() > limit) {
             int oldest = order.get(0);
             if (oldest == slot) break;

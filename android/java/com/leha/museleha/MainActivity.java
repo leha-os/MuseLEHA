@@ -1,7 +1,3 @@
-/*
- * MuseLEHA - Copyright Le Ha
- * SPDX-License-Identifier: Apache-2.0
- */
 package com.leha.museleha;
 
 import android.Manifest;
@@ -65,7 +61,10 @@ public class MainActivity extends Activity {
                 != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 53);
         }
-        Scheduler.scheduleAll(this);
+        // Scheduler/file work off the main thread: launcher must route
+        // to the warm account instantly.
+        new Thread(() -> Scheduler.scheduleAll(MainActivity.this),
+                "museleha-sched").start();
         handleIntent(getIntent());
     }
 
@@ -79,8 +78,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        Scheduler.checkMissed(this);
-        Scheduler.scheduleAutoBackup(this);
+        new Thread(() -> {
+            Scheduler.checkMissed(MainActivity.this);
+            Scheduler.scheduleAutoBackup(MainActivity.this);
+        }, "museleha-sched").start();
         // Re-lock when returning to an already-open settings shell.
         if (shellBody != null) AppLock.check(this, null);
     }
@@ -210,7 +211,7 @@ public class MainActivity extends Activity {
         TextView t = Ui.label(this, title, 19, Ui.text(this), true);
         t.setSingleLine(true);
         texts.addView(t);
-        TextView sub = Ui.label(this, "MuseLEHA · by Le Ha", 11,
+        TextView sub = Ui.label(this, "MuseLEHA", 11,
                 Ui.muted(this), false);
         sub.setSingleLine(true);
         texts.addView(sub);
@@ -247,7 +248,22 @@ public class MainActivity extends Activity {
         content.addView(Ui.groupTitle(this, R.drawable.ic_users, "Tự động"));
         LinearLayout auto = Ui.card(this);
         auto.addView(Ui.menuRow(this, R.drawable.ic_users,
-                "Team Muse điều phối", null, v -> openTeam()));
+                "Đội Muse phối hợp", "Làm · Kiểm chéo · Chốt",
+                v -> openTeam()));
+        auto.addView(Ui.divider(this));
+        auto.addView(Ui.menuRow(this, R.drawable.ic_archive,
+                "Thư viện chung", "Kiến thức · phong cách · cổng duyệt",
+                v -> openLibrary()));
+        auto.addView(Ui.divider(this));
+        boolean enterSend = Store.enterToSend(this);
+        auto.addView(Ui.row(this, R.drawable.ic_send,
+                "Enter = Gửi",
+                enterSend ? "Shift+Enter = xuống hàng"
+                        : "Enter = xuống hàng · Shift+Enter = gửi",
+                Ui.toggle(this, enterSend, v -> {
+                    Store.putSetting(this, "enterToSend", v);
+                    showSettings();
+                }), null));
         content.addView(auto);
 
         content.addView(Ui.groupTitle(this, R.drawable.ic_folder, "Dữ liệu"));
@@ -268,6 +284,13 @@ public class MainActivity extends Activity {
                 "Giữ sẵn khi chuyển", null,
                 Ui.valueChevron(this, String.valueOf(Store.warmLimit(this))),
                 v -> chooseWarmLimit()));
+        accounts.addView(Ui.divider(this));
+        accounts.addView(Ui.row(this, R.drawable.ic_zap, "Chế độ mượt",
+                Store.smoothMode(this) ? "Đang bật" : "Đang tắt",
+                Ui.toggle(this, Store.smoothMode(this), v -> {
+                    Store.setSmoothMode(this, v);
+                    showSettings();
+                }), null));
         accounts.addView(Ui.divider(this));
         accounts.addView(Ui.row(this, R.drawable.ic_power, "Đóng tất cả",
                 null, Ui.valueChevron(this, null), v -> {
@@ -371,7 +394,7 @@ public class MainActivity extends Activity {
         content.addView(Ui.groupTitle(this, R.drawable.ic_info, "Ứng dụng"));
         LinearLayout app = Ui.card(this);
         app.addView(Ui.row(this, R.drawable.ic_info, "Giới thiệu", null,
-                Ui.valueChevron(this, "1.7.5"), v -> showAbout()));
+                Ui.valueChevron(this, "1.8.7"), v -> showAbout()));
         content.addView(app);
 
         scroll.addView(content);
@@ -379,7 +402,14 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
     }
 
-    /** Team Muse coordination screen (built by the Team agent). */
+    private void openLibrary() {
+        Store.touchInternalNav(this);
+        Intent i = new Intent(this, LibraryActivity.class);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        startActivity(i);
+    }
+
+    /** Team Muse coordination screen. */
     private void openTeam() {
         Store.touchInternalNav(this);
         Intent i = new Intent();
@@ -549,7 +579,7 @@ public class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER_HORIZONTAL);
         box.addView(Ui.logo(this, 56));
-        TextView name = Ui.label(this, "MuseLEHA 1.7.5", 17,
+        TextView name = Ui.label(this, "MuseLEHA 1.8.7", 17,
                 Ui.text(this), true);
         name.setGravity(Gravity.CENTER);
         name.setPadding(0, Ui.dp(this, 10), 0, 0);
@@ -557,7 +587,7 @@ public class MainActivity extends Activity {
         TextView desc = Ui.label(this,
                 "15 tài khoản Muse, 1 tài khoản = 1 Muse, avatar trên "
                         + "đầu để chuyển nhanh, Đội Muse phối hợp tự order "
-                        + "việc và kiểm chéo.\n\nby Le Ha",
+                        + "việc và kiểm chéo.\n\n© Le Ha",
                 14, Ui.muted(this), false);
         desc.setGravity(Gravity.CENTER);
         desc.setEllipsize(null);
@@ -579,7 +609,7 @@ public class MainActivity extends Activity {
     /**
      * Delete an account entirely (1.7.4): profile/login, avatar, state,
      * schedules and settings of the slot are removed and the slot is
-     * freed for +Add reuse. Deleting the active account moves to
+     * freed for +Thêm reuse. Deleting the active account moves to
      * another account; deleting the last one keeps one fresh empty
      * slot (same slot, cleared, ready to sign in again).
      */
@@ -646,6 +676,7 @@ public class MainActivity extends Activity {
             Backup.deleteRecursively(Store.profileDir(this, a.slot));
             Store.avatarFile(this, a.slot).delete();
             a.note = "";
+            a.pinned = false;
             Store.saveAccount(this, a);
             Store.deleteState(this, a.slot);
             Jobs.deleteForSlot(this, a.slot);

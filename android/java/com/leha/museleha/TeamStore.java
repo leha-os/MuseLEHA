@@ -1,7 +1,3 @@
-/*
- * MuseLEHA - Copyright Le Ha
- * SPDX-License-Identifier: Apache-2.0
- */
 package com.leha.museleha;
 
 import android.content.Context;
@@ -107,7 +103,7 @@ public final class TeamStore {
         public String runId = "";
         public long startedAt;
         public long finishedAt;
-        public String outcome = ""; // Done / Error / Missed...
+        public String outcome = ""; // Hoàn tất / Lỗi / Bỏ lỡ...
         public int rounds;
         public String summary = "";
     }
@@ -133,7 +129,7 @@ public final class TeamStore {
         public final List<TeamFile> inputFiles = new ArrayList<>();
         public int maxRounds = TeamEngine.DEFAULT_MAX_ROUNDS;
         public int delayMinutes = TeamEngine.DEFAULT_DELAY_MINUTES;
-        public boolean approvalGate = true; // Owner approves before sending externally
+        public boolean approvalGate = true; // Bạn duyệt trước khi gửi ra ngoài
         public boolean paused;
         // Run state.
         public String status = TeamEngine.ST_IDLE;
@@ -152,7 +148,7 @@ public final class TeamStore {
         public int busyAttempts;
         public String serviceClaimedKey = ""; // step key a service already took
         public String captureToken = "";
-        public String lastVerdict = "";      // PASS / NOT YET PASS / ""
+        public String lastVerdict = "";      // ĐẠT / CHƯA ĐẠT / ""
         public String lastDefects = "";
         public String verdictSummary = "";   // one line per round
         public final List<TeamFile> resultFiles = new ArrayList<>();
@@ -160,7 +156,7 @@ public final class TeamStore {
         public String lamSummary = "";
         public String kiemSummary = "";
         public String chotSummary = "";
-        public String pendingReport = "";    // waiting for Ha approval
+        public String pendingReport = "";    // waiting for Bạn approval
         public String lastReport = "";
         public String errorReason = "";
         public long createdAt;
@@ -282,7 +278,7 @@ public final class TeamStore {
             wf.delayMinutes = draft.delayMinutes;
             wf.approvalGate = draft.approvalGate;
             if (wf.isRunning()) {
-                addLog(wf, "Ha sửa quy trình khi đang chạy; thay đổi áp dụng "
+                addLog(wf, "Bạn sửa quy trình khi đang chạy; thay đổi áp dụng "
                         + "từ bước kế tiếp.");
             }
         }
@@ -898,7 +894,7 @@ public final class TeamStore {
                 } else if (TeamEngine.STEP_CHOT.equals(step)) {
                     wf.finalFiles.clear();
                     wf.finalFiles.addAll(collected);
-                } else { // Cross-check may attach an annotated file: keep it.
+                } else { // Kiểm chéo may attach an annotated file: keep it.
                     for (TeamFile f : collected) {
                         boolean dup = false;
                         for (TeamFile old : wf.resultFiles) {
@@ -915,7 +911,7 @@ public final class TeamStore {
                         + "Tiếp tục bằng nội dung chữ đã thu.");
             }
         }
-        // Verdict handling for Cross-check (+ its capture retry).
+        // Verdict handling for Kiểm chéo (+ its capture retry).
         int verdict = TeamEngine.VERDICT_UNKNOWN;
         if (TeamEngine.STEP_KIEM.equals(step)
                 || TeamEngine.STEP_CAPTURE.equals(step)) {
@@ -977,7 +973,7 @@ public final class TeamStore {
             wf.currentStep = TeamEngine.STEP_REPORT;
             upsert(ctx, wf);
             Notify.showTeam(ctx, wf.id,
-                    "Đội Muse chờ Ha duyệt · " + wf.name,
+                    "Đội Muse chờ bạn duyệt · " + wf.name,
                     "Chốt final xong (" + wf.verdictSummary.replace('\n', ' ')
                             + "). Mở Đội Muse để xem báo cáo và duyệt gửi.");
             return;
@@ -1041,10 +1037,10 @@ public final class TeamStore {
                 + " vòng " + wf.currentRound + " đã gửi nhưng quá "
                 + (WATCHDOG_MS / 60000) + " phút không nhận được kết quả "
                 + "(app/máy có thể đã bị dừng). Không tự gửi lại để tránh trùng "
-                + "tin nhắn: Ha mở chat kiểm tra rồi chạy lại quy trình.");
+                + "tin nhắn: Bạn mở chat kiểm tra rồi chạy lại quy trình.");
     }
 
-    // ---------- Ha approval gate / pause / resume ----------
+    // ---------- approval gate / pause / resume ----------
 
     public static synchronized String approveFinal(Context ctx, long id) {
         Workflow wf = find(ctx, id);
@@ -1054,7 +1050,7 @@ public final class TeamStore {
         }
         wf.lastReport = wf.pendingReport;
         wf.pendingReport = "";
-        addLog(wf, "Ha đã duyệt báo cáo final.");
+        addLog(wf, "Bạn đã duyệt báo cáo final.");
         if (wf.reportDest != null && wf.reportDest.slot > 0) {
             wf.status = TeamEngine.ST_RUNNING;
             wf.paused = false;
@@ -1062,7 +1058,7 @@ public final class TeamStore {
             dispatchStep(ctx, wf, TeamEngine.STEP_REPORT, wf.currentRound, 0);
         } else {
             finishRun(ctx, wf, "Hoàn tất",
-                    "Ha đã duyệt, báo cáo lưu trong app (không gửi ra ngoài)");
+                    "Bạn đã duyệt, báo cáo lưu trong app (không gửi ra ngoài)");
         }
         return null;
     }
@@ -1075,8 +1071,8 @@ public final class TeamStore {
         }
         wf.lastReport = wf.pendingReport;
         wf.pendingReport = "";
-        addLog(wf, "Ha không duyệt gửi ra ngoài, báo cáo chỉ lưu trong app.");
-        finishRun(ctx, wf, "Hoàn tất", "Ha không gửi báo cáo ra ngoài");
+        addLog(wf, "Bạn không duyệt gửi ra ngoài, báo cáo chỉ lưu trong app.");
+        finishRun(ctx, wf, "Hoàn tất", "Bạn không gửi báo cáo ra ngoài");
         return null;
     }
 
@@ -1089,7 +1085,7 @@ public final class TeamStore {
             wf.status = TeamEngine.ST_PAUSED;
             Scheduler.cancelTeamStepAlarm(ctx, wf);
         }
-        addLog(wf, "Ha tạm dừng quy trình"
+        addLog(wf, "Bạn tạm dừng quy trình"
                 + (wf.executingStepKey.isEmpty() ? "."
                         : " (bước đang chạy sẽ xong rồi dừng trước bước kế)."));
         upsert(ctx, wf);
@@ -1099,7 +1095,7 @@ public final class TeamStore {
         Workflow wf = find(ctx, id);
         if (wf == null) return;
         wf.paused = false;
-        addLog(wf, "Ha tiếp tục quy trình.");
+        addLog(wf, "Bạn tiếp tục quy trình.");
         if (!wf.pendingStepKey.isEmpty() && wf.executingStepKey.isEmpty()
                 && (TeamEngine.ST_PAUSED.equals(wf.status)
                         || TeamEngine.ST_RUNNING.equals(wf.status))) {
@@ -1287,6 +1283,10 @@ public final class TeamStore {
                 spec.waitMillis = 60_000L;
                 break;
         }
+        if (!spec.prompt.isEmpty()
+                && !TeamEngine.STEP_REPORT.equals(spec.step)) {
+            spec.prompt += LibraryStore.contextPack(ctx);
+        }
         return spec;
     }
 
@@ -1356,7 +1356,7 @@ public final class TeamStore {
      * Copy files auto-downloaded for {@code slot} since {@code sinceMillis}
      * from Downloads/MuseLEHA/<account>/ into the workflow out dir.
      * Best-effort: any file that account downloaded in the window is
-     * collected and named in the log for Ha to verify.
+     * collected and named in the log for Bạn to verify.
      */
     static List<TeamFile> collectDownloads(Context ctx, Workflow wf, int slot,
                                            long sinceMillis, String step, int round) {

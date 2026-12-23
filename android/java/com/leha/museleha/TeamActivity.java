@@ -1,7 +1,3 @@
-/*
- * MuseLEHA - Copyright Le Ha
- * SPDX-License-Identifier: Apache-2.0
- */
 package com.leha.museleha;
 
 import android.app.Activity;
@@ -31,9 +27,9 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * TEAM MUSE COORDINATION MODE UI ("Team Muse coordination"): list workflows,
+ * TEAM MUSE COORDINATION MODE UI ("Đội Muse phối hợp"): list workflows,
  * create/edit (roles, checklist, input files, wakeup schedule, rounds,
- * pacing, Ha approval gate), detail (status, steps log, run history,
+ * pacing, approval gate), detail (status, steps log, run history,
  * run-now, pause/resume, approve final, view report).
  *
  * Every action is icon + Vietnamese label via Ui helpers (iconButton,
@@ -158,6 +154,19 @@ public class TeamActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         for (View action : topActions) bar.addView(action);
         root.addView(bar);
+        LinearLayout tabs = new LinearLayout(this);
+        tabs.setOrientation(LinearLayout.HORIZONTAL);
+        tabs.setPadding(Ui.dp(this, 12), Ui.dp(this, 4), Ui.dp(this, 12), Ui.dp(this, 8));
+        View wfTab = Ui.iconLabelButton(this, R.drawable.ic_users, "Workflow", true, false, v -> { screen = SCREEN_LIST; render(); });
+        View libTab = Ui.iconLabelButton(this, R.drawable.ic_archive, "Thư viện", false, false, v -> {
+            Intent i = new Intent(this, LibraryActivity.class);
+            startActivity(i);
+        });
+        tabs.addView(wfTab, new LinearLayout.LayoutParams(0, Ui.dp(this, 48), 1f));
+        LinearLayout.LayoutParams libLp = new LinearLayout.LayoutParams(0, Ui.dp(this, 48), 1f);
+        libLp.setMargins(Ui.dp(this, 10), 0, 0, 0);
+        tabs.addView(libTab, libLp);
+        root.addView(tabs);
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         LinearLayout body = new LinearLayout(this);
@@ -279,7 +288,7 @@ public class TeamActivity extends Activity {
             tpl.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
             View tplBtn = Ui.iconLabelButton(this, R.drawable.ic_zap,
                     "Dùng mẫu có sẵn", true, false,
-                    v -> startTemplate());
+                    v -> chooseTemplate());
             tpl.addView(tplBtn, new LinearLayout.LayoutParams(0,
                     Ui.dp(this, 52), 1f));
             body.addView(tpl);
@@ -289,11 +298,18 @@ public class TeamActivity extends Activity {
                 body.addView(workflowCard(wf));
             }
         }
+        LinearLayout tpl2 = new LinearLayout(this);
+        tpl2.setOrientation(LinearLayout.HORIZONTAL);
+        tpl2.setPadding(Ui.dp(this, 16), Ui.dp(this, 4), Ui.dp(this, 16), 0);
+        tpl2.addView(Ui.iconLabelButton(this, R.drawable.ic_zap,
+                "Workflow mẫu", false, false, v -> chooseTemplate()),
+                new LinearLayout.LayoutParams(0, Ui.dp(this, 52), 1f));
+        body.addView(tpl2);
         body.addView(Ui.groupTitle(this, R.drawable.ic_info, "Giới hạn cần biết"));
         LinearLayout note = Ui.card(this);
         TextView noteText = Ui.label(this,
                 "Chạy qua web Muse; bật Tự tải tệp để thu file. "
-                        + "Ha duyệt bản final trước khi gửi ra ngoài.",
+                        + "Bạn duyệt bản final trước khi gửi ra ngoài.",
                 13, Ui.muted(this), false);
         noteText.setPadding(Ui.dp(this, 16), Ui.dp(this, 14),
                 Ui.dp(this, 16), Ui.dp(this, 14));
@@ -365,7 +381,7 @@ public class TeamActivity extends Activity {
     }
 
     private void runNow(long id) {
-        String error = TeamStore.startRun(this, id, "Ha bấm Chạy ngay");
+        String error = TeamStore.startRun(this, id, "Bạn bấm Chạy ngay");
         if (error != null) toast(error);
         else toast("Đã bắt đầu chạy quy trình");
         lastSignature = signature();
@@ -415,7 +431,7 @@ public class TeamActivity extends Activity {
         card.addView(Ui.divider(this));
         card.addView(Ui.row(this, R.drawable.ic_send, "Báo cáo gửi tới",
                 roleDetail(wf.reportDest)
-                        + (wf.approvalGate ? " · Ha duyệt trước khi gửi" : ""),
+                        + (wf.approvalGate ? " · Bạn duyệt trước khi gửi" : ""),
                 null, null));
         card.addView(Ui.divider(this));
         card.addView(Ui.row(this, R.drawable.ic_clock, "Lịch đánh thức",
@@ -436,7 +452,7 @@ public class TeamActivity extends Activity {
 
         // Approval gate actions.
         if (TeamEngine.ST_WAIT_APPROVAL.equals(wf.status)) {
-            body.addView(Ui.groupTitle(this, R.drawable.ic_bell, "Chờ Ha duyệt"));
+            body.addView(Ui.groupTitle(this, R.drawable.ic_bell, "Chờ bạn duyệt"));
             LinearLayout gate = Ui.card(this);
             TextView gateText = Ui.label(this,
                     "Chốt final đã xong. Xem báo cáo rồi duyệt để gửi tới đích, "
@@ -652,7 +668,7 @@ public class TeamActivity extends Activity {
         draft.id = System.currentTimeMillis();
         draft.createdAt = System.currentTimeMillis();
         draftIsNew = true;
-        // Sensible defaults: first three used accounts as Do/Review/Finalize.
+        // Sensible defaults: first three used accounts as Làm/Kiểm/Chốt.
         List<Store.Account> used = usedAccounts();
         if (used.size() > 0) draft.lam.slot = used.get(0).slot;
         if (used.size() > 1) draft.kiem.slot = used.get(1).slot;
@@ -662,17 +678,51 @@ public class TeamActivity extends Activity {
         render();
     }
 
-    /** 1-tap template: Do/Cross-check/Finalize + sample checklist, 2 rounds,
-     *  owner approval gate on. User only fills the task and saves. */
-    private void startTemplate() {
+    private void chooseTemplate() {
+        String[] labels = {"Làm – Kiểm – Chốt", "Nghiên cứu – Tổng hợp",
+                "Code – Review – Test", "Thiết kế – Phản biện",
+                "Nội dung – Biên tập"};
+        int[] icons = {R.drawable.ic_users, R.drawable.ic_search,
+                R.drawable.ic_list, R.drawable.ic_palette, R.drawable.ic_edit};
+        Ui.choiceSheet(this, R.drawable.ic_zap, "Workflow mẫu",
+                labels, icons, -1, this::startTemplate);
+    }
+
+    /** 1-tap template: Làm/Kiểm chéo/Chốt final + checklist mẫu, 2 vòng,
+     *  cổng duyệt bật. User only fills the task and saves. */
+    private void startTemplate(int which) {
         startCreate();
-        draft.name = "Đội Muse phối hợp";
+        String[] names = {"Làm – Kiểm – Chốt", "Nghiên cứu – Tổng hợp",
+                "Code – Review – Test", "Thiết kế – Phản biện",
+                "Nội dung – Biên tập"};
+        draft.name = names[Math.max(0, Math.min(which, names.length - 1))];
         draft.task = "";
         draft.checklist.clear();
         draft.checklist.add("Đúng yêu cầu nhiệm vụ, không thiếu phần nào");
         draft.checklist.add("Số liệu/nội dung chính xác, có dẫn chứng");
         draft.checklist.add("Trình bày rõ ràng, không lỗi chính tả");
         draft.checklist.add("Có file kết quả đính kèm (nếu nhiệm vụ cần file)");
+        if (which == 1) {
+            draft.checklist.clear();
+            draft.checklist.add("Có nguồn dẫn chứng cho mỗi kết luận");
+            draft.checklist.add("Tổng hợp rõ điểm giống/khác giữa các nguồn");
+            draft.checklist.add("Nêu rủi ro và phần chưa chắc chắn");
+        } else if (which == 2) {
+            draft.checklist.clear();
+            draft.checklist.add("Code chạy được, có bằng chứng test");
+            draft.checklist.add("Không phá tính năng cũ, không lộ secret");
+            draft.checklist.add("Review nêu lỗi theo mức độ nghiêm trọng");
+        } else if (which == 3) {
+            draft.checklist.clear();
+            draft.checklist.add("Đúng brief, bố cục rõ, không trùng chức năng");
+            draft.checklist.add("Phản biện nêu ít nhất 3 điểm yếu");
+            draft.checklist.add("Bản chốt kèm lý do chọn phương án");
+        } else if (which == 4) {
+            draft.checklist.clear();
+            draft.checklist.add("Đúng giọng và định dạng trong thư viện chung");
+            draft.checklist.add("Không lỗi chính tả, không dài dòng");
+            draft.checklist.add("Tiêu đề và mở đầu cuốn hút, đúng nội dung");
+        }
         draft.maxRounds = 2;
         draft.approvalGate = true;
         render();
@@ -800,7 +850,7 @@ public class TeamActivity extends Activity {
             }
         }
         files.addView(actionRow(Ui.iconLabelButton(this, R.drawable.ic_folder,
-                "Thêm file đầu vào", false, false, v -> {
+                "Đính kèm file / ảnh", true, false, v -> {
                     syncDraft(nameInput, taskInput, checklistInput);
                     pickInputFiles();
                 }), null));
@@ -867,8 +917,8 @@ public class TeamActivity extends Activity {
                 "Kiểm soát chất lượng"));
         LinearLayout control = Ui.card(this);
         control.addView(Ui.row(this, R.drawable.ic_shield,
-                "Ha duyệt trước khi gửi ra ngoài",
-                "Bật: Chốt final xong chờ Ha duyệt mới gửi báo cáo",
+                "Bạn duyệt trước khi gửi ra ngoài",
+                "Bật: Chốt final xong chờ bạn duyệt mới gửi báo cáo",
                 Ui.toggle(this, d.approvalGate, checked -> {
                     syncDraft(nameInput, taskInput, checklistInput);
                     d.approvalGate = checked;

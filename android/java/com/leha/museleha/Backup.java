@@ -1,7 +1,3 @@
-/*
- * MuseLEHA - Copyright Le Ha
- * SPDX-License-Identifier: Apache-2.0
- */
 package com.leha.museleha;
 
 import android.content.Context;
@@ -67,7 +63,7 @@ public final class Backup {
             // meta.json
             JSONObject meta = new JSONObject();
             meta.put("app", "MuseLEHA");
-            meta.put("version", "1.7.5");
+            meta.put("version", "1.8.7");
             meta.put("createdAt", System.currentTimeMillis());
             List<Store.Account> accounts = Store.loadAccounts(ctx);
             int used = 0;
@@ -82,6 +78,10 @@ public final class Backup {
                 zipDir(zos, avatarFiles, "avatars");
             }
             putFileIfExists(zos, new File(filesDir, "jobs.json"), "jobs.json");
+            putFileIfExists(zos, new File(filesDir, "library.json"), "library.json");
+            putFileIfExists(zos, new File(filesDir, "team.json"), "team.json");
+            File libraryFiles = new File(filesDir, "library");
+            if (libraryFiles.isDirectory()) zipDir(zos, libraryFiles, "library");
             File jobFiles = new File(filesDir, "jobs");
             if (jobFiles.isDirectory()) {
                 zipDir(zos, jobFiles, "jobs");
@@ -178,8 +178,10 @@ public final class Backup {
         if (name.contains("..") || name.startsWith("/") || name.contains("\\")) return false;
         if (name.equals("meta.json") || name.equals("accounts.json")
                 || name.equals("settings.json") || name.equals("jobs.json")
+                || name.equals("library.json") || name.equals("team.json")
                 || name.equals("tabs.json")) return true;
         if (name.startsWith("jobs/") && name.length() > 5) return true;
+        if (name.startsWith("library/") && name.length() > 8) return true;
         if (name.startsWith("avatars/") && name.length() > 8
                 && name.endsWith(".jpg")) return true;
         if (name.startsWith("tab-avatars/") && name.length() > 12
@@ -294,6 +296,13 @@ public final class Backup {
         copyIfExists(new File(extractedDir, "accounts.json"), new File(filesDir, "accounts.json"));
         copyIfExists(new File(extractedDir, "settings.json"), new File(filesDir, "settings.json"));
         copyIfExists(new File(extractedDir, "jobs.json"), new File(filesDir, "jobs.json"));
+        copyIfExists(new File(extractedDir, "library.json"), new File(filesDir, "library.json"));
+        copyIfExists(new File(extractedDir, "team.json"), new File(filesDir, "team.json"));
+        File srcLibrary = new File(extractedDir, "library");
+        if (srcLibrary.isDirectory()) {
+            deleteRecursively(new File(filesDir, "library"));
+            copyDir(srcLibrary, new File(filesDir, "library"));
+        }
         File srcJobFiles = new File(extractedDir, "jobs");
         if (srcJobFiles.isDirectory()) {
             copyDir(srcJobFiles, new File(filesDir, "jobs"));

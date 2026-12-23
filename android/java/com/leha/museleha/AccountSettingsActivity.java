@@ -1,7 +1,3 @@
-/*
- * MuseLEHA - Copyright Le Ha
- * SPDX-License-Identifier: Apache-2.0
- */
 package com.leha.museleha;
 
 import android.app.Activity;
@@ -219,6 +215,13 @@ public class AccountSettingsActivity extends Activity {
         display.addView(Ui.divider(this));
         display.addView(Ui.menuRow(this, R.drawable.ic_palette, "Đổi màu",
                 null, v -> colorDialog(account)));
+        display.addView(Ui.divider(this));
+        display.addView(Ui.row(this, R.drawable.ic_star, "Ưu tiên lên đầu",
+                null,
+                Ui.toggle(this, account.pinned, v -> {
+                    account.pinned = v;
+                    save(account);
+                }), null));
         content.addView(display);
 
         content.addView(Ui.groupTitle(this, R.drawable.ic_zap, "Tự động"));

@@ -6,6 +6,70 @@ versioning for the Android app (`android/version.properties`).
 
 <!-- CHANGELOG:INSERT -->
 
+## [1.8.7] - 2026-12-23
+
+Unified Android + Desktop release (same version both platforms).
+
+- Enter key setting on both platforms: Enter = Send or Enter = New line,
+  Shift+Enter does the opposite; persisted and injected into every
+  account/app composer (IME composition is never intercepted).
+- Android synced to the Desktop model, adapted for mobile: final logo,
+  public copy (no personal approver wording; "by Le Ha" only in the
+  copyright line), five preset Team workflows, shared knowledge/style
+  library with approval gate/version/rollback and context pack in team
+  prompts, Master UI choice sheets, spellcheck permanently off,
+  chat-name in the account strip/task description, deduplicated menu
+  (home/reload rows removed), shared connectors. Android cap stays 15,
+  top account strip, no left rail/pinning.
+- Android backup now includes the shared library and team workflows.
+- Android versionCode 17, same signer (install-over).
+
+## [1.8.6] - 2026-12-23
+
+### Changed
+- Desktop: native title bar hidden. Frameless window with a compact
+  in-app drag bar (no logo/name), custom minimize/maximize/close
+  controls, double-click to maximize; thick frame keeps Windows
+  Snap, split-screen, resize edges and screenshot capture working.
+- Desktop: app rail (column 1) is icon-only for every app, with the
+  app name as a hover tooltip.
+- Desktop: add-account button is a plain "+" in the account column;
+  the duplicate add-account, home, reload and find-in-page entries
+  were removed from the right-hand menu, and find-in-page moved to
+  a search icon on the address bar (Ctrl+F still works).
+
+### Added
+- Desktop: collapse/expand toggle for the account column (chevron,
+  always visible, Ctrl+B), persisted; collapsed accounts are
+  icon-only with tooltips.
+- Desktop: pin-panel toggle, persisted; a pinned panel stays open
+  on outside click, re-click and Esc (the X button still closes it).
+
+### Fixed
+- Desktop: choosing an item in a dropdown no longer collapses the
+  side panel (the dropdown was counted as an outside click).
+
+## [1.8.5] - 2026-12-23
+
+### Added
+- Two-column left sidebar on Desktop: column 1 lists apps (Muse, Gmail, Facebook, Zalo, ChatGPT, Gemini, Meta AI and custom apps), column 2 lists the accounts of the selected app. Functions are no longer duplicated between the sidebar and the right-hand panels.
+- Team panel on the right: live team feed, drag-and-drop / paste / attach files and images with thumbnails, send to one account, a role or the whole team, product cards with Approve / Reject, and a live Do - Cross-check - Finalize pipeline. Two coordination modes: owner-coordinated, or main-Muse-coordinated. Five ready-made workflow templates (Do-Cross-check-Finalize, Research-Synthesis, Code-Review-Test, Design-Critique, Content-Editing), including cross-app teams (Muse, Gemini, Meta AI, ChatGPT and custom apps).
+- Shared library: knowledge and style notes, code, images, files, documents, spreadsheets, PDFs, links and prompts with previews, tags and search, version history with rollback, and an approval gate (on by default) - nothing syncs to accounts before the owner approves it. Approved context packs are delivered per account with per-account version status, and the library is included in backups.
+- Final brand mark (logo option 5, wordmark font 5) used consistently for the app icon, installer, sidebar and About dialog. "by Le Ha" appears only in the copyright line.
+- Master UI dropdowns replace every native select: rounded cards, check mark on the selected item, hover state, light/dark themes, arrow-key / Enter / Esc support, click-outside to close.
+- Hardware-acceleration toggle in Settings for screenshot tools that capture a black window (applies after restart).
+
+### Changed
+- Tab titles follow the open conversation/page name for every account and every app, including background tabs; a manually renamed tab keeps its name.
+- Spellcheck underlines are disabled permanently in every session and composer.
+- Recent-download cards have proper inner padding, ellipsised filenames, size / time / account metadata and an open-folder action.
+- Public wording pass: no personal names in the UI (for example "Auto-approve / Main Muse approves"), default display name "You", editable.
+
+### Fixed
+- Google/Gmail sign-in: plain Chrome user agent and matching client hints on every session, no Electron/app tokens, no automation flag; honest system-browser sign-in fallback when Google still refuses the embedded shell.
+- Window compatibility: standard native frame, never always-on-top, content protection off, no transparency/overlay, so screenshot and split-screen tools see a normal window.
+- Removed the duplicate logo; one brand mark in the sidebar (expanded and collapsed), distinct collapsed-layout icon.
+
 ## [1.8.4] - 2026-12-22
 
 ### Fixed
