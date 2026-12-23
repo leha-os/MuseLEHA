@@ -12,11 +12,11 @@
  "private": true,
  "scripts": {
   "start": "electron app/main.js",
-  "test": "node --test test/backup.test.js test/filename.test.js test/schedule.test.js test/connectors.test.js test/workflows.test.js test/tab-title.test.js test/team-apps.test.js test/enter-key.test.js",
+  "test": "node --test test/backup.test.js test/filename.test.js test/schedule.test.js test/connectors.test.js test/workflows.test.js test/tab-title.test.js test/team-apps.test.js test/enter-key.test.js test/identity.test.js",
   "build:exe": "node tools/build-exe.js",
   "dist:win": "node tools/dist-win.js"
  },
- "version": "1.8.7",
+ "version": "1.8.8",
  "author": "Le Ha",
  "build": {
   "appId": "com.leha.museleha.desktop",

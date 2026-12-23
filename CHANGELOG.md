@@ -6,6 +6,48 @@ versioning for the Android app (`android/version.properties`).
 
 <!-- CHANGELOG:INSERT -->
 
+## [1.8.8] - 2026-12-23
+
+Desktop-only release (Android stays 1.8.7; platform-only fixes bump
+only that platform).
+
+### Fixed
+- Desktop Google/Gmail/Gemini sign-in: popups now open as a real
+  in-app window on the opener's session/partition with
+  `window.opener` preserved, instead of replacing the current page
+  or spawning a default Electron window with the
+  File/Edit/View/Window menu. Every webContents (account, app,
+  connector, sign-in popup, shell) gets the same popup routing
+  before any page can call `window.open`; unrelated links go to the
+  system browser. Electron identity signals are removed from the
+  user agent, `sec-ch-ua` client hints (including the
+  full-version list and case-variant duplicates),
+  `navigator.webdriver` and `navigator.userAgentData` brands.
+  Honest limit: Google may still refuse sign-in inside any
+  embedded shell; the fallback bar says so and offers the system
+  browser, noting that session does not transfer into MuseLEHA.
+- Desktop click/hover jitter: the account strip and tab strip no
+  longer scroll themselves into view on every re-render (only on a
+  real switch, scroll position preserved), scrollbar space is
+  reserved so columns never narrow under the cursor, hover/active
+  states no longer move or re-weight labels, the Google fallback
+  bar overlays instead of pushing content down, and context menus
+  are measured hidden before they appear.
+
+### Added
+- Desktop themes: Mono, Warm and Midnight palettes, each with
+  Light / Dark / System mode, persisted and selectable in
+  Settings (the sidebar button still cycles the mode).
+- Desktop collapsed account column and icon rail show an instant
+  custom tooltip on hover/focus, with no native-title delay.
+
+### Changed
+- Desktop pin-panel now docks the panel into the layout as a grid
+  column (content shrinks beside it, no overlay); unpinned keeps
+  the overlay drawer. Pin state persists.
+- Desktop Team drawer and Team panel reordered compactly:
+  members & roles, workflow, feed, then composer / send-file.
+
 ## [1.8.7] - 2026-12-23
 
 Unified Android + Desktop release (same version both platforms).

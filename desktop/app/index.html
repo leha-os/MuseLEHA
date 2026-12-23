@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <!--
-  MuseLEHA Desktop 1.8.7 shell.
+  MuseLEHA Desktop 1.8.8 shell.
   Copyright 2026 Le Ha. SPDX-License-Identifier: Apache-2.0
 -->
 <html lang="vi">
@@ -63,7 +63,7 @@
       <button id="btn-menu" class="menu-btn icon-btn" title="Menu" aria-label="Menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
     </div>
     <div id="progress"><div id="progress-bar"></div></div>
-    <div id="google-fallback" class="hidden"><span>Google không cho đăng nhập trong app?</span><button id="btn-google-browser" class="btn primary">Đăng nhập bằng trình duyệt hệ thống</button><button id="btn-google-hide" class="icon-btn" title="Ẩn" aria-label="Ẩn">×</button></div>
+    <div id="google-fallback" class="hidden"><span>Google có thể chặn đăng nhập trong app nhúng. Đăng nhập bằng trình duyệt hệ thống thì phiên đó không tự chuyển vào MuseLEHA.</span><button id="btn-google-browser" class="btn primary">Mở trình duyệt hệ thống</button><button id="btn-google-hide" class="icon-btn" title="Ẩn" aria-label="Ẩn">×</button></div>
     <main id="content">
       <div id="webviews"></div>
       <div id="empty">
@@ -80,18 +80,27 @@
     <div id="team-resize"></div>
     <div class="team-head"><b>Đội Muse</b><span class="badge" id="team-live">Trực tiếp</span>
       <button id="team-close" class="icon-btn" title="Đóng" aria-label="Đóng">×</button></div>
-    <div class="team-mode" role="group" aria-label="Chế độ điều phối">
-      <button id="team-mode-user" class="seg on">Bạn điều phối</button>
-      <button id="team-mode-main" class="seg">Muse chính điều phối</button>
+    <div class="team-section">
+      <div class="team-section-title">Thành viên &amp; vai trò</div>
+      <div class="team-mode" role="group" aria-label="Chế độ điều phối">
+        <button id="team-mode-user" class="seg on">Bạn điều phối</button>
+        <button id="team-mode-main" class="seg">Muse chính điều phối</button>
+      </div>
+      <div class="team-user"><span class="team-avatar" id="team-user-avatar">B</span>
+        <input id="team-user-name" value="Bạn" maxlength="40" aria-label="Tên hiển thị của bạn">
+        <span class="badge">Duyệt Chốt</span></div>
+      <div id="team-members" class="team-members"></div>
     </div>
-    <div class="team-user"><span class="team-avatar" id="team-user-avatar">B</span>
-      <input id="team-user-name" value="Bạn" maxlength="40" aria-label="Tên hiển thị của bạn"></div>
-    <div id="team-pipeline" class="team-pipeline"></div>
+    <div class="team-section">
+      <div class="team-section-title">Quy trình</div>
+      <div id="team-pipeline" class="team-pipeline"></div>
+    </div>
+    <div class="team-section-title team-feed-title">Trao đổi</div>
     <div id="team-feed" class="team-feed"></div>
-    <div id="team-drop" class="team-drop">Kéo thả hoặc dán file / ảnh vào đây</div>
-    <div id="team-previews" class="team-previews"></div>
     <div class="team-compose">
       <select id="team-target"></select>
+      <div id="team-drop" class="team-drop">Kéo thả hoặc dán file / ảnh vào đây</div>
+      <div id="team-previews" class="team-previews"></div>
       <textarea id="team-msg" rows="2" placeholder="Giao việc / nhắn cho Muse…"></textarea>
       <div class="team-actions">
         <label class="btn" for="team-files">Đính kèm</label>

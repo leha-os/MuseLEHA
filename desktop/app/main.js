@@ -1,6 +1,6 @@
 'use strict';
 /**
- * MuseLEHA Desktop 1.8.7 main process.
+ * MuseLEHA Desktop 1.8.8 main process.
  * Copyright 2026 Le Ha. SPDX-License-Identifier: Apache-2.0
  *
  * Fifteen isolated Muse accounts, shared connectors with an approval
@@ -20,11 +20,12 @@ const connectors = require('./connectors');
 const workflows = require('./workflows');
 const teamBus = require('./team-bus');
 const appsCatalog = require('./apps');
+const identity = require('./identity');
 const crypto = require('crypto');
 
 const HOME_URL = 'https://muse.ai/';
 const COLORS = ['#0e7c86', '#2563eb', '#7c3aed', '#db2777', '#ea580c', '#16a34a', '#ca8a04', '#0891b2', '#4f46e5', '#be185d', '#15803d', '#b45309', '#0f766e', '#9333ea', '#1d4ed8'];
-const AUTH_HOST = /(^|\.)(muse\.ai|meta\.com|facebook\.com|google\.com|googleapis\.com|gstatic\.com|apple\.com|microsoft\.com|microsoftonline\.com|live\.com)$/i;
+const AUTH_HOST = { test: (host) => identity.isAuthHost(host) };
 const CACHE_DIRS = new Set(['Cache', 'Code Cache', 'GPUCache', 'DawnCache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'blob_storage', 'CacheStorage', 'ScriptCache', 'GrShaderCache', 'ShaderCache']);
 
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -78,7 +79,7 @@ function defaultConfig() {
     version: 1,
     accounts: [defaultAccount(1)],
     jobs: [],
-    settings: { warmLimit: 10, closeToTray: true, autoStart: false, startMinimized: false, theme: 'system', language: 'vi', sidebarCollapsed: false, collapsedLayout: 'single', updateRepo: '', uiScale: 100, enterToSend: true,
+    settings: { warmLimit: 10, closeToTray: true, autoStart: false, startMinimized: false, theme: 'system', themeName: 'mono', panelPinned: false, language: 'vi', sidebarCollapsed: false, collapsedLayout: 'single', updateRepo: '', uiScale: 100, enterToSend: true,
       autoBackup: { enabled: false, frequency: 'daily', time: '02:00', day: 1, destination: '', retention: 7 } },
     apps: [],
     library: { version: 0, approvalGate: true, style: { tone: '', format: '', taste: '', dos: '', donts: '' },
@@ -215,34 +216,17 @@ function publicState() {
 }
 function pushState() { sendUi({ type: 'state', state: publicState() }); }
 
-// 1.8.5: present as plain desktop Chrome. Google sign-in rejects
-// embedded shells whose UA or client hints still carry Electron/app
-// tokens ("browser or app may not be secure"), so the UA is built
-// from the bundled Chromium version only and the sec-ch-ua hints are
-// rewritten to match it on every session.
-function chromeMajor() {
-  return String(process.versions.chrome || '131').split('.')[0];
-}
+// 1.8.5, hardened in 1.8.8: present as plain desktop Chrome.
+// Google sign-in rejects embedded shells whose UA or client hints
+// still carry Electron/app tokens ("browser or app may not be
+// secure"), so the UA is built from the bundled Chromium version
+// only and every session rewrites the sec-ch-ua hints (including
+// the full-version list and any case-variant duplicate Chromium
+// set) to match it. See identity.js. Honest limit: a provider may
+// still refuse sign-in inside any embedded shell; the UI keeps an
+// explicit system-browser fallback and never claims a bypass.
 function cleanUA() {
-  const v = process.versions.chrome || '131.0.0.0';
-  const osPart = process.platform === 'darwin'
-    ? 'Macintosh; Intel Mac OS X 10_15_7'
-    : process.platform === 'linux'
-      ? 'X11; Linux x86_64'
-      : 'Windows NT 10.0; Win64; x64';
-  return 'Mozilla/5.0 (' + osPart + ') AppleWebKit/537.36 (KHTML, like Gecko) Chrome/' + v + ' Safari/537.36';
-}
-function clientHintHeaders() {
-  const major = chromeMajor();
-  const platform = process.platform === 'darwin' ? '"macOS"'
-    : process.platform === 'linux' ? '"Linux"' : '"Windows"';
-  return {
-    'User-Agent': cleanUA(),
-    'sec-ch-ua': '"Chromium";v="' + major + '", "Google Chrome";v="' + major + '", "Not-A.Brand";v="99"',
-    'sec-ch-ua-mobile': '?0',
-    'sec-ch-ua-platform': platform,
-    'Accept-Language': 'vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7',
-  };
+  return identity.cleanUA(process.versions.chrome, process.platform);
 }
 const headerConfigured = new WeakSet();
 function configureSessionIdentity(ses) {
@@ -251,16 +235,86 @@ function configureSessionIdentity(ses) {
   if (headerConfigured.has(ses)) return;
   headerConfigured.add(ses);
   ses.webRequest.onBeforeSendHeaders((details, cb) => {
-    const headers = { ...details.requestHeaders, ...clientHintHeaders() };
-    for (const k of Object.keys(headers)) {
-      if (/electron|museleha/i.test(String(headers[k]))) delete headers[k];
-    }
-    cb({ requestHeaders: headers });
+    cb({ requestHeaders: identity.normalizeRequestHeaders(
+      details.requestHeaders, process.versions.chrome, process.platform) });
   });
 }
 try { app.userAgentFallback = cleanUA(); } catch (_) {}
 // No automation surface: pages must not see navigator.webdriver.
+// (preload-page.js also scrubs userAgentData brands in the page.)
 try { app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled'); } catch (_) {}
+// 1.8.8: no default application menu anywhere. A popup that slips
+// past a handler must never show Electron's File/Edit/View/Window
+// menu bar (the reported screenshot).
+try { Menu.setApplicationMenu(null); } catch (_) {}
+
+/* ---- 1.8.8: popup routing for EVERY webContents ----
+ * Installed on web-contents-created, before any page can call
+ * window.open, so no guest (account/app/connector webview, sign-in
+ * popup, or the shell itself) can spawn a default Electron window.
+ * Sign-in popups (Google/Gmail/Gemini, Muse, Meta, Apple,
+ * Microsoft, OpenAI, same-site auth, ...) open as a real in-app
+ * window on the OPENER'S session/partition with window.opener
+ * preserved, no menu bar, clean UA. Unrelated links go to the
+ * system browser instead of replacing the current page. */
+function installPopupHandler(wc) {
+  if (!wc || wc.__muselehaPopupHandler) return;
+  wc.__muselehaPopupHandler = true;
+  if (wc.getType && wc.getType() !== 'window') {
+    try { wc.setUserAgent(cleanUA()); } catch (_) {}
+  }
+  wc.setWindowOpenHandler(({ url }) => {
+    const decision = identity.popupDecision(url, wc.getURL());
+    if (decision === 'popup') {
+      const parent = BrowserWindow.fromWebContents(wc) || win;
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 520, height: 680, minWidth: 360, minHeight: 480,
+          parent: parent && !parent.isDestroyed() ? parent : undefined,
+          title: 'Đăng nhập',
+          icon: path.join(__dirname, 'icon.png'),
+          autoHideMenuBar: true,
+          backgroundColor: nativeTheme.shouldUseDarkColors ? '#0F1117' : '#FFFFFF',
+          webPreferences: {
+            // Same session object = same partition/cookies as the
+            // opener, so the login lands in the right account.
+            session: wc.session,
+            preload: path.join(__dirname, 'preload-page.js'),
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+            webviewTag: false,
+          },
+        },
+      };
+    }
+    if (decision === 'external') shell.openExternal(url).catch(() => {});
+    return { action: 'deny' };
+  });
+  wc.on('did-create-window', (child) => {
+    try { child.removeMenu(); } catch (_) {}
+    try { child.setMenuBarVisibility(false); } catch (_) {}
+    try { child.webContents.setUserAgent(cleanUA()); } catch (_) {}
+  });
+  // One shared guest context menu (no native-menu popup windows,
+  // no duplicate menus from per-attach handlers).
+  wc.on('context-menu', (_e, params) => {
+    if (wc.__muselehaMain) return; // shell UI keeps its own menus
+    const items = [];
+    if (params.linkURL) items.push(
+      { label: 'Open link in browser', click: () => shell.openExternal(params.linkURL) },
+      { label: 'Copy link', click: () => require('electron').clipboard.writeText(params.linkURL) },
+      { type: 'separator' });
+    if (params.isEditable) items.push({ role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { type: 'separator' });
+    else if (params.selectionText) items.push({ role: 'copy' }, { type: 'separator' });
+    items.push({ role: 'selectAll' }, { label: 'Reload', click: () => wc.reload() });
+    const owner = BrowserWindow.fromWebContents(wc) || win;
+    Menu.buildFromTemplate(items).popup({ window: owner });
+  });
+}
+app.on('web-contents-created', (_e, wc) => installPopupHandler(wc));
+
 const partitionOf = (slot) => 'persist:acc' + String(slot).padStart(2, '0');
 const VAULT_PARTITION = 'persist:vault';
 // One-time profile migration from the pre-1.8.2 partition names so
@@ -597,22 +651,7 @@ function attachAppWebContents(msg, wc) {
   wc.setUserAgent(cleanUA());
   if (wc.__muselehaAppAttached) return;
   wc.__muselehaAppAttached = true;
-  wc.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/i.test(url)) wc.loadURL(url).catch(() => {});
-    else if (/^(mailto|tel):/i.test(url)) shell.openExternal(url);
-    return { action: 'deny' };
-  });
-  wc.on('context-menu', (_e, params) => {
-    const items = [];
-    if (params.linkURL) items.push(
-      { label: 'Open link in browser', click: () => shell.openExternal(params.linkURL) },
-      { label: 'Copy link', click: () => require('electron').clipboard.writeText(params.linkURL) },
-      { type: 'separator' });
-    if (params.isEditable) items.push({ role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { type: 'separator' });
-    else if (params.selectionText) items.push({ role: 'copy' }, { type: 'separator' });
-    items.push({ role: 'selectAll' }, { label: 'Reload', click: () => wc.reload() });
-    Menu.buildFromTemplate(items).popup({ window: win });
-  });
+  installPopupHandler(wc); // sign-in popups in-app, same partition
   wc.on('before-input-event', (e, input) => {
     if (input.type !== 'keyDown') return;
     const mod = input.control || input.meta;
@@ -634,13 +673,7 @@ function attachWebContents(slot, wc) {
   wc.setUserAgent(cleanUA());
   if (wc.__muselehaAttached) return;
   wc.__muselehaAttached = true;
-  wc.setWindowOpenHandler(({ url }) => {
-    let host = '';
-    try { host = new URL(url).hostname; } catch (_) {}
-    if (AUTH_HOST.test(host)) wc.loadURL(url).catch(() => {});
-    else if (/^(https?|mailto|tel):/i.test(url)) shell.openExternal(url);
-    return { action: 'deny' };
-  });
+  installPopupHandler(wc); // sign-in popups in-app, same partition
   wc.on('will-navigate', (e, url) => {
     let host = '';
     try { host = new URL(url).hostname; } catch (_) {}
@@ -672,18 +705,6 @@ function attachWebContents(slot, wc) {
     injectAutomation(slot, wc);
   });
   wc.on('page-title-updated', (_e, title) => sendUi({ type: 'title', slot, title }));
-  wc.on('context-menu', (_e, params) => {
-    const items = [];
-    if (params.linkURL) items.push(
-      { label: 'Open link in browser', click: () => shell.openExternal(params.linkURL) },
-      { label: 'Copy link', click: () => require('electron').clipboard.writeText(params.linkURL) },
-      { type: 'separator' });
-    if (params.isEditable) items.push({ role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { type: 'separator' });
-    else if (params.selectionText) items.push({ role: 'copy' }, { type: 'separator' });
-    items.push({ role: 'selectAll' },
-      { label: 'Reload', click: () => wc.reload() });
-    Menu.buildFromTemplate(items).popup({ window: win });
-  });
   wc.on('destroyed', () => {
     if (views.get(slot) && views.get(slot).wc === wc) views.delete(slot);
     for (const [k, v] of tabWc) if (v === wc) tabWc.delete(k);
@@ -1422,6 +1443,16 @@ function openConnectorWindow(connector, actorLabel) {
 
 function registerIpc() {
   ipcMain.handle('get-state', () => publicState());
+  // Shell buttons that used <a target=_blank> spawned a default
+  // Electron window with the File/Edit/View/Window menu. External
+  // links always go through here to the system browser.
+  ipcMain.handle('open-external', (_e, url) => {
+    if (/^(https?|mailto|tel):/i.test(String(url || ''))) {
+      shell.openExternal(String(url)).catch(() => {});
+      return { ok: true };
+    }
+    return { ok: false };
+  });
   ipcMain.handle('window-control', (_e, action) => {
     if (!win) return { maximized: false };
     if (action === 'minimize') win.minimize();
@@ -1535,25 +1566,8 @@ function registerIpc() {
     if (msg.kind === 'connector') {
       setupVaultSession();
       wc.setUserAgent(cleanUA());
-      if (!wc.__muselehaAttached) {
-        wc.__muselehaAttached = true;
-        wc.setWindowOpenHandler(({ url }) => {
-          if (/^https?:/i.test(url)) wc.loadURL(url).catch(() => {});
-          else if (/^(mailto|tel):/i.test(url)) shell.openExternal(url);
-          return { action: 'deny' };
-        });
-        wc.on('context-menu', (_ev, params) => {
-          const items = [];
-          if (params.linkURL) items.push(
-            { label: 'Open link in browser', click: () => shell.openExternal(params.linkURL) },
-            { label: 'Copy link', click: () => require('electron').clipboard.writeText(params.linkURL) },
-            { type: 'separator' });
-          if (params.isEditable) items.push({ role: 'cut' }, { role: 'copy' }, { role: 'paste' });
-          else if (params.selectionText) items.push({ role: 'copy' });
-          items.push({ role: 'selectAll' }, { label: 'Reload', click: () => wc.reload() });
-          Menu.buildFromTemplate(items).popup({ window: win });
-        });
-      }
+      wc.__muselehaAttached = true;
+      installPopupHandler(wc); // sign-in popups in-app, vault partition
       return;
     }
     const slot = Number(msg.slot);
@@ -1607,8 +1621,10 @@ function registerIpc() {
     if (patch.autoBackup) {
       config.settings.autoBackup = { ...(config.settings.autoBackup || {}), ...patch.autoBackup };
     }
-    nativeTheme.themeSource = ['light', 'dark'].includes(config.settings.theme)
-      ? config.settings.theme : 'system';
+    config.settings.theme = identity.normalizeThemeMode(config.settings.theme);
+    config.settings.themeName = identity.normalizeThemeName(config.settings.themeName);
+    config.settings.panelPinned = !!config.settings.panelPinned;
+    nativeTheme.themeSource = config.settings.theme;
     config.settings.uiScale = [80, 90, 100, 110, 125, 150]
       .includes(Number(config.settings.uiScale)) ? Number(config.settings.uiScale) : 100;
     // UI scale is applied to the app chrome only (renderer CSS zoom
@@ -2148,7 +2164,7 @@ function registerIpc() {
 
   ipcMain.on('page-event', (e, ev) => {
     if (!ev) return;
-    ev.slot = slotByWcId(e.sender.id) || ev.slot;
+    ev.slot = slotByWcId(e.sender.id); // sender-derived only, never page-supplied
     if (!ev.slot || !account(ev.slot)) return;
     const a = account(ev.slot);
     if (ev.type === 'page-click') { sendUi({ type: 'page-click' }); return; }
@@ -2242,6 +2258,9 @@ function createWindow(startHidden) {
       sandbox: true,
     },
   });
+  win.webContents.__muselehaMain = true;
+  installPopupHandler(win.webContents);
+  try { win.removeMenu(); } catch (_) {}
   try { win.setContentProtection(false); } catch (_) {}
   try { win.setAlwaysOnTop(false); } catch (_) {}
   win.loadFile(path.join(__dirname, 'index.html'));
@@ -2272,6 +2291,7 @@ function createWindow(startHidden) {
   });
 }
 app.whenReady().then(() => {
+  configureSessionIdentity(session.defaultSession);
   migratePartitions();
   loadConfig();
   registerIpc();

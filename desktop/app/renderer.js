@@ -50,6 +50,56 @@ function avatarHtml(a, id) {
     `${a.warm ? '<span class="dot"></span>' : ''}</span>`;
 }
 
+
+/* ---- 1.8.8: instant tooltip ----
+ * Native title tooltips wait ~1s, which makes the collapsed
+ * account column and icon rail feel broken. Elements with
+ * data-tip get a custom tooltip on hover/focus with zero delay.
+ * It is position:fixed + pointer-events:none, so it can never
+ * shift layout. Shown for the icon rail always and for the
+ * account column / sidebar foot only while collapsed. */
+(function instantTooltip() {
+  const tip = document.createElement('div');
+  tip.id = 'instant-tip';
+  tip.className = 'hidden';
+  tip.setAttribute('role', 'tooltip');
+  document.body.appendChild(tip);
+  let current = null;
+  const hide = () => { tip.classList.add('hidden'); current = null; };
+  const collapsed = () => document.body.classList.contains('collapsed') ||
+    document.body.classList.contains('auto-collapsed');
+  function show(el) {
+    const text = el.dataset.tip;
+    if (!text) return hide();
+    if (!el.closest('#app-rail') && !collapsed() &&
+        !el.classList.contains('tip-always')) return hide();
+    current = el;
+    tip.textContent = text;
+    tip.classList.remove('hidden');
+    const r = el.getBoundingClientRect();
+    const w = tip.offsetWidth, h = tip.offsetHeight;
+    tip.style.left = Math.min(r.right + 10, innerWidth - w - 8) + 'px';
+    tip.style.top = Math.max(8, Math.min(
+      r.top + r.height / 2 - h / 2, innerHeight - h - 8)) + 'px';
+  }
+  document.addEventListener('mouseover', (e) => {
+    const el = e.target.closest && e.target.closest('[data-tip]');
+    if (el && el !== current) show(el);
+    else if (!el && current && !current.contains(e.target)) hide();
+  }, true);
+  document.addEventListener('mouseout', (e) => {
+    if (current && !current.contains(e.relatedTarget)) hide();
+  }, true);
+  document.addEventListener('focusin', (e) => {
+    const el = e.target.closest && e.target.closest('[data-tip]');
+    if (el) show(el);
+  });
+  document.addEventListener('focusout', hide);
+  document.addEventListener('mousedown', hide, true);
+  addEventListener('resize', hide);
+  window.__hideTip = hide;
+})();
+
 function toast(msg, isError) {
   const el = document.createElement('div');
   el.className = 'toast' + (isError ? ' error' : '');
@@ -269,12 +319,14 @@ function ensureWebview(slot) {
   return ensureTabWebview(slot, tab);
 }
 let renamingTab = false;
+let lastActiveTabKey = '';
 function renderTabs() {
   if (renamingTab && document.querySelector('.tab-rename')) return;
   if (activeApp) return renderAppTabs();
   const bar = $('#tabs');
   if (!bar || !state) return;
   if (state.activeSlot) inheritAutoTitles(state.activeSlot);
+  const keepScroll = bar.scrollLeft; // rebuild must not jump left/right
   bar.innerHTML = '';
   const slot = state.activeSlot;
   $('#tabstrip').style.display = slot ? 'flex' : 'none';
@@ -328,7 +380,15 @@ function renderTabs() {
       renderTabs(); persistTabs(slot);
     };
     bar.appendChild(el);
-    if (tab.id === ts.activeId) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+  bar.scrollLeft = keepScroll;
+  // Only a real tab switch scrolls the active tab into view;
+  // title/favicon/state re-renders never move the strip.
+  const key = slot + ':' + ts.activeId;
+  if (key !== lastActiveTabKey) {
+    lastActiveTabKey = key;
+    const active = bar.querySelector('.tab.active');
+    if (active) active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
 }
 /* Rename a tab inline: double-click or right-click > Rename.
@@ -525,6 +585,7 @@ function openConnectorOverlay(connector) {
     connectorView = document.createElement('webview');
     connectorView.className = 'connector-view';
     connectorView.setAttribute('partition', 'persist:vault');
+    if (state && state.preloadPageUrl) connectorView.setAttribute('preload', state.preloadPageUrl);
     if (state && state.userAgent) connectorView.setAttribute('useragent', state.userAgent);
     connectorView.setAttribute('allowpopups', '');
     connectorView.addEventListener('dom-ready', () => {
@@ -594,6 +655,7 @@ function ensureAppWebview(app, acc, tab) {
   wv.dataset.account = acc.id;
   wv.dataset.tab = tab.id;
   wv.setAttribute('partition', 'persist:app-' + app.id + '-' + acc.id);
+  if (state && state.preloadPageUrl) wv.setAttribute('preload', state.preloadPageUrl);
   if (state && state.userAgent) wv.setAttribute('useragent', state.userAgent);
   wv.setAttribute('allowpopups', '');
   wv.addEventListener('focus', () => closeDrawers());
@@ -654,6 +716,7 @@ function openApp(appId, accountId) {
 function renderAppTabs() {
   const cur = currentApp();
   const bar = $('#tabs');
+  const keepScroll = bar.scrollLeft;
   bar.innerHTML = '';
   $('#tabstrip').style.display = cur ? 'flex' : 'none';
   if (!cur) return;
@@ -700,6 +763,7 @@ function renderAppTabs() {
     };
     bar.appendChild(el);
   }
+  bar.scrollLeft = keepScroll;
 }
 function renameAppTabInline(app, acc, tab, el) {
   const titleEl = el.querySelector('.tab-title');
@@ -795,7 +859,8 @@ function renderAppStrip() {
     const isActive = activeApp && activeApp.appId === app.id;
     const el = document.createElement('button');
     el.className = 'acc-item app-item' + (isActive ? ' active' : '');
-    el.title = app.name;
+    el.dataset.tip = app.name;
+    el.setAttribute('aria-label', app.name);
     el.draggable = true;
     el.innerHTML = appIconHtml(app); // 1.8.6 icon-only rail, name is the tooltip
     el.onclick = () => openApp(app.id);
@@ -941,8 +1006,11 @@ function appCatalogFlow() {
 }
 
 /* ---- Left account sidebar ---- */
+let lastActiveStripKey = '';
 function renderStrip() {
   const strip = $('#strip');
+  const scroller = $('#side-scroll');
+  const keepScroll = scroller ? scroller.scrollTop : 0;
   strip.innerHTML = '';
   const museRail = $('#rail-muse');
   if (museRail) museRail.classList.toggle('active', !activeApp);
@@ -954,7 +1022,8 @@ function renderStrip() {
       for (const acc of cur.app.accounts) {
         const el = document.createElement('button');
         el.className = 'acc-item' + (activeApp.accountId === acc.id ? ' active' : '');
-        el.title = acc.name;
+        el.dataset.tip = acc.name;
+        el.setAttribute('aria-label', acc.name);
         el.innerHTML = `${appIconHtml(cur.app)}<span class="acc-label">${esc(acc.name)}</span>`;
         el.onclick = () => openApp(cur.app.id, acc.id);
         el.oncontextmenu = (e) => { e.preventDefault(); showMenu(e.clientX, e.clientY, [
@@ -963,6 +1032,7 @@ function renderStrip() {
           ['Xoá tài khoản', () => deleteAppAccountFlow(cur.app, acc), 'danger', 'trash']]); };
         strip.appendChild(el);
       }
+      if (scroller) scroller.scrollTop = keepScroll;
       renderAppStrip(); syncWebviews(); return;
     }
   }
@@ -973,7 +1043,8 @@ function renderStrip() {
     if (filter && !normSearch(a.name).includes(filter)) continue;
     const el = document.createElement('button');
     el.className = 'acc-item' + (a.active && !activeApp ? ' active' : '');
-    el.title = a.name;
+    el.dataset.tip = a.name;
+    el.setAttribute('aria-label', a.name);
     el.innerHTML = `${avatarHtml(a)}
       <span class="acc-label">${esc(a.name)}</span>`;
     el.onclick = () => {
@@ -983,7 +1054,13 @@ function renderStrip() {
     };
     el.oncontextmenu = (e) => { e.preventDefault(); accountMenu(e.clientX, e.clientY, a); };
     strip.appendChild(el);
-    if (a.active) el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+  if (scroller) scroller.scrollTop = keepScroll;
+  const stripKey = String(state.activeSlot || '');
+  if (stripKey !== lastActiveStripKey) {
+    lastActiveStripKey = stripKey;
+    const active = strip.querySelector('.acc-item.active');
+    if (active) active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
   $('#btn-add').style.display = '';
   renderAppStrip();
@@ -1007,12 +1084,14 @@ function showMenu(x, y, items, alignRight) {
     d.onclick = () => { menu.classList.add('hidden'); setOverlay(false); fn(); };
     menu.appendChild(d);
   }
+  menu.style.visibility = 'hidden'; // measure first, no flash/jump
   menu.classList.remove('hidden');
   setOverlay(true);
   const w = menu.offsetWidth;
   const h = menu.offsetHeight;
   menu.style.left = Math.max(8, Math.min(alignRight ? x - w : x, innerWidth - w - 8)) + 'px';
   menu.style.top = Math.max(8, Math.min(y, innerHeight - h - 8)) + 'px';
+  menu.style.visibility = '';
 }
 function accountMenu(x, y, a) {
   showMenu(x, y, [
@@ -1459,7 +1538,7 @@ function aboutModal() {
       <button class="btn primary" id="ab-close">Đóng</button>
     </div>`);
   const open = (url) => { const a = document.createElement('a');
-    a.href = url; a.target = '_blank'; a.rel = 'noreferrer'; a.click(); };
+    window.api.openExternal(url); };
   m.querySelector('#ab-web').onclick = () => open('https://muse.ai');
   m.querySelector('#ab-github').onclick = () =>
     open(repo ? 'https://github.com/' + repo : 'https://github.com');
@@ -1536,6 +1615,9 @@ async function restoreFlow() {
 let activePanel = 'closed';
 let panelPinned = false;
 function updatePanelPin() {
+  // Pinned = docked grid column: content shrinks beside it, no
+  // overlay. Unpinned = overlay drawer over the page.
+  document.body.classList.toggle('panel-pinned', panelPinned);
   const btn = $('#panel-pin'); if (!btn) return;
   btn.classList.toggle('pinned', panelPinned);
   btn.setAttribute('aria-pressed', String(panelPinned));
@@ -1951,28 +2033,59 @@ function pipelineHtml(wf) {
       <button class="wf-folder" data-id="${wf.id}">${icon('folder')}<span>Mở thư mục Team</span></button>
     </div>`;
 }
+/* Members + roles, derived from the main approver and workflow
+ * role assignments (Làm / Kiểm chéo / Chốt final). One compact
+ * list shared by the Team drawer and the Team panel. */
+function teamMembers() {
+  const created = state.accounts.filter((a) => a.created);
+  const roles = new Map();
+  const add = (slot, role) => {
+    if (!slot) return;
+    if (!roles.has(slot)) roles.set(slot, []);
+    if (!roles.get(slot).includes(role)) roles.get(slot).push(role);
+  };
+  add(state.mainApproverSlot, 'Muse chính');
+  for (const wf of state.workflows || []) {
+    add(wf.roles.lam, 'Làm');
+    add(wf.roles.kiem, 'Kiểm chéo');
+    add(wf.roles.chot, 'Chốt final');
+  }
+  return created.map((a) => ({
+    name: a.name || ('Tài khoản ' + a.slot),
+    color: a.color,
+    warm: !!a.warm,
+    role: (roles.get(a.slot) || ['Thành viên']).join(' · '),
+  }));
+}
 function panelTeam(body) {
   const gateJobs = state.jobs.filter((j) => j.gate === 'ha');
   const transfers = state.teamTransfers || [];
   const created = state.accounts.filter((a) => a.created);
+  const members = teamMembers();
   body.innerHTML = `
-    <div class="group"><div class="group-title">Gửi file trực tiếp giữa các Muse</div>
+    <div class="group"><div class="group-title">Thành viên & vai trò</div>
+      <div class="row-item"><span class="team-avatar">B</span>
+        <span class="grow">${esc(userNameSafe())}
+        <span class="sub" style="display:block">Điều phối · Duyệt bước Chốt</span></span>
+        <span class="badge ok">Chủ đội</span></div>
+      ${members.length ? members.map((m) => `<div class="row-item">
+        <span class="avatar" style="--ring-color:${esc(m.color)}">${LOGO_MARK}${m.warm ? '<span class="dot"></span>' : ''}</span>
+        <span class="grow">${esc(m.name)}
+        <span class="sub" style="display:block">${esc(m.role)}</span></span>
+        <span class="badge">${m.warm ? 'Đang mở sẵn' : 'Chưa mở'}</span></div>`).join('')
+        : '<div class="row-item"><span class="grow muted-text">Chưa có tài khoản Muse nào.</span></div>'}
+    </div>
+    <div class="group"><div class="group-title">Quy trình</div>
+      ${[['Làm – Kiểm – Chốt','Thực hiện nhiệm vụ, kiểm chéo độc lập, chốt bản final.'],
+         ['Nghiên cứu – Tổng hợp','Nghiên cứu nhiều nguồn, tổng hợp thành báo cáo rõ ràng.'],
+         ['Code – Review – Test','Viết code theo module, review, chạy kiểm thử và sửa lỗi.'],
+         ['Thiết kế – Phản biện – Chốt','Đề xuất thiết kế, phản biện điểm yếu, chốt phương án.'],
+         ['Nội dung – Biên tập','Soạn nội dung, biên tập giọng điệu và định dạng, chốt bản đăng.']]
+        .map(([n,d],i) => `<button class="menu-row wf-preset" data-i="${i}">${icon('users')}<span class="grow"><span class="menu-label">${n}</span><span class="sub">${d}</span></span><span class="chev">›</span></button>`).join('')}
       <div class="panel-form">
-        <label class="form-label">Từ tài khoản</label>
-        <select id="team-from">${accountOptions(state.activeSlot, false)}</select>
-        <label class="form-label">Tới tài khoản</label>
-        <select id="team-to">${accountOptions(created[1] ? created[1].slot : state.activeSlot, false)}</select>
-        <button class="btn primary" id="team-send">${icon('send')}<span>Chọn file, đính kèm ngay</span></button>
-        <button class="btn" id="team-confirm">${icon('check')}<span>Gửi ngay (xác nhận)</span></button>
+        <button class="btn primary" id="wf-add">${icon('plus')}<span>Thêm quy trình</span></button>
       </div>
     </div>
-    ${transfers.length ? `<div class="group"><div class="group-title">Chuyển file trực tiếp</div>
-      ${transfers.slice(0, 12).map((t) => `<div class="row-item"><span class="grow">
-        <b>${esc(t.name || '')}</b> <span class="sub" style="display:block">
-        ${esc(accountName(t.fromSlot) || 'Hệ thống')} → ${esc(accountName(t.toSlot) || 'Thu file')} ·
-        ${teamFmtSize(t.size)} · ${esc(t.status)} · ${t.progress || 0}% · ${fmtTime(t.time)}</span></span>
-        <span class="badge">${t.progress || 0}%</span></div>`).join('')}
-    </div>` : ''}` + `
     ${gateJobs.length ? `<div class="group"><div class="group-title">Chờ duyệt bước Chốt</div>
       ${gateJobs.map((j) => `<div class="row-item"><span class="grow">
         <b>${esc(j.workflowName || 'Quy trình')}</b>
@@ -1996,21 +2109,28 @@ function panelTeam(body) {
         <button class="wf-edit" data-id="${wf.id}">${icon('edit')}<span>Sửa</span></button>
         <button class="wf-del" data-id="${wf.id}">${icon('trash')}<span>Xoá</span></button>
       </div>
-    </div>`).join('') : '<p class="muted-text">Chưa có quy trình nào.</p>'}
-    <div class="group"><div class="group-title">Mẫu quy trình sẵn — bấm là tạo</div>
-      ${[['Làm – Kiểm – Chốt','Thực hiện nhiệm vụ, kiểm chéo độc lập, chốt bản final.'],
-         ['Nghiên cứu – Tổng hợp','Nghiên cứu nhiều nguồn, tổng hợp thành báo cáo rõ ràng.'],
-         ['Code – Review – Test','Viết code theo module, review, chạy kiểm thử và sửa lỗi.'],
-         ['Thiết kế – Phản biện – Chốt','Đề xuất thiết kế, phản biện điểm yếu, chốt phương án.'],
-         ['Nội dung – Biên tập','Soạn nội dung, biên tập giọng điệu và định dạng, chốt bản đăng.']]
-        .map(([n,d],i) => `<button class="menu-row wf-preset" data-i="${i}">${icon('users')}<span class="grow"><span class="menu-label">${n}</span><span class="sub">${d}</span></span><span class="chev">›</span></button>`).join('')}
-    </div>
-    <button class="btn primary" id="wf-add" style="width:100%">${icon('plus')}<span>Thêm quy trình</span></button>
-    <div class="group" style="margin-top:14px"><div class="group-title">Nhật ký Đội Muse</div>
+    </div>`).join('') : '<p class="muted-text">Chưa có quy trình nào — chọn một mẫu ở trên.</p>'}
+    <div class="group"><div class="group-title">Trao đổi</div>
+      ${transfers.length ? transfers.slice(0, 12).map((t) => `<div class="row-item"><span class="grow">
+        <b>${esc(t.name || '')}</b> <span class="sub" style="display:block">
+        ${esc(accountName(t.fromSlot) || 'Hệ thống')} → ${esc(accountName(t.toSlot) || 'Thu file')} ·
+        ${teamFmtSize(t.size)} · ${esc(t.status)} · ${t.progress || 0}% · ${fmtTime(t.time)}</span></span>
+        <span class="badge">${t.progress || 0}%</span></div>`).join('')
+        : '<div class="row-item"><span class="grow muted-text">Chưa chuyển file nào.</span></div>'}
       ${(state.logs.team || []).length
         ? state.logs.team.slice(0, 20).map((l) =>
           `<div class="log"><b>${esc(l.workflow || '')}</b> — ${esc(l.detail || '')}<br>${fmtTime(l.time)}</div>`).join('')
-        : '<div class="row-item"><span class="grow muted-text">Chưa chạy quy trình nào.</span></div>'}
+        : ''}
+    </div>
+    <div class="group"><div class="group-title">Gửi file trực tiếp giữa các Muse</div>
+      <div class="panel-form">
+        <label class="form-label">Từ tài khoản</label>
+        <select id="team-from">${accountOptions(state.activeSlot, false)}</select>
+        <label class="form-label">Tới tài khoản</label>
+        <select id="team-to">${accountOptions(created[1] ? created[1].slot : state.activeSlot, false)}</select>
+        <button class="btn primary" id="team-send">${icon('send')}<span>Chọn file, đính kèm ngay</span></button>
+        <button class="btn" id="team-confirm">${icon('check')}<span>Gửi ngay (xác nhận)</span></button>
+      </div>
     </div>`;
   body.querySelectorAll('.wf-preset').forEach((b) => b.onclick = async () => {
     const presets = [
@@ -2162,6 +2282,8 @@ function panelSettings(body, acc) {
   body.innerHTML = `
     <div class="group">
       <div class="group-title">Giao diện</div>
+      <div class="row-item"><span class="grow">Chủ đề</span></div>
+      <div class="segmented">${seg('themeName', 'mono', 'Mono', s.themeName || 'mono')}${seg('themeName', 'warm', 'Warm', s.themeName || 'mono')}${seg('themeName', 'midnight', 'Midnight', s.themeName || 'mono')}</div>
       <div class="row-item"><span class="grow">Chế độ sáng/tối</span></div>
       <div class="segmented">${seg('theme', 'light', 'Sáng', s.theme || 'system')}${seg('theme', 'dark', 'Tối', s.theme || 'system')}${seg('theme', 'system', 'Hệ thống', s.theme || 'system')}</div>
       <div class="row-item"><span class="grow">Ngôn ngữ</span></div>
@@ -2426,13 +2548,20 @@ function renderPanel() {
 /* ---- Appearance: theme + language (persisted in settings) ---- */
 function applyAppearance() {
   const s = (state && state.settings) || {};
-  const theme = s.theme || 'system';
+  const theme = ['light', 'dark', 'system'].includes(s.theme) ? s.theme : 'system';
+  const themeName = ['mono', 'warm', 'midnight'].includes(s.themeName)
+    ? s.themeName : 'mono';
   const dark = theme === 'dark' ||
     (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   document.documentElement.dataset.themePref = theme;
+  document.documentElement.dataset.themeName = themeName;
+  const themeNameLabel = { mono: 'Mono', warm: 'Warm', midnight: 'Midnight' }[themeName];
   const tl = $('#theme-label');
   if (tl) tl.textContent = theme === 'dark' ? 'Tối' : theme === 'light' ? 'Sáng' : 'Hệ thống';
+  const themeBtn = $('#btn-theme');
+  if (themeBtn) themeBtn.dataset.tip = 'Chủ đề ' + themeNameLabel + ' · ' +
+    (tl ? tl.textContent : '');
   const lang = s.language === 'en' ? 'en' : 'vi';
   const ll = $('#lang-label');
   if (ll) ll.textContent = lang.toUpperCase();
@@ -2613,6 +2742,12 @@ async function checkForUpdate(repo) {
 
 
 /* ---- Wiring ---- */
+for (const [id, label] of [['btn-add', 'Thêm tài khoản'],
+    ['btn-add-app', 'Thêm ứng dụng'], ['btn-theme', 'Chế độ sáng/tối'],
+    ['btn-lang', 'Ngôn ngữ']]) {
+  const el = document.getElementById(id);
+  if (el) { el.dataset.tip = label; el.removeAttribute('title'); }
+}
 $('#btn-add').onclick = createAccountFlow;
 $('#btn-add-app').onclick = appCatalogFlow;
 $('#side-filter').addEventListener('input', (e) => {
@@ -2631,8 +2766,9 @@ async function toggleAccountColumn() {
 function updateCollapseToggle() {
   const btn = $('#btn-collapse'); if (!btn) return;
   const collapsed = document.body.classList.contains('collapsed');
-  btn.title = collapsed ? 'Mở cột tài khoản (Ctrl+B)' : 'Thu gọn cột tài khoản (Ctrl+B)';
-  btn.setAttribute('aria-label', btn.title);
+  btn.dataset.tip = collapsed ? 'Mở cột tài khoản (Ctrl+B)' : 'Thu gọn cột tài khoản (Ctrl+B)';
+  btn.removeAttribute('title');
+  btn.setAttribute('aria-label', btn.dataset.tip);
   btn.setAttribute('aria-expanded', String(!collapsed));
 }
 $('#btn-collapse').onclick = toggleAccountColumn;
@@ -2723,14 +2859,14 @@ $('#tb-copy').onclick = async () => {
 };
 $('#tb-browser').onclick = () => {
   const wv = activeApp && activeAppWebview();
-  if (wv) { const a = document.createElement('a'); a.href = wv.getURL(); a.target = '_blank'; a.click(); }
+  if (wv) window.api.openExternal(wv.getURL());
   else window.api.nav('open-browser');
 };
 const gBtn = $('#btn-google-browser');
 if (gBtn) gBtn.onclick = () => {
   const wv = activeApp && activeAppWebview();
   const url = googleFallbackUrl || (wv && wv.getURL()) || 'https://mail.google.com/';
-  const a = document.createElement('a'); a.href = url; a.target = '_blank'; a.click();
+  window.api.openExternal(url);
 };
 const gHide = $('#btn-google-hide');
 if (gHide) gHide.onclick = () => $('#google-fallback').classList.add('hidden');
@@ -3012,6 +3148,15 @@ window.api.getState().then((s) => { state = s; applyAppearance(); renderStrip();
         (state.apps || []).flatMap((app) => (app.accounts || []).map((acc) =>
           `<option value="app:${app.id}:${acc.id}">${esc(app.name)} · ${esc(acc.name)}</option>`)).join(''));
     if ([...target.options].some((o) => o.value === prev)) target.value = prev;
+    const membersEl = $('#team-members');
+    if (membersEl) {
+      const members = state ? teamMembers() : [];
+      membersEl.innerHTML = members.length ? members.map((m) =>
+        `<span class="team-member"><span class="team-member-dot" style="background:${esc(m.color)}"></span>` +
+        `<span class="team-member-name">${esc(m.name)}</span>` +
+        `<span class="team-member-role">${esc(m.role)}</span></span>`).join('')
+        : '<span class="muted-text">Chưa có thành viên.</span>';
+    }
     const wfs = (state && state.workflows) || [];
     $('#team-pipeline').innerHTML = wfs.length
       ? wfs.map((wf) => `<div class="team-pipe"><b>${esc(wf.name)}</b><span>Làm: ${esc(accountName(wf.roles.lam))} · Kiểm: ${esc(accountName(wf.roles.kiem))} · Chốt: ${esc(accountName(wf.roles.chot))}</span>${wf.pipeline ? `<span class="badge">${esc(wf.pipeline.status || '')}</span>` : ''}</div>`).join('')
@@ -3114,7 +3259,8 @@ window.api.getState().then((s) => { state = s; applyAppearance(); renderStrip();
   const museBtn = document.createElement('button');
   museBtn.id = 'rail-muse';
   museBtn.className = 'rail-app active';
-  museBtn.title = 'Muse';
+  museBtn.dataset.tip = 'Muse';
+  museBtn.setAttribute('aria-label', 'Muse');
   museBtn.innerHTML = '<img src="logo.png" alt="">'; // icon-only, tooltip = title
   museBtn.onclick = () => {
     activeApp = null;

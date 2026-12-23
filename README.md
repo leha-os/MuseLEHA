@@ -1,7 +1,7 @@
 # MuseLEHA
 
 [![CI](https://github.com/OWNER/REPO/actions/workflows/build.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/build.yml)
-![Version](https://img.shields.io/badge/version-<!--VERSION-->1.8.7<!--/VERSION-->-blue)
+![Version](https://img.shields.io/badge/version-<!--VERSION-->1.8.8<!--/VERSION-->-blue)
 ![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-3DDC84?logo=android&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-x64-0078D6?logo=windows&logoColor=white)
 ![License](https://img.shields.io/badge/license-Apache--2.0-green)
@@ -18,8 +18,9 @@ no reload, no lost draft. One account equals one Muse.
 > MuseLEHA is an independent project by Le Ha. It is not affiliated
 > with or endorsed by Meta or Muse.
 
-Current release: **<!--VERSION-->1.8.7<!--/VERSION-->** — unified Android + Desktop
-(Android versionCode 17, package `com.leha.museleha`; Desktop Windows).
+Current release: **Desktop <!--VERSION-->1.8.8<!--/VERSION-->** (Windows) and
+**Android 1.8.7** (versionCode 17, package `com.leha.museleha`). 1.8.8 is a
+Desktop-only fix release; Android is unchanged.
 
 ## Overview
 
@@ -105,6 +106,15 @@ approval gate.
   shared library holds knowledge, style, code, images and files in
   one place, versioned, and syncs to accounts only after owner
   approval.
+- **Desktop 1.8.8 fixes** - Google/Gmail/Gemini sign-in popups open
+  in-app on the same account session with no Electron menu window
+  and no Electron user-agent/client-hint/`webdriver` signals (with
+  an honest system-browser fallback if Google still refuses an
+  embedded shell); instant tooltips on the collapsed account
+  column; no click/hover layout jitter; the pinned side panel
+  docks into the layout instead of overlaying; Team panel ordered
+  members/roles, workflow, feed, composer; Mono / Warm / Midnight
+  themes with Light / Dark / System mode, persisted.
 - **One-command Windows build** - `npm run dist:win` in `desktop/`
   produces the NSIS installer `MuseLEHA-Setup-<version>.exe` and the
   portable `MuseLEHA-<version>-win64.zip` via electron-builder.

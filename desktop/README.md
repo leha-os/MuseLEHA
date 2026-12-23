@@ -1,4 +1,4 @@
-# MuseLEHA Desktop 1.8.7
+# MuseLEHA Desktop 1.8.8
 
 Windows desktop app for running unlimited isolated Muse accounts and apps
 side by side, with shared connectors and team coordination workflows.
@@ -20,7 +20,8 @@ see `LICENSE`.
   open, rename, configure, schedule, close, or delete it. Deleting
   clears the login session, scheduled jobs and connector grants,
   and frees the slot.
-- Professional compact UI: Light / Dark / System theme, full
+- Professional compact UI: Mono / Warm / Midnight themes, each with
+  Light / Dark / System mode (persisted, Settings + sidebar button), full
   English / Vietnamese interface (persisted), Ctrl+K command
   palette, Ctrl+Tab account switching, status dashboard, keyboard
   shortcuts help, settings export/import and an optional
@@ -73,6 +74,18 @@ see `LICENSE`.
   (optionally password-encrypted). Windows backups do not restore on
   Android and vice versa.
 
+- Sign-in popups (Google/Gmail/Gemini and other providers) open as
+  a real in-app window on the same account session/partition with
+  no Electron menu bar; the user agent, client hints,
+  `navigator.webdriver` and `userAgentData` carry no Electron
+  signals. Google may still refuse sign-in inside any embedded
+  shell - the app then offers the system browser honestly, without
+  claiming the session transfers back.
+- The pinned side panel docks into the layout (content shrinks
+  beside it); unpinned it overlays. The collapsed account column
+  shows instant tooltips, and the Team panel is ordered members &
+  roles, workflow, feed, composer.
+
 ## Build
 
 Requires Node.js 20+.
@@ -84,8 +97,8 @@ npm run dist:win
 ```
 
 One command builds both Windows artifacts with electron-builder
-into `dist/`: the NSIS installer `MuseLEHA-Setup-1.8.7.exe` and the
-portable `MuseLEHA-1.8.7-win64.zip` (unzip and run `MuseLEHA.exe`).
+into `dist/`: the NSIS installer `MuseLEHA-Setup-1.8.8.exe` and the
+portable `MuseLEHA-1.8.8-win64.zip` (unzip and run `MuseLEHA.exe`).
 The binaries are unsigned, so Windows SmartScreen may warn on first
 launch ("More info" then "Run anyway").
 

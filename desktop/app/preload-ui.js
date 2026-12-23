@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('api', {
   deleteAccountData: (slot) => ipcRenderer.invoke('delete-account-data', slot),
   closeAccount: (slot) => ipcRenderer.invoke('close-account', slot),
   nav: (action) => ipcRenderer.invoke('nav', action),
+  openExternal: (url) => ipcRenderer.invoke('open-external', url),
   registerWebview: (msg) => ipcRenderer.send('webview-register', msg),
   connectorViewClosed: (id) => ipcRenderer.send('connector-view-closed', id),
   setActiveTab: (msg) => ipcRenderer.send('set-active-tab', msg),

@@ -635,3 +635,101 @@ body.collapsed #strip .acc-item,body.auto-collapsed #strip .acc-item{justify-con
 #panel-pin:hover{background:var(--panel2);color:var(--text)}
 #panel-pin.pinned{background:var(--accent);color:#fff}
 .dd-menu{z-index:2000}
+
+/* ---- 1.8.8: themes Mono / Warm / Midnight x light/dark/system ----
+   Mode (data-theme) and palette (data-theme-name) are independent
+   persisted settings; system mode resolves to light/dark in JS. */
+html[data-theme-name="mono"]{
+  --bg:#F4F4F5;--panel:#FFFFFF;--panel2:#ECECEE;--line:#DEDEE2;
+  --text:#18181B;--muted:#6B6B73;--accent:#27272A;--accent2:#3F3F46;
+  --danger:#D92D20;--shadow:0 16px 40px rgba(24,24,27,.16);--ring:#FFFFFF;
+}
+html[data-theme-name="mono"][data-theme="dark"]{
+  --bg:#101012;--panel:#1A1A1D;--panel2:#26262B;--line:#33333A;
+  --text:#F4F4F5;--muted:#A1A1AA;--accent:#E4E4E7;--accent2:#FFFFFF;
+  --danger:#FF6B61;--shadow:0 16px 40px rgba(0,0,0,.55);--ring:#1A1A1D;
+}
+html[data-theme-name="mono"][data-theme="dark"] .btn.primary,
+html[data-theme-name="mono"][data-theme="dark"] .team-mode .seg.on,
+html[data-theme-name="mono"][data-theme="dark"] .chip.on,
+html[data-theme-name="mono"][data-theme="dark"] .days button.on,
+html[data-theme-name="mono"][data-theme="dark"] #panel-pin.pinned{color:#18181B}
+html[data-theme-name="warm"]{
+  --bg:#FAF5EE;--panel:#FFFDF9;--panel2:#F3EADF;--line:#E7DAC8;
+  --text:#2E2118;--muted:#85705C;--accent:#B45309;--accent2:#92400E;
+  --danger:#C2410C;--shadow:0 16px 40px rgba(120,72,20,.18);--ring:#FFFDF9;
+}
+html[data-theme-name="warm"][data-theme="dark"]{
+  --bg:#1C1410;--panel:#2A1E16;--panel2:#38281C;--line:#4A3524;
+  --text:#F7EDE2;--muted:#C4A88F;--accent:#F59E0B;--accent2:#FBBF24;
+  --danger:#FB923C;--shadow:0 16px 40px rgba(0,0,0,.55);--ring:#2A1E16;
+}
+html[data-theme-name="warm"][data-theme="dark"] .btn.primary,
+html[data-theme-name="warm"][data-theme="dark"] .team-mode .seg.on,
+html[data-theme-name="warm"][data-theme="dark"] .chip.on,
+html[data-theme-name="warm"][data-theme="dark"] .days button.on,
+html[data-theme-name="warm"][data-theme="dark"] #panel-pin.pinned{color:#2E2118}
+html[data-theme-name="midnight"]{
+  --bg:#EEF1FA;--panel:#FFFFFF;--panel2:#E2E8F8;--line:#CBD6F2;
+  --text:#131A33;--muted:#5D6B94;--accent:#3B4FD8;--accent2:#2F3FB4;
+  --danger:#D92D20;--shadow:0 16px 40px rgba(30,41,110,.18);--ring:#FFFFFF;
+}
+html[data-theme-name="midnight"][data-theme="dark"]{
+  --bg:#070B1D;--panel:#0D1430;--panel2:#16204A;--line:#24306B;
+  --text:#E6EBFF;--muted:#93A3D9;--accent:#6D8DFF;--accent2:#93ACFF;
+  --danger:#FF7A70;--shadow:0 16px 40px rgba(0,0,0,.65);--ring:#0D1430;
+}
+
+/* ---- 1.8.8: stable layout, no click/hover jitter ----
+   - scrollbar space is always reserved, so a scrollbar appearing
+     never narrows the column under the cursor;
+   - hover/active states change colour/shadow only, never size,
+     weight or position;
+   - the Google fallback bar overlays the page instead of taking a
+     grid row and pushing the content down. */
+#side-scroll,#panel-body,.team-feed,.modal,#app-rail{scrollbar-gutter:stable}
+.acc-item:hover .avatar{transform:none}
+.avatar{transition:box-shadow .15s}
+.acc-label{font-weight:600}
+.acc-item.active .acc-label{font-weight:600}
+.tab-title{font-weight:600}
+#main-col{position:relative}
+#google-fallback{position:absolute;top:88px;left:12px;right:12px;z-index:80;
+  border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);
+  background:var(--panel)}
+#google-fallback span{flex:1;min-width:0}
+button:focus-visible,input:focus-visible,select:focus-visible,
+textarea:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+
+/* ---- 1.8.8: instant tooltip (zero delay, fixed, no layout shift) ---- */
+#instant-tip{position:fixed;z-index:3000;pointer-events:none;
+  background:var(--text);color:var(--bg);font-size:12px;font-weight:600;
+  padding:5px 10px;border-radius:8px;white-space:nowrap;
+  box-shadow:var(--shadow);max-width:280px;overflow:hidden;text-overflow:ellipsis}
+
+/* ---- 1.8.8: pinned panel docks into the grid ----
+   Pinned: third grid column, content shrinks beside it, no
+   overlay/shadow. Unpinned keeps the overlay drawer. */
+body.panel-pinned #app{grid-template-columns:auto minmax(0,1fr) auto}
+body.panel-pinned #panel{position:relative;top:auto;right:auto;bottom:auto;
+  grid-column:3;grid-row:1;height:auto;align-self:stretch;
+  width:min(360px,42vw);box-shadow:none;border-left:1px solid var(--line)}
+
+/* ---- 1.8.8: Team drawer order members/roles -> workflow -> feed
+   -> composer, compact sections ---- */
+.team-section{border-bottom:1px solid var(--line);padding-bottom:8px}
+.team-section-title{font-size:10.5px;font-weight:700;letter-spacing:.8px;
+  text-transform:uppercase;color:var(--muted);padding:10px 14px 0}
+.team-feed-title{padding:10px 14px 2px}
+.team-mode{padding-top:8px}
+.team-user{padding-top:8px}
+.team-members{display:flex;flex-wrap:wrap;gap:6px;padding:8px 12px 2px}
+.team-member{display:inline-flex;align-items:center;gap:6px;max-width:100%;
+  background:var(--panel2);border-radius:999px;padding:4px 10px 4px 8px;font-size:12px}
+.team-member-dot{width:9px;height:9px;flex:0 0 9px;border-radius:50%}
+.team-member-name{font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.team-member-role{color:var(--muted);white-space:nowrap}
+.team-pipeline{padding:8px 12px 2px}
+.team-feed{min-height:0}
+.team-compose #team-drop{margin:0}
+.team-compose .team-previews{padding:0}
