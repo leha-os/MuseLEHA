@@ -261,7 +261,7 @@ public final class AutoEngine {
             + "function killSpell(){document.querySelectorAll('textarea,input,[contenteditable]')"
             + ".forEach(function(el){el.setAttribute('spellcheck','false');});"
             + "if(document.body)document.body.setAttribute('spellcheck','false');}"
-            + "killSpell();setInterval(killSpell,2000);"
+            + "killSpell();setInterval(killSpell,8000);"
             + "function isComposer(el){return !!el&&(el.tagName==='TEXTAREA'"
             + "||el.getAttribute('contenteditable')==='true'"
             + "||el.getAttribute('role')==='textbox');}"
@@ -325,7 +325,7 @@ public final class AutoEngine {
             + "if(!name)name=clean(document.title);"
             + "var key=location.href+'|'+name;if(key===last)return;last=key;"
             + "try{MuseLEHA.chatTitle(name);}catch(e){}}"
-            + "report();setInterval(report,2500);"
+            + "report();setInterval(report,5000);"
             + "})();";
     }
 

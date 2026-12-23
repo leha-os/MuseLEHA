@@ -6,6 +6,50 @@ versioning for the Android app (`android/version.properties`).
 
 <!-- CHANGELOG:INSERT -->
 
+## [1.8.14] - 2026-12-23
+
+Android only (versionCode 24, install-over). Google Drive file links
+tapped in chat now download directly in the background (progress chip
++ notification, no covering sheet, no Drive preview page); the Drive
+preview download button is intercepted the same way, with confirm /
+virus-scan interstitial parsing, cookie handling, alternate Drive
+endpoints on HTML/login responses, original filename from
+Content-Disposition, and the system installer opened for APKs.
+Visible Back button in the top bar beside Reload; system/gesture back
+navigates WebView history instantly and never finishes or reloads the
+warm account page (draft/scroll preserved).
+
+## [1.8.13] - 2026-12-23
+
+Android (versionCode 23, install-over) + Desktop, shared version.
+Remaining-token indicator on every Muse avatar: tiny percent badge
+on the corner (option 1) plus a progress ring around the avatar
+(option 2), colour-coded green/amber/red, unknown shows --. Values
+are read from Muse page account chrome / usage-labelled elements
+(never chat content), cached per account, refreshed on switch and
+periodically. Performance: account/state caches, deferred token
+scans, slower background DOM scans, staggered background tab-name
+polling, strip rebuild skipped when unchanged, warm tabs kept with
+no reload on switch.
+
+## [1.8.12] - 2026-12-23
+
+Android only (versionCode 22, install-over). Drag to reorder accounts in
+the top strip: long-press lifts the icon, drag left/right with live gap
+movement and edge auto-scroll, release to persist the order. Releasing
+without moving still opens the account menu, which also gains
+move-left/move-right actions for accessibility. Dragging never switches
+accounts.
+
+## [1.8.11] - 2026-12-23
+
+Android only (versionCode 21, install-over). Always-visible reload button
+in the top account strip (icon + label, beside Add/Menu); the icon spins
+while the page loads and tapping again stops the load. Reload happens in
+place in the same account WebView/profile, preserving the signed-in
+session; the composer draft is captured first and restored after reload
+when the page returns with an empty composer.
+
 ## [1.8.10] - 2026-12-23
 
 Android only (versionCode 20, install-over). Background downloads with a

@@ -255,14 +255,20 @@ public final class Downloader {
         // Retry queue: transient failures retry in background (2s/6s),
         // user is never blocked by a modal; final failure notifies with
         // a manual retry action.
+        java.util.List<String> candidates = DriveLinks.isDriveFileUrl(url)
+                ? DriveLinks.alternateUrls(url)
+                : java.util.Collections.singletonList(url);
+        int maxAttempts = Math.max(3, candidates.size());
         for (int attempt = 1; ; attempt++) {
+            String candidate = candidates.get(
+                    Math.min(attempt - 1, candidates.size() - 1));
             try {
-                downloadOnce(ctx, slot, account, url, suggested, mimeType,
+                downloadOnce(ctx, slot, account, candidate, suggested, mimeType,
                         userAgent, contentDisposition, expected, referer,
                         listener);
                 return;
             } catch (Retryable e) {
-                if (attempt >= 3) {
+                if (attempt >= maxAttempts) {
                     Runnable retry = () -> POOL.execute(() -> download(ctx,
                             slot, account, url, suggested, mimeType,
                             userAgent, contentDisposition, expected, referer,
@@ -271,7 +277,7 @@ public final class Downloader {
                             listener);
                     return;
                 }
-                try { Thread.sleep(attempt == 1 ? 2000 : 6000); }
+                try { Thread.sleep(candidates.size() > 1 && attempt < candidates.size() ? 350 : attempt == 1 ? 2000 : 6000); }
                 catch (InterruptedException ie) { return; }
             }
         }
@@ -333,8 +339,7 @@ public final class Downloader {
                 }
                 String ct0 = conn.getContentType();
                 if (code >= 200 && code < 300 && ct0 != null
-                        && ct0.contains("text/html")
-                        && DriveLinks.isDriveUrl(current)) {
+                        && ct0.contains("text/html")) {
                     String html;
                     try (InputStream in = conn.getInputStream()) {
                         java.io.ByteArrayOutputStream bos =
@@ -348,8 +353,14 @@ public final class Downloader {
                     String next = DriveLinks.confirmUrlFromHtml(html, current);
                     conn.disconnect(); conn = null;
                     if (next == null || next.equals(current)) {
-                        throw new Retryable("Google Drive chưa trả tệp "
-                                + "(trang xác nhận/đăng nhập), sẽ thử lại");
+                        // HTML is never the file (login/confirm/error):
+                        // fail this endpoint so the caller tries the
+                        // next Drive endpoint / retries in background.
+                        throw new Retryable(DriveLinks.isDriveUrl(url)
+                                ? "Google Drive chưa trả tệp, đang thử "
+                                  + "đường tải khác"
+                                : "Máy chủ trả trang HTML (đăng nhập/lỗi), "
+                                  + "không lưu thành tệp " + expected);
                     }
                     current = next;
                     continue;

@@ -5,6 +5,8 @@ import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.ArrayList;
+import java.util.List;
 
 /** Pure-Java Google Drive download helpers (JVM-testable).
  *  Drive serves an HTML confirm / virus-scan interstitial for large or
@@ -28,6 +30,32 @@ public final class DriveLinks {
     private static final Pattern HREF = Pattern.compile(
             "(?is)href=[\"']([^\"']*(?:drive\\.usercontent\\.google\\.com"
             + "|/uc\\?[^\"']*export=download|confirm=)[^\"']*)[\"']");
+
+    public static String fileId(String url) {
+        if (url == null) return null;
+        Matcher m = FILE_ID.matcher(url);
+        if (m.find()) return m.group(1);
+        Matcher q = Pattern.compile("[?&]id=([A-Za-z0-9_-]{10,})").matcher(url);
+        return isDriveUrl(url) && q.find() ? q.group(1) : null;
+    }
+
+    /** A concrete Drive file (not a folder/home page). */
+    public static boolean isDriveFileUrl(String url) {
+        return fileId(url) != null && !url.contains("/folders/");
+    }
+
+    /** Endpoints to try, in order, when one returns HTML/login/403. */
+    public static List<String> alternateUrls(String url) {
+        List<String> out = new ArrayList<>();
+        String id = fileId(url);
+        if (id == null) { if (url != null) out.add(url); return out; }
+        out.add("https://drive.usercontent.google.com/download?id=" + id
+                + "&export=download&confirm=t");
+        out.add("https://drive.google.com/uc?export=download&confirm=t&id=" + id);
+        out.add("https://docs.google.com/uc?export=download&confirm=t&id=" + id);
+        if (!out.contains(url)) out.add(url);
+        return out;
+    }
 
     public static boolean isDriveUrl(String url) {
         return url != null && (url.contains("drive.google.com")
@@ -77,6 +105,10 @@ public final class DriveLinks {
         }
         Matcher h = HREF.matcher(page);
         if (h.find()) return absolutize(h.group(1).trim(), baseUrl);
+        Matcher meta = Pattern.compile(
+            "(?is)<meta[^>]+http-equiv=[\"']refresh[\"'][^>]+content=[\"'][^;]*;\\s*url=([^\"']+)[\"']")
+            .matcher(page);
+        if (meta.find()) return absolutize(meta.group(1).trim(), baseUrl);
         // Legacy download_warning cookie flow: confirm token in page.
         Matcher c = Pattern.compile("confirm=([A-Za-z0-9_-]+)").matcher(page);
         if (c.find() && isDriveUrl(baseUrl)) {

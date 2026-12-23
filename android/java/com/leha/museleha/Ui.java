@@ -421,6 +421,40 @@ public final class Ui {
         return box;
     }
 
+    /** Pill background for the tiny token badge. */
+    public static android.graphics.drawable.Drawable pill(Context ctx, int color) {
+        android.graphics.drawable.GradientDrawable d =
+                new android.graphics.drawable.GradientDrawable();
+        d.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+        d.setCornerRadius(dp(ctx, 999));
+        d.setColor(color);
+        d.setStroke(dp(ctx, 1), surface(ctx));
+        return d;
+    }
+
+    /** Circular progress ring drawable (option 2 around avatar). */
+    public static android.graphics.drawable.Drawable tokenRing(Context ctx, int color) {
+        android.graphics.drawable.GradientDrawable track =
+                new android.graphics.drawable.GradientDrawable();
+        track.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        track.setColor(android.graphics.Color.TRANSPARENT);
+        track.setStroke(dp(ctx, 2), 0x33808080);
+        android.graphics.drawable.GradientDrawable arc =
+                new android.graphics.drawable.GradientDrawable();
+        arc.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        arc.setColor(android.graphics.Color.TRANSPARENT);
+        arc.setStroke(dp(ctx, 2), color);
+        android.graphics.drawable.ClipDrawable clip =
+                new android.graphics.drawable.ClipDrawable(arc,
+                        Gravity.START, android.graphics.drawable.ClipDrawable.HORIZONTAL);
+        android.graphics.drawable.LayerDrawable layers =
+                new android.graphics.drawable.LayerDrawable(
+                        new android.graphics.drawable.Drawable[]{track, clip});
+        layers.setId(0, android.R.id.background);
+        layers.setId(1, android.R.id.progress);
+        return layers;
+    }
+
     // ---------- avatars ----------
     /** Coloured avatar circle with a centred initial. */
     public static TextView avatar(Context ctx, String text, int color, int sizeDp, float textSp) {

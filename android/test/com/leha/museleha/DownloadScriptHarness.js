@@ -20,7 +20,8 @@ global.MuseLEHA = {
 };
 let clickHandler = null;
 global.window = global;
-global.document = { addEventListener: (type, fn) => { if (type === 'click') clickHandler = fn; } };
+global.location = { hostname: 'muse.ai', href: 'https://muse.ai/chat' };
+global.document = { title: '', querySelectorAll: () => [], body: { innerText: '' }, addEventListener: (type, fn) => { if (type === 'click') clickHandler = fn; } };
 class HTMLAnchorElement {}
 HTMLAnchorElement.prototype.click = function () { calls.push(['origClick', this.href]); };
 global.HTMLAnchorElement = HTMLAnchorElement;
@@ -42,7 +43,7 @@ eval(script);
 
 function anchor(href, attrs, text) {
   return {
-    href, title: '', textContent: text || '',
+    href, tagName: 'A', title: '', textContent: text || '', closest: function(){ return this; },
     getAttribute: (k) => (attrs && k in attrs ? attrs[k] : null),
     parentElement: null,
   };
@@ -96,6 +97,22 @@ function tap(a) {
   await new Promise(r => setTimeout(r, 50));
   eq('data-start', 'blobStart,note.txt,text/plain', calls[0].join(','));
   eq('data-end', 'blobEnd', calls[calls.length - 1][0]);
+
+  // 6) Drive file link in chat -> background download, no preview
+  calls.length = 0;
+  eq('drive-prevented', true, tap(anchor(
+    'https://drive.google.com/file/d/AbC1234567890xyz/view?usp=drivesdk', {}, 'MuseLEHA-1.8.14.apk')));
+  eq('drive-manual', 'manual,https://drive.google.com/file/d/AbC1234567890xyz/view?usp=drivesdk,MuseLEHA-1.8.14.apk', calls[0].join(','));
+
+  // 7) Drive preview download button -> native download of current file
+  global.location = { hostname: 'drive.google.com', href: 'https://drive.google.com/file/d/AbC1234567890xyz/view' };
+  global.document.title = 'MuseLEHA-1.8.14.apk - Google Drive';
+  calls.length = 0;
+  const btn = { tagName: 'BUTTON', title: '', textContent: 'Tải xuống',
+    getAttribute: (k) => (k === 'aria-label' ? 'Tải xuống' : null),
+    closest: () => null, parentElement: null };
+  eq('drive-btn-prevented', true, tap(btn));
+  eq('drive-btn-manual', 'manual,https://drive.google.com/file/d/AbC1234567890xyz/view,MuseLEHA-1.8.14.apk', calls[0].join(','));
 
   console.log('DownloadScriptHarness: ' + passed + '/' + passed + ' PASS');
 })().catch(e => { console.error(e); process.exit(1); });

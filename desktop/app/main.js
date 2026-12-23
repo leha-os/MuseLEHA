@@ -66,6 +66,7 @@ const configPath = () => path.join(app.getPath('userData'), 'museleha-config.jso
 function defaultAccount(slot) {
   return {
     slot, name: '', color: COLORS[(slot - 1) % COLORS.length], created: false,
+    tokenPercent: -1, tokenAt: 0,
     lastUrl: '', lastOpened: 0, tabs: [], activeTabId: '', tabNames: {}, drafts: {},
     settings: {
       autoDownload: { on: true, types: ['documents', 'images', 'videos', 'audio'], onlyNew: true },
@@ -162,6 +163,8 @@ function loadConfig() {
       const d = defaultAccount(slot);
       const { note: _legacy, ...a } = rawAcc;
       return { ...d, ...a, slot,
+        tokenPercent: (Number(a.tokenPercent) >= 0 && Number(a.tokenPercent) <= 100) ? Math.round(Number(a.tokenPercent)) : -1,
+        tokenAt: Number(a.tokenAt) || 0,
         tabs: stateRecovery.sanitizeTabs(a.tabs, a.activeTabId,
           'https://muse.ai/').tabs,
         activeTabId: a.activeTabId || '',
@@ -1708,6 +1711,11 @@ function registerIpc() {
     const a = account(slot);
     if (patch.name !== undefined) a.name = String(patch.name).trim() || a.name;
     if (patch.color) a.color = patch.color;
+    if (patch.tokenPercent !== undefined) {
+      const pct = Number(patch.tokenPercent);
+      a.tokenPercent = (pct >= 0 && pct <= 100) ? Math.round(pct) : -1;
+      a.tokenAt = Number(patch.tokenAt) || Date.now();
+    }
     if (patch.settings) {
       if (patch.settings.autoDownload) a.settings.autoDownload = { ...a.settings.autoDownload, ...patch.settings.autoDownload };
       if (patch.settings.autoApprove) a.settings.autoApprove = patch.settings.autoApprove;

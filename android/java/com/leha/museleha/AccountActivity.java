@@ -20,6 +20,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Process;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
@@ -88,7 +89,25 @@ public abstract class AccountActivity extends Activity {
     private int panelIndex = 0;
     private LinearLayout rootLayout;
     private LinearLayout barLayout;
+    private View reloadButton;
+    private View backButton;
+    private View reloadIcon;
+    private boolean reloading;
+    private boolean reloadPending;
+    private android.animation.ObjectAnimator reloadSpin;
     private boolean compactWindow;
+    private boolean tokenResumed;
+    private final Runnable tokenRunnable = new Runnable() {
+        @Override public void run() {
+            scanTokenUsage();
+            if (tokenResumed && webView != null) webView.postDelayed(this, 90000);
+        }
+    };
+    private View dragItem;
+    private float dragStartX;
+    private float dragLastX;
+    private boolean dragMoved;
+    private boolean suppressStripClick;
     private long stripKey = -1;
     private long lastResumeWriteAt;
     private long createdAtMs;
@@ -145,6 +164,14 @@ public abstract class AccountActivity extends Activity {
         }
 
         registerCloseReceiver();
+        // Predictive/gesture back (API 33+): same instant history path,
+        // never finish/reload the warm account task.
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    this::goBackInstant);
+        }
+        updateBackState();
     }
 
     /**
@@ -180,6 +207,20 @@ public abstract class AccountActivity extends Activity {
         stripScroll.addView(stripBox);
         avatarRow.addView(stripScroll, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        // Visible Back grouped with Reload/+ Thêm/Menu (browser controls,
+        // right side): instant WebView history, never an app reload.
+        LinearLayout back = Ui.iconButton(this, R.drawable.ic_arrow_left,
+                "Quay lại", Ui.text(this), v -> goBackInstant());
+        backButton = back;
+        avatarRow.addView(back);
+        // Reload pinned beside "+ Thêm"/Menu: always reachable without
+        // opening the menu; icon spins while the page is loading.
+        LinearLayout reload = Ui.iconButton(this, R.drawable.ic_refresh,
+                "Tải lại", Ui.text(this), v -> reloadCurrent());
+        reloadButton = reload;
+        reloadIcon = reload.getChildCount() > 0 ? reload.getChildAt(0) : null;
+        avatarRow.addView(reload);
+        if (reloading) startReloadSpin();
         // "+ Thêm" pinned OUTSIDE the scrolling strip so it is always
         // visible however many accounts exist (Ha: add button missing).
         avatarRow.addView(addAccountStripButton());
@@ -298,6 +339,116 @@ public abstract class AccountActivity extends Activity {
         return item;
     }
 
+    /**
+     * Reload the current tab/account in place. Same WebView/profile, so
+     * the signed-in session is preserved; the composer draft is captured
+     * first and restored after the reload if the page comes back empty.
+     * Tapping again while loading stops the load (browser convention).
+     */
+    private void reloadCurrent() {
+        final WebView target = popupView != null ? popupView : webView;
+        if (target == null || reloadPending) return;
+        if (reloading) {
+            try { target.stopLoading(); } catch (Exception ignored) {}
+            setReloading(false);
+            return;
+        }
+        reloadPending = true;
+        setReloading(true);
+        try { CookieManager.getInstance().flush(); } catch (Exception ignored) {}
+        final boolean[] done = {false};
+        Runnable go = () -> {
+            if (done[0]) return;
+            done[0] = true;
+            reloadPending = false;
+            try {
+                String url = target.getUrl();
+                if (url == null || "about:blank".equals(url)) {
+                    target.loadUrl(Store.homeUrlForSlot(this, slot()));
+                } else {
+                    target.reload();
+                }
+            } catch (Exception ignored) { setReloading(false); }
+        };
+        if (target != webView) { go.run(); return; }
+        // Capture the draft before reloading; restoreDraftOnce puts it
+        // back on page-finished only when the composer is empty, so a
+        // draft the site itself restored is never overwritten/duplicated.
+        String script = "(function(){"
+                + "var nodes=document.querySelectorAll('textarea,[contenteditable=\"true\"],[role=\"textbox\"]');"
+                + "var best='';"
+                + "for(var i=0;i<nodes.length;i++){var el=nodes[i];"
+                + "var v=(el.value!==undefined?el.value:(el.innerText||''))||'';"
+                + "if(v.trim().length>best.trim().length)best=v;}"
+                + "return best;})();";
+        try {
+            target.evaluateJavascript(script, value -> {
+                try {
+                    if (value != null && !"null".equals(value)) {
+                        String draft = new org.json.JSONTokener(value)
+                                .nextValue().toString();
+                        if (!draft.trim().isEmpty()) {
+                            pendingDraft = draft;
+                            Store.saveDraft(this, slot(), draft);
+                        }
+                    }
+                } catch (Exception ignored) {}
+                go.run();
+            });
+            // Never let a hung page block the reload button.
+            target.postDelayed(go, 700);
+        } catch (Exception e) {
+            go.run();
+        }
+    }
+
+    private void setReloading(boolean loading) {
+        reloading = loading;
+        if (reloadButton != null) {
+            reloadButton.setContentDescription(
+                    loading ? "Đang tải, bấm để dừng" : "Tải lại");
+        }
+        if (loading) startReloadSpin(); else stopReloadSpin();
+    }
+
+    private void startReloadSpin() {
+        if (reloadIcon == null) return;
+        stopReloadSpin();
+        reloadSpin = android.animation.ObjectAnimator.ofFloat(
+                reloadIcon, View.ROTATION, reloadIcon.getRotation(),
+                reloadIcon.getRotation() + 360f);
+        reloadSpin.setDuration(750);
+        reloadSpin.setRepeatCount(
+                android.animation.ValueAnimator.INFINITE);
+        reloadSpin.setInterpolator(
+                new android.view.animation.LinearInterpolator());
+        reloadSpin.start();
+    }
+
+    private void stopReloadSpin() {
+        if (reloadSpin != null) { reloadSpin.cancel(); reloadSpin = null; }
+        if (reloadIcon != null) reloadIcon.setRotation(0f);
+    }
+
+    /** Scan Muse page chrome for remaining-token %; cache last known. */
+    private void scanTokenUsage() {
+        if (webView == null) return;
+        try {
+            if (!"muse".equals(Store.loadAccount(this, slot()).app)) return;
+            webView.evaluateJavascript(TokenUsage.SCRIPT, value -> {
+                try {
+                    Object v = new org.json.JSONTokener(value).nextValue();
+                    int pct = v instanceof Number ? ((Number) v).intValue() : -1;
+                    if (pct >= 0 && pct <= 100
+                            && pct != Store.loadState(this, slot()).tokenPercent) {
+                        Store.saveToken(this, slot(), pct);
+                        rebuildStrip();
+                    }
+                } catch (Exception ignored) {}
+            });
+        } catch (Exception ignored) {}
+    }
+
     /** Avatar strip: used accounts (+ current), active ringed with name. */
     private void rebuildStrip() {
         if (stripBox == null) return;
@@ -333,7 +484,10 @@ public abstract class AccountActivity extends Activity {
                 active ? Ui.accentSoft(this) : android.graphics.Color.TRANSPARENT, 14));
         item.setClickable(true);
         item.setFocusable(true);
-        item.setContentDescription(a.displayName());
+        item.setTag(a.slot);
+        item.setContentDescription(a.displayName() + ". Token còn lại "
+                + TokenUsage.label(Store.loadState(this, a.slot).tokenPercent)
+                + ". Giữ lâu rồi kéo để sắp xếp");
 
         FrameLayout frame = new FrameLayout(this);
         int frameSize = Ui.dp(this, compactWindow ? 36 : 40);
@@ -356,9 +510,37 @@ public abstract class AccountActivity extends Activity {
             int dotSize = Ui.dp(this, 9);
             FrameLayout.LayoutParams dotLp = new FrameLayout.LayoutParams(
                     dotSize, dotSize, Gravity.BOTTOM | Gravity.END);
-            dotLp.setMargins(0, 0, Ui.dp(this, 2), Ui.dp(this, 2));
+            dotLp.gravity = Gravity.BOTTOM | Gravity.START;
+            dotLp.setMargins(Ui.dp(this, 2), 0, 0, Ui.dp(this, 2));
             dot.setLayoutParams(dotLp);
             frame.addView(dot);
+        }
+        { // Token remaining: option1 badge + option2 progress ring,
+          // overlaid on avatar corner/edge, zero extra layout space.
+            int pct = Store.loadState(this, a.slot).tokenPercent;
+            android.widget.ProgressBar ring = new android.widget.ProgressBar(
+                    this, null, android.R.attr.progressBarStyleHorizontal);
+            ring.setMax(100);
+            ring.setProgress(pct < 0 ? 0 : pct);
+            ring.setProgressDrawable(Ui.tokenRing(this,
+                    TokenUsage.levelColor(pct)));
+            ring.setLayoutParams(new FrameLayout.LayoutParams(
+                    frameSize, frameSize));
+            frame.addView(ring);
+            TextView badge = new TextView(this);
+            badge.setText(TokenUsage.label(pct));
+            badge.setTextSize(7.5f);
+            badge.setTypeface(Ui.font(this, true));
+            badge.setTextColor(android.graphics.Color.WHITE);
+            badge.setGravity(Gravity.CENTER);
+            badge.setPadding(Ui.dp(this, 3), 0, Ui.dp(this, 3), 0);
+            badge.setBackground(Ui.pill(this, TokenUsage.levelColor(pct)));
+            FrameLayout.LayoutParams bLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 13),
+                    Gravity.BOTTOM | Gravity.END);
+            bLp.setMargins(0, 0, -Ui.dp(this, 7), -Ui.dp(this, 3));
+            badge.setLayoutParams(bLp);
+            frame.addView(badge);
         }
         if (a.pinned) {
             android.widget.ImageView star = Ui.icon(this,
@@ -396,15 +578,118 @@ public abstract class AccountActivity extends Activity {
         }
 
         item.setOnClickListener(v -> {
-            if (a.slot == slot()) return;
+            if (suppressStripClick || a.slot == slot()) return;
             v.animate().scaleX(0.92f).scaleY(0.92f).setDuration(70)
                     .withEndAction(() -> Store.openSlot(this, a.slot)).start();
         });
         item.setOnLongClickListener(v -> {
-            accountMenu(a);
+            // Long-press lifts the icon for drag-reorder; releasing
+            // without moving opens the account menu as before.
+            dragItem = v;
+            dragMoved = false;
+            dragLastX = dragStartX;
+            v.getParent().requestDisallowInterceptTouchEvent(true);
+            v.performHapticFeedback(
+                    android.view.HapticFeedbackConstants.LONG_PRESS);
+            v.animate().scaleX(1.12f).scaleY(1.12f).alpha(0.92f)
+                    .setDuration(120).start();
+            v.setElevation(Ui.dp(this, 10));
+            v.setBackground(Ui.boundedRipple(this, Ui.accentSoft(this), 14));
             return true;
         });
+        item.setOnTouchListener((v, ev) -> {
+            if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                dragStartX = ev.getRawX();
+            }
+            if (dragItem != v) return false;
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_MOVE: {
+                    float dx = ev.getRawX() - dragStartX;
+                    if (Math.abs(dx) > Ui.dp(this, 6)) dragMoved = true;
+                    if (dragMoved) {
+                        v.setTranslationX(dx - dragOffset(v));
+                        maybeSwapDragged(v);
+                        autoScrollStrip(ev.getRawX());
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL: {
+                    boolean moved = dragMoved;
+                    finishDrag(v);
+                    if (!moved
+                            && ev.getActionMasked() == MotionEvent.ACTION_UP) {
+                        accountMenu(a);
+                    }
+                    return true;
+                }
+                default:
+                    return true;
+            }
+        });
         return item;
+    }
+
+    /** Translation already absorbed by live reordering of stripBox. */
+    private float dragOffset(View v) {
+        return v.getTag() instanceof Integer ? dragBaseOffset : 0f;
+    }
+    private float dragBaseOffset;
+
+    private void maybeSwapDragged(View v) {
+        int index = stripBox.indexOfChild(v);
+        float center = v.getLeft() + v.getTranslationX() + v.getWidth() / 2f;
+        for (int i = 0; i < stripBox.getChildCount(); i++) {
+            if (i == index) continue;
+            View other = stripBox.getChildAt(i);
+            float otherCenter = other.getLeft() + other.getWidth() / 2f;
+            boolean cross = (i < index && center < otherCenter)
+                    || (i > index && center > otherCenter);
+            if (cross) {
+                int oldLeft = v.getLeft();
+                stripBox.removeView(v);
+                stripBox.addView(v, i);
+                // Keep the icon under the finger after the gap moves.
+                dragBaseOffset += v.getLeft() - oldLeft;
+                v.setTranslationX((dragLastX - dragStartX) - dragBaseOffset);
+                other.animate().translationX(0f).setDuration(120).start();
+                v.performHapticFeedback(
+                        android.view.HapticFeedbackConstants.KEYBOARD_TAP);
+                break;
+            }
+        }
+        dragLastX = dragStartX + v.getTranslationX() + dragBaseOffset;
+    }
+
+    private void autoScrollStrip(float rawX) {
+        int[] loc = new int[2];
+        stripScroll.getLocationOnScreen(loc);
+        int edge = Ui.dp(this, 48);
+        if (rawX < loc[0] + edge) stripScroll.smoothScrollBy(-Ui.dp(this, 24), 0);
+        else if (rawX > loc[0] + stripScroll.getWidth() - edge) {
+            stripScroll.smoothScrollBy(Ui.dp(this, 24), 0);
+        }
+    }
+
+    private void finishDrag(View v) {
+        dragItem = null;
+        dragBaseOffset = 0f;
+        suppressStripClick = true;
+        v.postDelayed(() -> suppressStripClick = false, 350);
+        v.animate().scaleX(1f).scaleY(1f).alpha(1f).translationX(0f)
+                .setDuration(140).start();
+        v.setElevation(0f);
+        if (dragMoved) {
+            List<Integer> order = new ArrayList<>();
+            for (int i = 0; i < stripBox.getChildCount(); i++) {
+                Object tag = stripBox.getChildAt(i).getTag();
+                if (tag instanceof Integer) order.add((Integer) tag);
+            }
+            Store.reorderAccounts(this, order);
+            Toast.makeText(this, "Đã lưu thứ tự tài khoản",
+                    Toast.LENGTH_SHORT).show();
+        }
+        dragMoved = false;
     }
 
     private void openSeparate(Store.Account a) {
@@ -529,7 +814,9 @@ public abstract class AccountActivity extends Activity {
 
     /** Show panel over the live page (no reload): jobs/downloads/log/settings. */
     private void showPanel(int index) {
+        // back state refreshed at end of showPanel
         panelIndex = index;
+        updateBackState();
         if (panelBox == null) return;
         if (index == 0) {
             panelBox.setVisibility(View.GONE);
@@ -552,6 +839,7 @@ public abstract class AccountActivity extends Activity {
         }
         panelBox.setVisibility(View.VISIBLE);
         panelBox.bringToFront();
+        updateBackState();
     }
 
     private View panelHeader(String title) {
@@ -891,6 +1179,18 @@ public abstract class AccountActivity extends Activity {
         box.addView(Ui.menuRow(this, R.drawable.ic_edit, "Đổi tên", null,
                 v -> go.accept(() -> renameDialog(a))));
         box.addView(Ui.divider(this));
+        box.addView(Ui.menuRow(this, R.drawable.ic_arrow_left,
+                "Chuyển sang trái", "Sắp xếp vị trí trên thanh tài khoản",
+                v -> go.accept(() -> {
+                    if (Store.moveAccount(this, a.slot, -1)) rebuildStrip();
+                })));
+        box.addView(Ui.divider(this));
+        box.addView(Ui.menuRow(this, R.drawable.ic_arrow_right,
+                "Chuyển sang phải", "Sắp xếp vị trí trên thanh tài khoản",
+                v -> go.accept(() -> {
+                    if (Store.moveAccount(this, a.slot, 1)) rebuildStrip();
+                })));
+        box.addView(Ui.divider(this));
         box.addView(Ui.menuRow(this, R.drawable.ic_note, "Ghi chú", null,
                 v -> go.accept(() -> noteDialog(a))));
         box.addView(Ui.divider(this));
@@ -1082,7 +1382,7 @@ public abstract class AccountActivity extends Activity {
                 }
                 row.addView(texts, new LinearLayout.LayoutParams(0,
                         ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                if (a.pinned) {
+        if (a.pinned) {
                     row.addView(Ui.icon(this, R.drawable.ic_star,
                             Ui.accent(this), 16));
                 }
@@ -1269,6 +1569,7 @@ public abstract class AccountActivity extends Activity {
             public void onPageStarted(WebView view, String url,
                                       android.graphics.Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
+                if (view == webView || view == popupView) { setReloading(true); updateBackState(); }
                 scrubPageIdentity(view);
             }
 
@@ -1348,6 +1649,7 @@ public abstract class AccountActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                if (view == webView || view == popupView) { setReloading(false); updateBackState(); }
                 loadRetries = 0;
                 scrubPageIdentity(view);
                 CookieManager.getInstance().flush();
@@ -1358,6 +1660,7 @@ public abstract class AccountActivity extends Activity {
                     Store.saveState(AccountActivity.this, slot(), url,
                             view.getTitle(), 0);
                     restoreDraftOnce(view);
+                    view.postDelayed(() -> scanTokenUsage(), 3000);
                     if (url != null && url.startsWith("http")) {
                         updateTaskDescription();
                     }
@@ -1370,6 +1673,7 @@ public abstract class AccountActivity extends Activity {
                 if (url != null && url.startsWith("http") && view == webView) {
                     Store.saveState(AccountActivity.this, slot(), url, null, 0);
                 }
+                updateBackState();
             }
 
             @Override
@@ -1388,6 +1692,7 @@ public abstract class AccountActivity extends Activity {
                 if (view != webView) return;
                 if (newProgress >= 100) {
                     progress.setVisibility(View.GONE);
+                    setReloading(false);
                 } else {
                     progress.setVisibility(View.VISIBLE);
                     progress.setProgress(newProgress);
@@ -1825,6 +2130,28 @@ public abstract class AccountActivity extends Activity {
             streamBlobInPage(view, urlStr, null);
             return true;
         }
+        // Drive file link tapped in chat/any page: download in background
+        // immediately, never open the Drive preview page (which then
+        // failed on its own download button). Inside Drive itself only
+        // explicit download endpoints/buttons are intercepted, so folder
+        // browsing still works.
+        if (("http".equals(scheme) || "https".equals(scheme))
+                && DriveLinks.isDriveFileUrl(urlStr)) {
+            String cur = view.getUrl();
+            boolean onDrive = cur != null && DriveLinks.isDriveUrl(cur);
+            boolean explicit = urlStr.contains("export=download")
+                    || urlStr.contains("drive.usercontent.google.com");
+            if (!onDrive || explicit) {
+                String suggested = null;
+                String title = view.getTitle();
+                if (onDrive && title != null && title.contains(".")) {
+                    suggested = title.replaceAll(
+                            "(?i)\\s*[-–|]\\s*Google Drive.*$", "").trim();
+                }
+                startManualDownload(urlStr, suggested, null, null);
+                return true;
+            }
+        }
         if (("http".equals(scheme) || "https".equals(scheme))
                 && FileNames.isDownloadUrl(urlStr)
                 && !urlStr.equals(view.getUrl())) {
@@ -2240,6 +2567,9 @@ public abstract class AccountActivity extends Activity {
                         System.currentTimeMillis());
             }, "museleha-state").start();
         }
+        updateBackState();
+        tokenResumed = true;
+        if (webView != null) { webView.removeCallbacks(tokenRunnable); webView.postDelayed(tokenRunnable, 2500); }
         Perf.log(getFilesDir(), "resume acc" + slot(),
                 System.currentTimeMillis() - t0);
     }
@@ -2263,6 +2593,8 @@ public abstract class AccountActivity extends Activity {
             CookieManager.getInstance().flush();
         } catch (Exception ignored) {
         }
+        tokenResumed = false;
+        if (webView != null) webView.removeCallbacks(tokenRunnable);
         AppLock.onPaused();
         super.onPause();
     }
@@ -2283,18 +2615,35 @@ public abstract class AccountActivity extends Activity {
         super.onDestroy();
     }
 
-    @Override
-    public void onBackPressed() {
+    /** Instant back: popup -> panel -> WebView history -> warm task to
+     *  back. The page/draft/scroll stay alive; no reload, no finish. */
+    private void goBackInstant() {
         if (popupView != null) {
             if (popupView.canGoBack()) popupView.goBack();
             else closePopup();
         } else if (panelIndex != 0) {
             showPanel(0);
         } else if (webView != null && webView.canGoBack()) {
+            snapshotDraft();
             webView.goBack();
         } else {
             moveTaskToBack(true);
         }
+        updateBackState();
+    }
+
+    private void updateBackState() {
+        if (backButton == null) return;
+        boolean can = popupView != null || panelIndex != 0
+                || (webView != null && webView.canGoBack());
+        backButton.setAlpha(can ? 1f : 0.45f);
+        backButton.setContentDescription(can ? "Quay lại"
+                : "Quay lại (thu nhỏ ứng dụng)");
+    }
+
+    @Override
+    public void onBackPressed() {
+        goBackInstant();
     }
 
     @Override

@@ -49,6 +49,19 @@ public final class DriveLinksTest {
               "<html><form action=\"https://accounts.google.com/signin\">"
               + "<input name=\"Email\" value=\"\"></form></html>",
               "https://accounts.google.com/signin")));
+        eq("file-id", "1JhhIWzrLpnYc6J56S1bP-8yTLeP5wOX1",
+            DriveLinks.fileId("https://drive.google.com/file/d/1JhhIWzrLpnYc6J56S1bP-8yTLeP5wOX1/view"));
+        eq("is-file", true, DriveLinks.isDriveFileUrl(
+            "https://drive.google.com/file/d/1JhhIWzrLpnYc6J56S1bP-8yTLeP5wOX1/view?usp=drivesdk"));
+        eq("folder-not-file", false, DriveLinks.isDriveFileUrl(
+            "https://drive.google.com/drive/folders/1JhhIWzrLpnYc6J56S1bP-8yTLeP5wOX1"));
+        eq("alternates", 4, DriveLinks.alternateUrls(
+            "https://drive.google.com/file/d/1JhhIWzrLpnYc6J56S1bP-8yTLeP5wOX1/view").size());
+        eq("meta-refresh",
+            "https://drive.usercontent.google.com/download?id=X1234567890&confirm=t",
+            DriveLinks.confirmUrlFromHtml(
+              "<meta http-equiv=\"refresh\" content=\"0; url=https://drive.usercontent.google.com/download?id=X1234567890&amp;confirm=t\">",
+              "https://drive.google.com/uc?id=X1234567890"));
         System.out.println("DriveLinksTest: " + passed + "/" + passed + " PASS");
     }
 }

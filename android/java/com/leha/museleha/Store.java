@@ -45,6 +45,27 @@ public final class Store {
     };
 
     private Store() {}
+    // 1.8.13 perf: in-process caches keyed by file mtime+length.
+    // Strip rebuilds read every account/state; disk+JSON each time
+    // was switch lag. Callers get copies, cache stays pristine.
+    private static List<Account> accountsCache;
+    private static long accountsCacheKey = -1;
+    private static final java.util.Map<Integer, State> stateCache =
+            new java.util.HashMap<>();
+    private static final java.util.Map<Integer, Long> stateCacheKey =
+            new java.util.HashMap<>();
+    private static long fileKey(File f) {
+        return f.isFile() ? f.lastModified() * 1000003L + f.length() : -1L;
+    }
+    private static Account copyAccount(Account a) {
+        Account c = new Account();
+        c.slot=a.slot;c.name=a.name;c.color=a.color;c.createdAt=a.createdAt;
+        c.autoDownload=a.autoDownload;c.dlTypes=a.dlTypes;
+        c.dlOnlyNew=a.dlOnlyNew;c.approveMode=a.approveMode;
+        c.keepAlive=a.keepAlive;c.silentApprove=a.silentApprove;
+        c.app=a.app;c.note=a.note;c.pinned=a.pinned;c.sortOrder=a.sortOrder;
+        return c;
+    }
 
     public static String suffix(int slot) {
         return String.format("acc%02d", slot);
@@ -161,6 +182,7 @@ public final class Store {
         public String app = "muse";
         public String note = "";   // shown only in edit/settings; dot on avatar
         public boolean pinned = false; // priority accounts first in the strip
+        public int sortOrder = 0; // user drag order in the strip (0 = slot)
 
         public boolean hasNote() { return note != null && !note.trim().isEmpty(); }
 
@@ -177,6 +199,12 @@ public final class Store {
     }
 
     public static List<Account> loadAccounts(Context ctx) {
+        long key = fileKey(file(ctx, "accounts.json"));
+        if (accountsCache != null && key == accountsCacheKey) {
+            List<Account> copy = new ArrayList<>();
+            for (Account a : accountsCache) copy.add(copyAccount(a));
+            return copy;
+        }
         List<Account> list = new ArrayList<>();
         JSONObject root = readJson(file(ctx, "accounts.json"));
         JSONArray arr = root != null ? root.optJSONArray("slots") : null;
@@ -202,6 +230,7 @@ public final class Store {
                         a.app = o.optString("app", "muse");
                         a.note = o.optString("note", "");
                         a.pinned = o.optBoolean("pinned", false);
+                        a.sortOrder = o.optInt("sortOrder", i);
                         // Legacy fields from older versions are ignored:
                         // 1 account = 1 Muse, accounts/logins untouched.
                         break;
@@ -210,6 +239,9 @@ public final class Store {
             }
             list.add(a);
         }
+        accountsCache = new ArrayList<>();
+        for (Account a : list) accountsCache.add(copyAccount(a));
+        accountsCacheKey = key;
         return list;
     }
 
@@ -235,6 +267,7 @@ public final class Store {
                 o.put("app", a.app == null ? "muse" : a.app);
                 o.put("note", a.note == null ? "" : a.note);
                 o.put("pinned", a.pinned);
+                o.put("sortOrder", a.sortOrder == 0 ? a.slot : a.sortOrder);
                 arr.put(o);
             }
             JSONObject root = new JSONObject();
@@ -259,6 +292,7 @@ public final class Store {
         a.app = "muse";
         a.note = "";
         a.pinned = false;
+        a.sortOrder = a.slot;
     }
 
     public static void saveAccount(Context ctx, Account updated) {
@@ -267,15 +301,47 @@ public final class Store {
         saveAccounts(ctx, list);
     }
 
-    /** Accounts, priority first (slot order kept inside each group). */
+    /** Accounts in the user's drag order (sortOrder, slot tiebreak). */
     public static List<Account> orderedAccounts(Context ctx) {
-        List<Account> pinned = new ArrayList<>();
-        List<Account> rest = new ArrayList<>();
-        for (Account a : loadAccounts(ctx)) {
-            if (a.pinned) pinned.add(a); else rest.add(a);
+        List<Account> all = loadAccounts(ctx);
+        java.util.Collections.sort(all, (x, y) -> {
+            int xo = x.sortOrder == 0 ? x.slot : x.sortOrder;
+            int yo = y.sortOrder == 0 ? y.slot : y.sortOrder;
+            return xo != yo ? Integer.compare(xo, yo)
+                    : Integer.compare(x.slot, y.slot);
+        });
+        return all;
+    }
+
+    /** Persist a new strip order for the visible slots; hidden slots
+     *  keep their relative place after them. */
+    public static void reorderAccounts(Context ctx, List<Integer> visible) {
+        List<Account> all = loadAccounts(ctx);
+        java.util.Map<Integer, Account> bySlot = new java.util.HashMap<>();
+        for (Account a : all) bySlot.put(a.slot, a);
+        int order = 1;
+        for (int slot : visible) {
+            Account a = bySlot.get(slot);
+            if (a != null) a.sortOrder = order++;
         }
-        pinned.addAll(rest);
-        return pinned;
+        for (Account a : orderedAccounts(ctx)) {
+            if (!visible.contains(a.slot)) bySlot.get(a.slot).sortOrder = order++;
+        }
+        saveAccounts(ctx, all);
+    }
+
+    /** Accessibility/edit move: swap with neighbour in strip order. */
+    public static boolean moveAccount(Context ctx, int slot, int dir) {
+        List<Integer> visible = new ArrayList<>();
+        for (Account a : orderedAccounts(ctx)) {
+            if (a.used()) visible.add(a.slot);
+        }
+        int i = visible.indexOf(slot);
+        int j = i + dir;
+        if (i < 0 || j < 0 || j >= visible.size()) return false;
+        java.util.Collections.swap(visible, i, j);
+        reorderAccounts(ctx, visible);
+        return true;
     }
 
     public static String normalizeUrl(String raw) {
@@ -423,16 +489,34 @@ public final class Store {
         public String lastUrl = "";
         public String title = "";
         public long lastOpened;
+        public int tokenPercent = -1; // last known remaining %, -1 unknown
+        public long tokenAt = 0;
     }
 
     public static State loadState(Context ctx, int slot) {
+        long key = fileKey(file(ctx, suffix(slot) + "-state.json"));
+        State cached = stateCache.get(slot);
+        if (cached != null && stateCacheKey.getOrDefault(slot, -2L) == key) {
+            State c = new State();
+            c.lastUrl=cached.lastUrl;c.title=cached.title;
+            c.lastOpened=cached.lastOpened;
+            c.tokenPercent=cached.tokenPercent;c.tokenAt=cached.tokenAt;
+            return c;
+        }
         State s = new State();
         JSONObject o = readJson(file(ctx, suffix(slot) + "-state.json"));
         if (o != null) {
             s.lastUrl = o.optString("lastUrl", "");
             s.title = o.optString("title", "");
             s.lastOpened = o.optLong("lastOpened", 0);
+            s.tokenPercent = o.optInt("tokenPercent", -1);
+            s.tokenAt = o.optLong("tokenAt", 0);
         }
+        State snap = new State();
+        snap.lastUrl=s.lastUrl;snap.title=s.title;snap.lastOpened=s.lastOpened;
+        snap.tokenPercent=s.tokenPercent;snap.tokenAt=s.tokenAt;
+        stateCache.put(slot, snap);
+        stateCacheKey.put(slot, key);
         return s;
     }
 
@@ -443,9 +527,25 @@ public final class Store {
             o.put("lastUrl", url != null && !url.isEmpty() ? url : old.lastUrl);
             o.put("title", title != null && !title.isEmpty() ? title : old.title);
             o.put("lastOpened", opened > 0 ? opened : old.lastOpened);
+            o.put("tokenPercent", old.tokenPercent);
+            o.put("tokenAt", old.tokenAt);
             writeJsonFast(file(ctx, suffix(slot) + "-state.json"), o);
         } catch (Exception ignored) {
         }
+    }
+
+    public static void saveToken(Context ctx, int slot, int pct) {
+        if (pct < 0 || pct > 100) return;
+        try {
+            State old = loadState(ctx, slot);
+            JSONObject o = new JSONObject();
+            o.put("lastUrl", old.lastUrl);
+            o.put("title", old.title);
+            o.put("lastOpened", old.lastOpened);
+            o.put("tokenPercent", pct);
+            o.put("tokenAt", System.currentTimeMillis());
+            writeJsonFast(file(ctx, suffix(slot) + "-state.json"), o);
+        } catch (Exception ignored) {}
     }
 
     public static void deleteState(Context ctx, int slot) {

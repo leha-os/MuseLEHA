@@ -45,10 +45,45 @@ const icon = (name) =>
 const LOGO_MARK = '<img class="logo-mark" src="logo.png" alt="">';
 const ASTERISK = LOGO_MARK;
 function avatarHtml(a, id) {
+  const pct = (a.tokenPercent == null ? -1 : Number(a.tokenPercent));
+  const lvl = TokenUsage.level(pct);
+  const ringPct = pct < 0 ? 0 : pct;
   return `<span class="avatar" ${id ? `id="${id}"` : ''} ` +
-    `style="--ring-color:${esc(a.color)}">${LOGO_MARK}` +
+    `style="--ring-color:${esc(a.color)};--token-pct:${ringPct}" ` +
+    `title="Token còn lại: ${TokenUsage.label(pct)}">${LOGO_MARK}` +
+    `<span class="token-ring ${lvl}" aria-hidden="true"></span>` +
+    `<span class="token-badge ${lvl}">${TokenUsage.label(pct)}</span>` +
     `${a.warm ? '<span class="dot"></span>' : ''}</span>`;
 }
+/* Remaining-token badge+ring: scan Muse page chrome (never chat),
+   cache last known per account, unknown shows --. Refresh on switch
+   and every 60s for warm accounts. */
+let tokenScanBusy = false;
+async function scanTokenUsage(onlySlot) {
+  if (!state || tokenScanBusy) return;
+  tokenScanBusy = true;
+  try {
+    for (const a of state.accounts || []) {
+      if (!a.created || (onlySlot && a.slot !== onlySlot)) continue;
+      for (const tab of tabsOf(a.slot).tabs) {
+        const wv = webviews.get(a.slot + ':' + tab.id);
+        if (!wv || !wv.executeJavaScript) continue;
+        try {
+          const pct = await wv.executeJavaScript(TokenUsage.SCRIPT);
+          if (pct != null && Number(pct) >= 0 && Number(pct) !== a.tokenPercent) {
+            a.tokenPercent = Math.round(Number(pct));
+            a.tokenAt = Date.now();
+            window.api.updateAccount(a.slot,
+              { tokenPercent: a.tokenPercent, tokenAt: a.tokenAt });
+            renderStrip();
+          }
+          break;
+        } catch (_) {}
+      }
+    }
+  } finally { tokenScanBusy = false; }
+}
+setInterval(() => { if (!document.hidden) scanTokenUsage(0); }, 90000);
 
 
 /* ---- 1.8.8: instant tooltip ----
@@ -1172,7 +1207,20 @@ function appCatalogFlow() {
 
 /* ---- Left account sidebar ---- */
 let lastActiveStripKey = '';
+let stripSignature = '';
 function renderStrip() {
+  // 1.8.13 perf: skip DOM rebuild when nothing visible changed;
+  // state pushes are frequent and rebuilding caused switch jank.
+  const sig = JSON.stringify([state && state.activeSlot,
+    activeApp, sidebarFilter,
+    (state && state.accounts || []).map((a) =>
+      [a.slot,a.name,a.color,a.created,a.active,a.warm,a.tokenPercent]),
+    (state && state.apps || []).map((a) =>
+      [a.id,a.name,(a.accounts||[]).map((x)=>[x.id,x.name])])]);
+  if (sig === stripSignature && $('#strip').childElementCount) {
+    syncWebviews(); return;
+  }
+  stripSignature = sig;
   const strip = $('#strip');
   const scroller = $('#side-scroll');
   const keepScroll = scroller ? scroller.scrollTop : 0;
@@ -1214,7 +1262,7 @@ function renderStrip() {
       <span class="acc-label">${esc(a.name)}</span>`;
     el.onclick = () => {
       activeApp = null;
-      if (!a.active) window.api.openAccount(a.slot);
+      if (!a.active) { window.api.openAccount(a.slot); setTimeout(() => scanTokenUsage(a.slot), 1200); }
       else { renderStrip(); syncWebviews(); }
     };
     el.oncontextmenu = (e) => { e.preventDefault(); accountMenu(e.clientX, e.clientY, a); };
@@ -3264,15 +3312,24 @@ $('#tab-add').onclick = () => newTab();
 // Poll EVERY account/app webview (hidden/background included) so tab
 // names follow the conversation name everywhere, not only the
 // account currently on screen. Custom rename always wins.
+let tabPollTick = 0;
 setInterval(() => {
-  if (!state) return;
+  if (!state || document.hidden) return;
+  tabPollTick++;
+  // Active account every tick; background staggered 1-in-4 ticks
+  // (10s) instead of scanning every warm webview every 2.5s.
+  const bgSlice = tabPollTick % 4;
+  let bgIndex = 0;
   for (const a of state.accounts || []) {
     if (!a.created) continue;
+    const isActive = !activeApp && a.slot === state.activeSlot;
+    if (!isActive && (bgIndex++ % 4) !== bgSlice) continue;
     for (const tab of tabsOf(a.slot).tabs) {
       const wv = webviews.get(a.slot + ':' + tab.id);
       if (wv) extractTabName(a.slot, tab, wv);
     }
   }
+  if (tabPollTick % 4 !== 0) return;
   for (const app of state.apps || []) {
     for (const acc of app.accounts || []) {
       for (const tab of appTabsOf(app, acc).tabs) {
@@ -3296,7 +3353,11 @@ setInterval(() => {
   const kill = () => document.querySelectorAll('textarea, input, [contenteditable]')
     .forEach((el) => el.setAttribute('spellcheck', 'false'));
   kill();
-  new MutationObserver(kill).observe(document.body, { childList: true, subtree: true });
+  let pending = false;
+  new MutationObserver(() => {
+    if (pending) return; pending = true;
+    setTimeout(() => { pending = false; kill(); }, 800);
+  }).observe(document.body, { childList: true, subtree: true });
 })();
 $('#connector-close').onclick = closeConnectorOverlay;
 $('#connector-reload').onclick = () => { if (connectorView) try { connectorView.reload(); } catch (_) {} };
@@ -3315,6 +3376,7 @@ window.api.getState().then((s) => {
       accountId: s.activeApp.accountId };
   }
   renderStrip(); syncWebviews();
+  setTimeout(() => scanTokenUsage(0), 1800);
 });
 
 /* ---- 1.8.5: custom Master UI dropdowns (zero native <select>) ----
