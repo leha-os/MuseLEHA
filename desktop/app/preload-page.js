@@ -12,6 +12,7 @@
  * still refuse sign-in inside any embedded shell, and the UI keeps
  * an explicit system-browser fallback for that case. */
 const { contextBridge, ipcRenderer, webFrame } = require('electron');
+const TokenUsage = require('./token-usage');
 contextBridge.exposeInMainWorld('__muselehaBridge', {
   send: (type, data) => ipcRenderer.send('page-event', { type, data }),
 });
@@ -131,3 +132,10 @@ try {
     } catch (e) {}
   })()`);
 } catch (_) {}
+
+// Remaining-token observer (1.8.16): muse.ai shows usage only in
+// Settings -> General -> Usage, so the shell badge needs the same
+// counter the page itself loads. This only observes usage-like JSON
+// responses on muse.ai and keeps the percent number on window for
+// the shell's scanner; it makes no requests of its own.
+try { webFrame.executeJavaScript(TokenUsage.OBSERVER); } catch (_) {}

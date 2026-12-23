@@ -19,7 +19,7 @@ no reload, no lost draft. One account equals one Muse.
 > with or endorsed by Meta or Muse.
 
 Current release: **Desktop <!--VERSION-->1.8.13<!--/VERSION-->** (Windows) and
-**Android 1.8.14** (versionCode 24, package `com.leha.museleha`). 1.8.8 is a
+**Android 1.8.15** (versionCode 25, package `com.leha.museleha`). 1.8.8 is a
 Desktop-only fix release; Android is unchanged.
 
 ## Overview

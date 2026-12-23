@@ -44,46 +44,102 @@ const icon = (name) =>
    identical in the header, empty state, avatars, About and app icon. */
 const LOGO_MARK = '<img class="logo-mark" src="logo.png" alt="">';
 const ASTERISK = LOGO_MARK;
+function tokenTitle(a) {
+  const pct = (a.tokenPercent == null ? -1 : Number(a.tokenPercent));
+  if (pct < 0) return 'Token còn lại: chưa đọc được — chuột phải tài khoản → Làm mới % token';
+  const when = a.tokenAt ? ' · cập nhật ' + fmtTime(a.tokenAt) : '';
+  return 'Token còn lại: ' + TokenUsage.label(pct) + when;
+}
 function avatarHtml(a, id) {
   const pct = (a.tokenPercent == null ? -1 : Number(a.tokenPercent));
   const lvl = TokenUsage.level(pct);
   const ringPct = pct < 0 ? 0 : pct;
+  const stale = pct >= 0 && a.tokenAt && Date.now() - a.tokenAt > 6 * 3600 * 1000;
   return `<span class="avatar" ${id ? `id="${id}"` : ''} ` +
     `style="--ring-color:${esc(a.color)};--token-pct:${ringPct}" ` +
-    `title="Token còn lại: ${TokenUsage.label(pct)}">${LOGO_MARK}` +
-    `<span class="token-ring ${lvl}" aria-hidden="true"></span>` +
-    `<span class="token-badge ${lvl}">${TokenUsage.label(pct)}</span>` +
+    `title="${esc(tokenTitle(a))}">${LOGO_MARK}` +
+    `<span class="token-ring ${lvl}${stale ? ' stale' : ''}" aria-hidden="true"></span>` +
+    `<span class="token-badge ${lvl}${stale ? ' stale' : ''}">${TokenUsage.label(pct)}</span>` +
     `${a.warm ? '<span class="dot"></span>' : ''}</span>`;
 }
-/* Remaining-token badge+ring: scan Muse page chrome (never chat),
-   cache last known per account, unknown shows --. Refresh on switch
-   and every 60s for warm accounts. */
+/* Remaining-token badge+ring (1.8.16). muse.ai shows usage only in
+   Settings -> General -> Usage ("Free plan - X% used"), so the old
+   chrome-only scan stayed "--". The page preload now observes the
+   usage counter the signed-in page itself loads, and the scanner
+   also reads the Settings dialog whenever it is open. Last known
+   value is cached per account (persisted via updateAccount) and
+   shown with its update time; unknown shows --. Manual fallback:
+   right-click account -> Làm mới % token / Mở Usage. */
 let tokenScanBusy = false;
 async function scanTokenUsage(onlySlot) {
-  if (!state || tokenScanBusy) return;
+  if (!state) return {};
+  if (tokenScanBusy) return {};
   tokenScanBusy = true;
+  const found = {};
   try {
     for (const a of state.accounts || []) {
       if (!a.created || (onlySlot && a.slot !== onlySlot)) continue;
-      for (const tab of tabsOf(a.slot).tabs) {
+      const ts = tabsOf(a.slot);
+      // Active tab first, then the rest: a background tab may be the
+      // one with Settings open. (1.8.13 stopped after the first tab
+      // even when it returned unknown.)
+      const ordered = [...ts.tabs].sort((x, y) =>
+        (y.id === ts.activeId) - (x.id === ts.activeId));
+      for (const tab of ordered) {
         const wv = webviews.get(a.slot + ':' + tab.id);
         if (!wv || !wv.executeJavaScript) continue;
         try {
           const pct = await wv.executeJavaScript(TokenUsage.SCRIPT);
-          if (pct != null && Number(pct) >= 0 && Number(pct) !== a.tokenPercent) {
-            a.tokenPercent = Math.round(Number(pct));
+          if (pct != null && Number(pct) >= 0) {
+            found[a.slot] = Math.round(Number(pct));
+            const changed = found[a.slot] !== a.tokenPercent;
+            a.tokenPercent = found[a.slot];
             a.tokenAt = Date.now();
             window.api.updateAccount(a.slot,
               { tokenPercent: a.tokenPercent, tokenAt: a.tokenAt });
-            renderStrip();
+            if (changed) renderStrip();
+            break;
           }
-          break;
         } catch (_) {}
       }
     }
   } finally { tokenScanBusy = false; }
+  return found;
 }
-setInterval(() => { if (!document.hidden) scanTokenUsage(0); }, 90000);
+const tokenScanTimers = new Map();
+function scheduleTokenScan(slot, delay) {
+  clearTimeout(tokenScanTimers.get(slot));
+  tokenScanTimers.set(slot, setTimeout(() => scanTokenUsage(slot), delay || 1500));
+}
+setInterval(() => { if (!document.hidden) scanTokenUsage(0); }, 60000);
+/* Manual refresh / open-Usage fallback for one account. */
+async function refreshTokenUsage(slot, openUsage) {
+  const a = accBySlot(slot);
+  if (!a) return;
+  if (!a.active) {
+    window.api.openAccount(slot);
+    await new Promise((r) => setTimeout(r, 1600));
+  }
+  let found = await scanTokenUsage(slot);
+  if (found[slot] == null && openUsage) {
+    const ts = tabsOf(slot);
+    const wv = webviews.get(slot + ':' + ts.activeId);
+    if (wv && wv.executeJavaScript) {
+      try { await wv.executeJavaScript(TokenUsage.OPEN_USAGE_SCRIPT); } catch (_) {}
+      await new Promise((r) => setTimeout(r, 600));
+      found = await scanTokenUsage(slot);
+    }
+  }
+  if (found[slot] != null) {
+    toast('Token còn lại của ' + a.name + ': ' + found[slot] + '%');
+  } else if (openUsage) {
+    toast('Chưa đọc được % token. Đã mở Cài đặt — vào Chung → Usage, ' +
+      'rồi chuột phải tài khoản → Làm mới % token.', true);
+  } else {
+    toast('Chưa đọc được % token của ' + a.name +
+      '. Thử chuột phải → Mở Usage (Cài đặt → Chung → Usage).', true);
+  }
+}
 
 
 /* ---- 1.8.8: instant tooltip ----
@@ -437,7 +493,12 @@ function ensureTabWebview(slot, tab) {
     if (isActive()) zoomStep(e.zoomDirection === 'in' ? 1 : -1);
   });
   wv.addEventListener('dom-ready', () => { applyZoom(slot); extractTabName(slot, tab, wv); });
-  wv.addEventListener('did-finish-load', () => extractTabName(slot, tab, wv));
+  wv.addEventListener('did-finish-load', () => {
+    extractTabName(slot, tab, wv);
+    // Usage counter loads with the signed-in page; give it a moment,
+    // then read the badge value (observer cache or Settings dialog).
+    scheduleTokenScan(slot, 2500);
+  });
   $('#webviews').appendChild(wv);
   webviews.set(key, wv);
   return wv;
@@ -1214,7 +1275,7 @@ function renderStrip() {
   const sig = JSON.stringify([state && state.activeSlot,
     activeApp, sidebarFilter,
     (state && state.accounts || []).map((a) =>
-      [a.slot,a.name,a.color,a.created,a.active,a.warm,a.tokenPercent]),
+      [a.slot,a.name,a.color,a.created,a.active,a.warm,a.tokenPercent,a.tokenAt]),
     (state && state.apps || []).map((a) =>
       [a.id,a.name,(a.accounts||[]).map((x)=>[x.id,x.name])])]);
   if (sig === stripSignature && $('#strip').childElementCount) {
@@ -1258,8 +1319,10 @@ function renderStrip() {
     el.className = 'acc-item' + (a.active && !activeApp ? ' active' : '');
     el.dataset.tip = a.name;
     el.setAttribute('aria-label', a.name);
+    const pct = (a.tokenPercent == null ? -1 : Number(a.tokenPercent));
     el.innerHTML = `${avatarHtml(a)}
-      <span class="acc-label">${esc(a.name)}</span>`;
+      <span class="acc-label">${esc(a.name)}</span>
+      <span class="acc-token ${TokenUsage.level(pct)}" title="${esc(tokenTitle(a))}">${TokenUsage.label(pct)}</span>`;
     el.onclick = () => {
       activeApp = null;
       if (!a.active) { window.api.openAccount(a.slot); setTimeout(() => scanTokenUsage(a.slot), 1200); }
@@ -1309,6 +1372,8 @@ function showMenu(x, y, items, alignRight) {
 function accountMenu(x, y, a) {
   showMenu(x, y, [
     ['Mở', () => window.api.openAccount(a.slot), '', 'external'],
+    ['Làm mới % token', () => refreshTokenUsage(a.slot, false), '', 'refresh'],
+    ['Mở Usage (Cài đặt → Chung)', () => refreshTokenUsage(a.slot, true), '', 'settings'],
     ['Đổi tên', () => renameFlow(a), '', 'edit'],
     ['Cài đặt tài khoản', () => accountSettingsModal(a.slot), '', 'settings'],
     ['Lịch gửi việc', () => jobsModal(a.slot), '', 'clock'],

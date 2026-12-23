@@ -35,12 +35,12 @@ public final class Perf {
 
     /** Mutation debounce: smooth mode batches streaming-chat mutations. */
     public static int debounceMs(boolean smooth) {
-        return smooth ? 900 : 250;
+        return smooth ? 1600 : 400;
     }
 
     /** Safety-net approve scan interval (observer is the primary path). */
     public static int approveIntervalMs(boolean smooth) {
-        return smooth ? 6000 : 2000;
+        return smooth ? 12000 : 4000;
     }
 
     /** Card/row elevation: flat in smooth mode (shadow cost on scroll). */
@@ -58,7 +58,18 @@ public final class Perf {
 
     private static final int MAX_LINES = 60;
 
-    public static synchronized void log(File dir, String event, long ms) {
+    private static final java.util.concurrent.ExecutorService LOG_IO =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "museleha-perflog");
+                t.setDaemon(true); return t;
+            });
+
+    /** Async: never file IO on the UI thread (resume/cold-load jank). */
+    public static void log(File dir, String event, long ms) {
+        LOG_IO.execute(() -> logSync(dir, event, ms));
+    }
+
+    private static synchronized void logSync(File dir, String event, long ms) {
         try {
             if (dir == null) return;
             String line = new SimpleDateFormat("dd/MM HH:mm:ss", Locale.ROOT)

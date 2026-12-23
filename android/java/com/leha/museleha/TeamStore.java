@@ -1283,10 +1283,6 @@ public final class TeamStore {
                 spec.waitMillis = 60_000L;
                 break;
         }
-        if (!spec.prompt.isEmpty()
-                && !TeamEngine.STEP_REPORT.equals(spec.step)) {
-            spec.prompt += LibraryStore.contextPack(ctx);
-        }
         return spec;
     }
 

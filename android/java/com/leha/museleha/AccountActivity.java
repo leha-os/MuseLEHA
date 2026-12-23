@@ -100,7 +100,7 @@ public abstract class AccountActivity extends Activity {
     private final Runnable tokenRunnable = new Runnable() {
         @Override public void run() {
             scanTokenUsage();
-            if (tokenResumed && webView != null) webView.postDelayed(this, 90000);
+            if (tokenResumed && webView != null) webView.postDelayed(this, 180000);
         }
     };
     private View dragItem;
@@ -109,7 +109,12 @@ public abstract class AccountActivity extends Activity {
     private boolean dragMoved;
     private boolean suppressStripClick;
     private long stripKey = -1;
+    private final Runnable stripRebuild = () -> {
+        updateTaskDescription();
+        rebuildStrip();
+    };
     private long lastResumeWriteAt;
+    private long lastCookieFlushAt;
     private long createdAtMs;
     private boolean inPip;
     private static final String[] PANEL_LABELS = {"", "Lịch gửi việc", "Tải về",
@@ -430,23 +435,78 @@ public abstract class AccountActivity extends Activity {
         if (reloadIcon != null) reloadIcon.setRotation(0f);
     }
 
-    /** Scan Muse page chrome for remaining-token %; cache last known. */
-    private void scanTokenUsage() {
-        if (webView == null) return;
+    private void scanTokenUsage() { scanTokenUsage(false, null); }
+
+    /**
+     * Read remaining-token % from the page (Usage dialog signature,
+     * chrome, embedded payload) and cache it per account. The number
+     * only exists in Settings -> General -> Usage, so a plain chat
+     * page usually yields -1 and the cached value stays on the badge.
+     */
+    private void scanTokenUsage(boolean force,
+                                java.util.function.IntConsumer done) {
+        if (webView == null) { if (done != null) done.accept(-1); return; }
         try {
-            if (!"muse".equals(Store.loadAccount(this, slot()).app)) return;
+            Store.State st = Store.loadState(this, slot());
+            if (!force && st.tokenPercent >= 0 && st.tokenAt > 0
+                    && System.currentTimeMillis() - st.tokenAt < 60000) {
+                if (done != null) done.accept(st.tokenPercent);
+                return;
+            }
             webView.evaluateJavascript(TokenUsage.SCRIPT, value -> {
+                int pct = -1;
                 try {
                     Object v = new org.json.JSONTokener(value).nextValue();
-                    int pct = v instanceof Number ? ((Number) v).intValue() : -1;
-                    if (pct >= 0 && pct <= 100
-                            && pct != Store.loadState(this, slot()).tokenPercent) {
-                        Store.saveToken(this, slot(), pct);
-                        rebuildStrip();
-                    }
+                    pct = v instanceof Number ? ((Number) v).intValue() : -1;
                 } catch (Exception ignored) {}
+                if (pct >= 0 && pct <= 100) {
+                    boolean changed = pct
+                            != Store.loadState(this, slot()).tokenPercent;
+                    Store.saveToken(this, slot(), pct);
+                    if (changed) rebuildStrip();
+                }
+                if (done != null) done.accept(pct);
             });
-        } catch (Exception ignored) {}
+        } catch (Exception e) {
+            if (done != null) done.accept(-1);
+        }
+    }
+
+    /**
+     * Manual token refresh: scan now; if the Usage meter is not on
+     * the page, open Settings -> General in this account's session
+     * (user-initiated) and poll briefly. Honest toast either way;
+     * the dialog is left open so the user can read Usage directly.
+     */
+    private void refreshTokenUsage() {
+        scanTokenUsage(true, pct -> {
+            if (pct >= 0) {
+                Toast.makeText(this, "Token còn lại " + pct + "%",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (webView == null) return;
+            Toast.makeText(this, "Đang mở Settings → General → Usage…",
+                    Toast.LENGTH_SHORT).show();
+            webView.evaluateJavascript(TokenUsage.OPEN_USAGE_SCRIPT,
+                    value -> pollTokenUsage(6));
+        });
+    }
+
+    private void pollTokenUsage(int triesLeft) {
+        if (webView == null) return;
+        webView.postDelayed(() -> scanTokenUsage(true, pct -> {
+            if (pct >= 0) {
+                Toast.makeText(this, "Token còn lại " + pct + "%",
+                        Toast.LENGTH_LONG).show();
+            } else if (triesLeft > 1) {
+                pollTokenUsage(triesLeft - 1);
+            } else {
+                Toast.makeText(this, "Chưa đọc được % token. "
+                        + "Mở Settings → General → Usage để xem trực tiếp.",
+                        Toast.LENGTH_LONG).show();
+            }
+        }), 1500);
     }
 
     /** Avatar strip: used accounts (+ current), active ringed with name. */
@@ -485,8 +545,9 @@ public abstract class AccountActivity extends Activity {
         item.setClickable(true);
         item.setFocusable(true);
         item.setTag(a.slot);
+        Store.State aState = Store.loadState(this, a.slot);
         item.setContentDescription(a.displayName() + ". Token còn lại "
-                + TokenUsage.label(Store.loadState(this, a.slot).tokenPercent)
+                + TokenUsage.label(aState.tokenPercent)
                 + ". Giữ lâu rồi kéo để sắp xếp");
 
         FrameLayout frame = new FrameLayout(this);
@@ -517,7 +578,7 @@ public abstract class AccountActivity extends Activity {
         }
         { // Token remaining: option1 badge + option2 progress ring,
           // overlaid on avatar corner/edge, zero extra layout space.
-            int pct = Store.loadState(this, a.slot).tokenPercent;
+            int pct = aState.tokenPercent;
             android.widget.ProgressBar ring = new android.widget.ProgressBar(
                     this, null, android.R.attr.progressBarStyleHorizontal);
             ring.setMax(100);
@@ -529,16 +590,17 @@ public abstract class AccountActivity extends Activity {
             frame.addView(ring);
             TextView badge = new TextView(this);
             badge.setText(TokenUsage.label(pct));
-            badge.setTextSize(7.5f);
+            badge.setTextSize(8f);
             badge.setTypeface(Ui.font(this, true));
             badge.setTextColor(android.graphics.Color.WHITE);
             badge.setGravity(Gravity.CENTER);
             badge.setPadding(Ui.dp(this, 3), 0, Ui.dp(this, 3), 0);
             badge.setBackground(Ui.pill(this, TokenUsage.levelColor(pct)));
             FrameLayout.LayoutParams bLp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 13),
+                    ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 14),
                     Gravity.BOTTOM | Gravity.END);
-            bLp.setMargins(0, 0, -Ui.dp(this, 7), -Ui.dp(this, 3));
+            // Inside the frame: negative margins were clipped away.
+            bLp.setMargins(0, 0, 0, 0);
             badge.setLayoutParams(bLp);
             frame.addView(badge);
         }
@@ -562,7 +624,7 @@ public abstract class AccountActivity extends Activity {
         name.setMaxWidth(Ui.dp(this, 64));
         name.setPadding(0, Ui.dp(this, 2), 0, Ui.dp(this, 2));
         item.addView(name);
-        { String chat = Store.loadState(this, a.slot).title;
+        { String chat = aState.title;
             if (chat != null && !chat.trim().isEmpty()) {
                 TextView ct = new TextView(this);
                 ct.setText(chat.trim());
@@ -1033,10 +1095,6 @@ public abstract class AccountActivity extends Activity {
 
         content.addView(Ui.groupTitle(this, R.drawable.ic_settings, "Quản lý"));
         LinearLayout other = Ui.card(this);
-        other.addView(Ui.menuRow(this, R.drawable.ic_link,
-                "Kết nối", "GitHub · Facebook · aaPanel… dùng chung",
-                v -> openVault()));
-        other.addView(Ui.divider(this));
         other.addView(Ui.menuRow(this, R.drawable.ic_user,
                 "Cài đặt tài khoản", null, v -> openSettings(slot(), null)));
         other.addView(Ui.divider(this));
@@ -1076,16 +1134,6 @@ public abstract class AccountActivity extends Activity {
     }
 
 
-    /** Kết nối dùng chung (connectors, not accounts). */
-    private void openVault() {
-        Store.touchInternalNav(this);
-        try {
-            startActivity(new Intent(this, VaultActivity.class));
-        } catch (Exception e) {
-            Toast.makeText(this, "Chưa mở được Kết nối",
-                    Toast.LENGTH_SHORT).show();
-        }
-    }
 
     private void healthDialog() {
         LinearLayout box = new LinearLayout(this);
@@ -1095,7 +1143,8 @@ public abstract class AccountActivity extends Activity {
         for (Store.Account a : Store.loadAccounts(this)) {
             if (!a.used()) continue;
             Store.State st = Store.loadState(this, a.slot);
-            String sub = (Store.hasLoginData(this, a.slot)
+            String sub = "Token còn " + TokenUsage.label(st.tokenPercent)
+                    + " · " + (Store.hasLoginData(this, a.slot)
                     ? "Có đăng nhập" : "Chưa thấy đăng nhập")
                     + (a.keepAlive ? " · chạy nền" : "")
                     + (a.autoDownload ? " · tự tải" : "")
@@ -1454,14 +1503,8 @@ public abstract class AccountActivity extends Activity {
             return;
         }
         final Store.Account target = empty;
-        final int finalUsed = used;
-        int[] appIcons = {R.drawable.ic_logo_muse, R.drawable.ic_star,
-                R.drawable.ic_globe, R.drawable.ic_message};
-        Ui.choiceSheet(this, R.drawable.ic_user_plus, "Thêm tài khoản · chọn app",
-                Store.APP_NAMES, appIcons, 0, which -> {
-                    target.app = Store.APP_IDS[which];
-                    addAccountNameDialog(target, finalUsed);
-                });
+        target.app = "muse"; // Muse-only: no app picker
+        addAccountNameDialog(target, used);
     }
 
     private void addAccountNameDialog(final Store.Account target, int used) {
@@ -1528,6 +1571,14 @@ public abstract class AccountActivity extends Activity {
         s.setDatabaseEnabled(true);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
         s.setOffscreenPreRaster(true);
+        s.setSaveFormData(false);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(true);
+        s.setLoadsImagesAutomatically(true);
+        s.setBlockNetworkImage(false);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true);
+        }
         view.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setSupportZoom(true);
@@ -1553,9 +1604,11 @@ public abstract class AccountActivity extends Activity {
         bridge.setUserAgent(s.getUserAgentString());
         bridge.setDownloadUi(downloadListenerUi());
         bridge.setTitleUi(name -> {
-            if (name != null && !name.isEmpty()) {
-                updateTaskDescription();
-                rebuildStrip();
+            if (name != null && !name.isEmpty() && stripBox != null) {
+                // Debounce: title can flap during SPA navigation;
+                // full strip rebuild each time janked scrolling.
+                stripBox.removeCallbacks(stripRebuild);
+                stripBox.postDelayed(stripRebuild, 700);
             }
         });
         view.addJavascriptInterface(bridge, "MuseLEHA");
@@ -1652,7 +1705,11 @@ public abstract class AccountActivity extends Activity {
                 if (view == webView || view == popupView) { setReloading(false); updateBackState(); }
                 loadRetries = 0;
                 scrubPageIdentity(view);
-                CookieManager.getInstance().flush();
+                long nowMs = System.currentTimeMillis();
+                if (nowMs - lastCookieFlushAt > 30000) {
+                    lastCookieFlushAt = nowMs;
+                    CookieManager.getInstance().flush();
+                }
                 if (bridge != null) {
                     AutoEngine.attachAndInject(view, bridge, slot());
                 }
@@ -1660,7 +1717,7 @@ public abstract class AccountActivity extends Activity {
                     Store.saveState(AccountActivity.this, slot(), url,
                             view.getTitle(), 0);
                     restoreDraftOnce(view);
-                    view.postDelayed(() -> scanTokenUsage(), 3000);
+                    view.postDelayed(() -> scanTokenUsage(), 10000);
                     if (url != null && url.startsWith("http")) {
                         updateTaskDescription();
                     }
@@ -1694,8 +1751,12 @@ public abstract class AccountActivity extends Activity {
                     progress.setVisibility(View.GONE);
                     setReloading(false);
                 } else {
-                    progress.setVisibility(View.VISIBLE);
-                    progress.setProgress(newProgress);
+                    if (progress.getVisibility() != View.VISIBLE) {
+                        progress.setVisibility(View.VISIBLE);
+                    }
+                    if (Math.abs(newProgress - progress.getProgress()) >= 2) {
+                        progress.setProgress(newProgress);
+                    }
                 }
             }
 
@@ -1781,7 +1842,7 @@ public abstract class AccountActivity extends Activity {
             @Override
             public void onPermissionRequest(final PermissionRequest request) {
                 // Media/protected-media only for trusted sign-in/app
-                // origins (Google/Gemini/Gmail, Muse, Meta, ...).
+                // origins (Google, Muse, Meta, ...).
                 String origin = request.getOrigin() == null ? ""
                         : request.getOrigin().toString();
                 if (!isTrustedOrigin(origin)) {
@@ -2091,9 +2152,7 @@ public abstract class AccountActivity extends Activity {
         String[] suffixes = {"muse.ai", "meta.com", "facebook.com",
                 "instagram.com", "google.com", "googleapis.com",
                 "gstatic.com", "youtube.com", "apple.com", "microsoft.com",
-                "microsoftonline.com", "live.com", "openai.com",
-                "chatgpt.com", "anthropic.com", "claude.ai", "github.com",
-                "zalo.me", "whatsapp.com", "telegram.org"};
+                "microsoftonline.com", "live.com"};
         for (String suf : suffixes) {
             if (host.equals(suf) || host.endsWith("." + suf)) return true;
         }
@@ -2253,28 +2312,19 @@ public abstract class AccountActivity extends Activity {
                         v -> Store.putSetting(this, "pipAuto", v)), null));
         content.addView(trang);
 
-        content.addView(Ui.groupTitle(this, R.drawable.ic_link, "Kết nối"));
-        LinearLayout conn = menuCard();
-        conn.addView(Ui.menuRow(this, R.drawable.ic_link,
-                "Kết nối dùng chung",
-                "GitHub · aaPanel · Facebook…",
-                v -> go.accept(this::openVault)));
-        content.addView(conn);
-
         content.addView(Ui.groupTitle(this, R.drawable.ic_zap, "Tự động"));
         LinearLayout auto = menuCard();
         auto.addView(Ui.menuRow(this, R.drawable.ic_users,
                 "Đội Muse phối hợp", "Làm · Kiểm chéo · Chốt",
                 v -> go.accept(this::openTeam)));
         auto.addView(Ui.divider(this));
-        auto.addView(Ui.menuRow(this, R.drawable.ic_archive,
-                "Thư viện chung", "Kiến thức · phong cách · cổng duyệt",
-                v -> go.accept(() -> {
-                    Store.touchInternalNav(this);
-                    Intent i = new Intent(this, LibraryActivity.class);
-                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    startActivity(i);
-                })));
+        Store.State tokState = Store.loadState(this, slot());
+        String tokSub = tokState.tokenPercent >= 0
+                ? "Còn " + tokState.tokenPercent + "% · chạm để cập nhật"
+                : "Chạm để đọc từ Settings → General → Usage";
+        auto.addView(Ui.menuRow(this, R.drawable.ic_battery,
+                "Token còn lại", tokSub,
+                v -> go.accept(this::refreshTokenUsage)));
         auto.addView(Ui.divider(this));
         auto.addView(Ui.row(this, R.drawable.ic_send, "Enter = Gửi",
                 Store.enterToSend(this)
@@ -2386,7 +2436,7 @@ public abstract class AccountActivity extends Activity {
                 v -> go.accept(this::perfLogDialog)));
         manage.addView(Ui.divider(this));
         manage.addView(Ui.menuRow(this, R.drawable.ic_info, "Giới thiệu",
-                "1.8.9", v -> go.accept(() -> openMain("about", slot()))));
+                "1.8.16", v -> go.accept(() -> openMain("about", slot()))));
         content.addView(manage);
 
         compactMenuGrid(content);
@@ -2590,13 +2640,27 @@ public abstract class AccountActivity extends Activity {
                         webView.getTitle(), 0);
                 snapshotDraft();
             }
-            CookieManager.getInstance().flush();
+            long nowMs = System.currentTimeMillis();
+            if (nowMs - lastCookieFlushAt > 30000) {
+                lastCookieFlushAt = nowMs;
+                CookieManager.getInstance().flush();
+            }
         } catch (Exception ignored) {
         }
         tokenResumed = false;
         if (webView != null) webView.removeCallbacks(tokenRunnable);
         AppLock.onPaused();
         super.onPause();
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        // Release WebView cache under memory pressure instead of
+        // letting the system kill warm account processes.
+        if (level >= TRIM_MEMORY_RUNNING_CRITICAL && webView != null) {
+            try { webView.clearCache(false); } catch (Exception ignored) {}
+        }
     }
 
     @Override

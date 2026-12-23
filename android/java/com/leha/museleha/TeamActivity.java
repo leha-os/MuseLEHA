@@ -162,14 +162,7 @@ public class TeamActivity extends Activity {
         tabs.setOrientation(LinearLayout.HORIZONTAL);
         tabs.setPadding(Ui.dp(this, 12), Ui.dp(this, 4), Ui.dp(this, 12), Ui.dp(this, 8));
         View wfTab = Ui.iconLabelButton(this, R.drawable.ic_users, "Workflow", true, false, v -> { screen = SCREEN_LIST; render(); });
-        View libTab = Ui.iconLabelButton(this, R.drawable.ic_archive, "Thư viện", false, false, v -> {
-            Intent i = new Intent(this, LibraryActivity.class);
-            startActivity(i);
-        });
         tabs.addView(wfTab, new LinearLayout.LayoutParams(0, Ui.dp(this, 48), 1f));
-        LinearLayout.LayoutParams libLp = new LinearLayout.LayoutParams(0, Ui.dp(this, 48), 1f);
-        libLp.setMargins(Ui.dp(this, 10), 0, 0, 0);
-        tabs.addView(libTab, libLp);
         root.addView(tabs);
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -925,7 +918,7 @@ public class TeamActivity extends Activity {
             draft.checklist.add("Bản chốt kèm lý do chọn phương án");
         } else if (which == 4) {
             draft.checklist.clear();
-            draft.checklist.add("Đúng giọng và định dạng trong thư viện chung");
+            draft.checklist.add("Đúng giọng và định dạng yêu cầu");
             draft.checklist.add("Không lỗi chính tả, không dài dòng");
             draft.checklist.add("Tiêu đề và mở đầu cuốn hút, đúng nội dung");
         }

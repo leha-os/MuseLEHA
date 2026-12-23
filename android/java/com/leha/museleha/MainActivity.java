@@ -267,10 +267,6 @@ public class MainActivity extends Activity {
                 "Đội Muse phối hợp", "Làm · Kiểm chéo · Chốt",
                 v -> openTeam()));
         auto.addView(Ui.divider(this));
-        auto.addView(Ui.menuRow(this, R.drawable.ic_archive,
-                "Thư viện chung", "Kiến thức · phong cách · cổng duyệt",
-                v -> openLibrary()));
-        auto.addView(Ui.divider(this));
         boolean enterSend = Store.enterToSend(this);
         auto.addView(Ui.row(this, R.drawable.ic_send,
                 "Enter = Gửi",
@@ -410,19 +406,12 @@ public class MainActivity extends Activity {
         content.addView(Ui.groupTitle(this, R.drawable.ic_info, "Ứng dụng"));
         LinearLayout app = Ui.card(this);
         app.addView(Ui.row(this, R.drawable.ic_info, "Giới thiệu", null,
-                Ui.valueChevron(this, "1.8.9"), v -> showAbout()));
+                Ui.valueChevron(this, "1.8.16"), v -> showAbout()));
         content.addView(app);
 
         scroll.addView(content);
         shellBody.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-    }
-
-    private void openLibrary() {
-        Store.touchInternalNav(this);
-        Intent i = new Intent(this, LibraryActivity.class);
-        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        startActivity(i);
     }
 
     /** Team Muse coordination screen. */
@@ -595,7 +584,7 @@ public class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER_HORIZONTAL);
         box.addView(Ui.logo(this, 56));
-        TextView name = Ui.label(this, "MuseLEHA 1.8.9", 17,
+        TextView name = Ui.label(this, "MuseLEHA 1.8.16", 17,
                 Ui.text(this), true);
         name.setGravity(Gravity.CENTER);
         name.setPadding(0, Ui.dp(this, 10), 0, 0);
@@ -657,9 +646,6 @@ public class MainActivity extends Activity {
             Jobs.deleteForSlot(this, slot);
             AutoLog.clear(this, slot);
             TeamStore.pauseForDeletedSlot(this, slot);
-            VaultStore.Data vd = VaultStore.load(this);
-            VaultStore.removeSlot(vd, slot, fallback);
-            VaultStore.save(this, vd);
             Store.resetAccount(a);
             if (last) {
                 // Keep one empty slot so the app always opens somewhere.

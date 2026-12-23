@@ -116,6 +116,7 @@ public abstract class AccountService extends Service {
         if (webView.getUrl() == null) {
             Store.State state = Store.loadState(this, slot());
             String url = state.lastUrl != null && state.lastUrl.startsWith("http")
+                    && !Store.isRemovedAppUrl(state.lastUrl)
                     ? state.lastUrl : Store.homeUrlForSlot(this, slot());
             webView.loadUrl(url);
         }
@@ -265,6 +266,7 @@ public abstract class AccountService extends Service {
         } else if (job.targetType == Jobs.TARGET_CURRENT) {
             Store.State state = Store.loadState(this, slot());
             target = state.lastUrl != null && state.lastUrl.startsWith("http")
+                    && !Store.isRemovedAppUrl(state.lastUrl)
                     ? state.lastUrl : Store.homeUrlForSlot(this, slot());
         } else {
             target = Store.homeUrlForSlot(this, slot());

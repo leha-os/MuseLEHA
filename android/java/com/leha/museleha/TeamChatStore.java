@@ -11,8 +11,7 @@ import java.util.List;
  * One common Team frame on Android (1.8.9): user + every Muse in a
  * single chronological thread list (team-chat.json, atomic + .bak
  * via Store). Sending relays into each target account as a one-off
- * job run immediately through its own process (Scheduler), with the
- * shared-library context pack attached to the prompt. Product /
+ * job run immediately through its own process (Scheduler). Product /
  * held messages wait for approval in the same frame.
  */
 public final class TeamChatStore {
@@ -117,7 +116,7 @@ public final class TeamChatStore {
             Jobs.Job job = new Jobs.Job();
             job.id = System.currentTimeMillis() * 10 + slot;
             job.slot = slot;
-            job.prompt = text + LibraryStore.contextPack(ctx);
+            job.prompt = text;
             job.repeat = Jobs.REPEAT_ONCE;
             job.enabled = true;
             job.targetType = Jobs.TARGET_CURRENT;

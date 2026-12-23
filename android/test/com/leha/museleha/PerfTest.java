@@ -22,18 +22,24 @@ public final class PerfTest {
         check(!Perf.shouldScan(true, false, 0), "active but disabled: no scan");
         check(Perf.debounceMs(true) > Perf.debounceMs(false),
                 "smooth debounce longer");
-        check(Perf.approveIntervalMs(true) >= 5000, "smooth interval >=5s");
+        check(Perf.approveIntervalMs(true) >= 12000, "smooth interval >=12s");
+        check(Perf.debounceMs(true) >= 1600, "smooth debounce >=1.6s");
         check(Perf.elevationDp(true, 2) == 0, "smooth flat cards");
         check(Perf.elevationDp(false, 2) == 2, "normal elevation kept");
-        check(Perf.effectiveWarmLimit(15, true) == 3, "smooth warm cap 3");
-        check(Perf.effectiveWarmLimit(2, true) == 2, "user lower warm kept");
+        check(Perf.effectiveWarmLimit(15, true) == 8, "smooth warm cap 8");
+        check(Perf.effectiveWarmLimit(2, true) == 8, "warm minimum 8");
         check(Perf.effectiveWarmLimit(15, false) == 15, "non-smooth warm kept");
-        check(Perf.effectiveWarmLimit(0, true) == 3, "warm default 3");
+        check(Perf.effectiveWarmLimit(0, true) == 8, "warm default 8");
 
         File dir = Files.createTempDirectory("perf-test").toFile();
         Perf.log(dir, "resume acc01", 12);
         Perf.log(dir, "switch acc02", 34);
+        // log is async (off UI thread): wait for the writer.
         List<String> lines = Perf.recent(dir, 10);
+        for (int i = 0; i < 100 && lines.size() < 2; i++) {
+            Thread.sleep(20);
+            lines = Perf.recent(dir, 10);
+        }
         check(lines.size() == 2, "perf log lines");
         check(lines.get(1).contains("switch acc02")
                 && lines.get(1).contains("34ms"), "perf log content");

@@ -57,9 +57,8 @@ public final class AutoEngine {
             final String title = clean.length() > 90
                     ? clean.substring(0, 90) : clean;
             Store.State st = Store.loadState(ctx, slot);
-            if (!title.equals(st.title)) {
-                Store.saveState(ctx, slot, st.lastUrl, title, 0);
-            }
+            if (title.equals(st.title)) return; // no strip rebuild
+            Store.saveState(ctx, slot, st.lastUrl, title, 0);
             java.util.function.Consumer<String> cb = titleUi;
             if (cb != null) main.post(() -> cb.accept(title));
         }
@@ -243,13 +242,14 @@ public final class AutoEngine {
         bridge.setPageUrl(webView.getUrl());
         // Manual file tap handler is cheap and always needed; the heavy
         // MutationObserver/polling only runs when a feature needs it.
-        webView.evaluateJavascript(DownloadScript.script(), null);
-        // Always: spellcheck off, Enter behaviour, chat title.
-        webView.evaluateJavascript(composerPageScript(
-                Store.enterToSend(webView.getContext())), null);
+        // One evaluateJavascript for all page scripts (was 3 bridge
+        // round-trips on every page-finish).
+        String all = DownloadScript.script()
+                + composerPageScript(Store.enterToSend(webView.getContext()));
         if (Perf.needsObserver(account.autoDownload, account.approveMode)) {
-            webView.evaluateJavascript(buildScript(config), null);
+            all += buildScript(config);
         }
+        webView.evaluateJavascript(all, null);
     }
 
     /** Spellcheck off + Enter send/newline + chat-title reporting.
@@ -261,7 +261,7 @@ public final class AutoEngine {
             + "function killSpell(){document.querySelectorAll('textarea,input,[contenteditable]')"
             + ".forEach(function(el){el.setAttribute('spellcheck','false');});"
             + "if(document.body)document.body.setAttribute('spellcheck','false');}"
-            + "killSpell();setInterval(killSpell,8000);"
+            + "killSpell();document.addEventListener('focusin',function(e){var el=e.target;if(el&&el.setAttribute)el.setAttribute('spellcheck','false');},true);"
             + "function isComposer(el){return !!el&&(el.tagName==='TEXTAREA'"
             + "||el.getAttribute('contenteditable')==='true'"
             + "||el.getAttribute('role')==='textbox');}"
@@ -325,7 +325,7 @@ public final class AutoEngine {
             + "if(!name)name=clean(document.title);"
             + "var key=location.href+'|'+name;if(key===last)return;last=key;"
             + "try{MuseLEHA.chatTitle(name);}catch(e){}}"
-            + "report();setInterval(report,5000);"
+            + "report();try{new MutationObserver(report).observe(document.querySelector('title')||document.head,{childList:true,characterData:true,subtree:true});}catch(e){}setInterval(function(){if(document.visibilityState!=='hidden')report();},20000);"
             + "})();";
     }
 
@@ -452,7 +452,8 @@ public final class AutoEngine {
                 + "S.scanApprove=function(){if(S.active)scanApprove();};"
                 + "S.setActive=function(v){S.active=!!v;if(S.active)scan();};"
                 + "function schedule(){if(S.timer)return;"
-                + "  S.timer=setTimeout(function(){S.timer=null;scan();},CFG.debounceMs||900);}"
+                + "  var wait=Math.max(CFG.debounceMs||900,1500-(Date.now()-(S.lastScan||0)));"
+                + "  S.timer=setTimeout(function(){S.timer=null;S.lastScan=Date.now();scan();},wait);}"
                 + "var obs=new MutationObserver(schedule);"
                 + "obs.observe(document.documentElement,{childList:true,subtree:true});"
                 + "setInterval(function(){if(S.active&&document.visibilityState!=='hidden')scanApprove();},CFG.intervalMs||6000);"

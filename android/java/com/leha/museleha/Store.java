@@ -54,6 +54,8 @@ public final class Store {
             new java.util.HashMap<>();
     private static final java.util.Map<Integer, Long> stateCacheKey =
             new java.util.HashMap<>();
+    private static JSONObject settingsCache;
+    private static long settingsCacheKey = -2;
     private static long fileKey(File f) {
         return f.isFile() ? f.lastModified() * 1000003L + f.length() : -1L;
     }
@@ -136,7 +138,10 @@ public final class Store {
             try (FileOutputStream out = new FileOutputStream(tmp)) {
                 out.write(obj.toString().getBytes(StandardCharsets.UTF_8));
             }
-            snapshotBak(f);
+            // 1.8.15: NO snapshotBak here. It read+copied+fsynced on
+            // every saveState (SPA history, pause, page-finish) on the
+            // main thread = switch/return jank. .bak recovery still
+            // exists from critical writeJson (accounts) writes.
             if (!tmp.renameTo(f)) {
                 try (FileOutputStream out = new FileOutputStream(f)) {
                     out.write(obj.toString().getBytes(StandardCharsets.UTF_8));
@@ -227,7 +232,7 @@ public final class Store {
                         a.keepAlive = o.optBoolean("keepAlive", false);
                         a.silentApprove = o.has("silentApprove")
                                 && o.optBoolean("silentApprove", false);
-                        a.app = o.optString("app", "muse");
+                        a.app = "muse"; // 1.8.16 Muse-only: legacy app field ignored
                         a.note = o.optString("note", "");
                         a.pinned = o.optBoolean("pinned", false);
                         a.sortOrder = o.optInt("sortOrder", i);
@@ -264,7 +269,7 @@ public final class Store {
                 o.put("approveMode", a.approveMode);
                 o.put("keepAlive", a.keepAlive);
                 o.put("silentApprove", a.silentApprove);
-                o.put("app", a.app == null ? "muse" : a.app);
+                o.put("app", "muse");
                 o.put("note", a.note == null ? "" : a.note);
                 o.put("pinned", a.pinned);
                 o.put("sortOrder", a.sortOrder == 0 ? a.slot : a.sortOrder);
@@ -352,25 +357,24 @@ public final class Store {
         return u;
     }
 
-    /** Page an account opens on cold start: its last page, else Muse home. */
-    public static final String[] APP_IDS = {"muse", "gemini", "metaai", "chatgpt"};
-    public static final String[] APP_NAMES = {"Muse", "Gemini", "Meta AI", "ChatGPT"};
-    public static String appHome(String app) {
-        if ("gemini".equals(app)) return "https://gemini.google.com/app";
-        if ("metaai".equals(app)) return "https://www.meta.ai/";
-        if ("chatgpt".equals(app)) return "https://chatgpt.com/";
-        return HOME_URL;
-    }
-    public static String appName(String app) {
-        for (int i = 0; i < APP_IDS.length; i++) if (APP_IDS[i].equals(app)) return APP_NAMES[i];
-        return "Muse";
+    /** Muse-only (1.8.16): every account is a Muse account. */
+    public static String appHome(String app) { return HOME_URL; }
+    public static String appName(String app) { return "Muse"; }
+    /** Removed-app homes must not reopen after upgrade. */
+    static boolean isRemovedAppUrl(String url) {
+        if (url == null) return false;
+        String u = url.toLowerCase(java.util.Locale.ROOT);
+        return u.contains("://gemini.google.com") || u.contains("://www.meta.ai")
+                || u.contains("://meta.ai") || u.contains("://chatgpt.com")
+                || u.contains("://chat.openai.com");
     }
     public static String homeUrlForSlot(Context ctx, int slot) {
         State state = loadState(ctx, slot);
-        if (state.lastUrl != null && state.lastUrl.startsWith("http")) {
+        if (state.lastUrl != null && state.lastUrl.startsWith("http")
+                && !isRemovedAppUrl(state.lastUrl)) {
             return state.lastUrl;
         }
-        return appHome(loadAccount(ctx, slot).app);
+        return HOME_URL;
     }
 
     /** Custom avatar photo for a slot: files/avatars/accNN.jpg (may not exist). */
@@ -420,8 +424,20 @@ public final class Store {
     }
 
     private static JSONObject settings(Context ctx) {
-        JSONObject o = readJson(file(ctx, "settings.json"));
-        return o != null ? o : new JSONObject();
+        // Cached by mtime+length: settingBool/String was a disk read +
+        // JSON parse on every call (smoothMode, enterToSend, lock...).
+        File f = file(ctx, "settings.json");
+        long key = fileKey(f);
+        if (settingsCache != null && key == settingsCacheKey) {
+            try { return new JSONObject(settingsCache.toString()); }
+            catch (Exception ignored) {}
+        }
+        JSONObject o = readJson(f);
+        if (o == null) o = new JSONObject();
+        settingsCache = o;
+        settingsCacheKey = key;
+        try { return new JSONObject(o.toString()); }
+        catch (Exception e) { return o; }
     }
 
     public static void setWarmLimit(Context ctx, int v) {
@@ -429,6 +445,7 @@ public final class Store {
             JSONObject o = settings(ctx);
             o.put("warmLimit", v);
             writeJsonFast(file(ctx, "settings.json"), o);
+            settingsCache = o; settingsCacheKey = fileKey(file(ctx, "settings.json"));
         } catch (Exception ignored) {
         }
     }
@@ -444,6 +461,7 @@ public final class Store {
             JSONObject o = settings(ctx);
             o.put("lastSlot", slot);
             writeJsonFast(file(ctx, "settings.json"), o);
+            settingsCache = o; settingsCacheKey = fileKey(file(ctx, "settings.json"));
         } catch (Exception ignored) {
         }
     }
@@ -469,6 +487,7 @@ public final class Store {
             JSONObject o = settings(ctx);
             if (value == null) o.remove(key); else o.put(key, value);
             writeJsonFast(file(ctx, "settings.json"), o);
+            settingsCache = o; settingsCacheKey = fileKey(file(ctx, "settings.json"));
         } catch (Exception ignored) {
         }
     }
@@ -523,13 +542,26 @@ public final class Store {
     public static void saveState(Context ctx, int slot, String url, String title, long opened) {
         try {
             State old = loadState(ctx, slot);
+            String newUrl = url != null && !url.isEmpty() ? url : old.lastUrl;
+            String newTitle = title != null && !title.isEmpty() ? title : old.title;
+            long newOpened = opened > 0 ? opened : old.lastOpened;
+            // SPA history fires constantly with the same url/title:
+            // skip the disk write entirely when nothing changed.
+            if (newUrl.equals(old.lastUrl) && newTitle.equals(old.title)
+                    && newOpened == old.lastOpened) return;
             JSONObject o = new JSONObject();
-            o.put("lastUrl", url != null && !url.isEmpty() ? url : old.lastUrl);
-            o.put("title", title != null && !title.isEmpty() ? title : old.title);
-            o.put("lastOpened", opened > 0 ? opened : old.lastOpened);
+            o.put("lastUrl", newUrl);
+            o.put("title", newTitle);
+            o.put("lastOpened", newOpened);
             o.put("tokenPercent", old.tokenPercent);
             o.put("tokenAt", old.tokenAt);
             writeJsonFast(file(ctx, suffix(slot) + "-state.json"), o);
+            State snap = new State();
+            snap.lastUrl = newUrl; snap.title = newTitle;
+            snap.lastOpened = newOpened;
+            snap.tokenPercent = old.tokenPercent; snap.tokenAt = old.tokenAt;
+            stateCache.put(slot, snap);
+            stateCacheKey.put(slot, fileKey(file(ctx, suffix(slot) + "-state.json")));
         } catch (Exception ignored) {
         }
     }
@@ -543,8 +575,16 @@ public final class Store {
             o.put("title", old.title);
             o.put("lastOpened", old.lastOpened);
             o.put("tokenPercent", pct);
-            o.put("tokenAt", System.currentTimeMillis());
+            long now = System.currentTimeMillis();
+            o.put("tokenAt", now);
             writeJsonFast(file(ctx, suffix(slot) + "-state.json"), o);
+            State snap = new State();
+            snap.lastUrl = old.lastUrl; snap.title = old.title;
+            snap.lastOpened = old.lastOpened;
+            snap.tokenPercent = pct; snap.tokenAt = now;
+            stateCache.put(slot, snap);
+            stateCacheKey.put(slot,
+                    fileKey(file(ctx, suffix(slot) + "-state.json")));
         } catch (Exception ignored) {}
     }
 

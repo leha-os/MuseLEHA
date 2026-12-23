@@ -2,7 +2,7 @@ package com.leha.museleha;
 
 import java.util.List;
 
-/** Pure delete-account / delete-connector decisions (JVM-testable). */
+/** Pure delete-account decisions (JVM-testable). */
 public final class DeleteLogic {
     private DeleteLogic() {}
 

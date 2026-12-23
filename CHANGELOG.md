@@ -6,6 +6,49 @@ versioning for the Android app (`android/version.properties`).
 
 <!-- CHANGELOG:INSERT -->
 
+## [1.8.16] - 2026-12-23
+
+Desktop only. Token-percent badge fix: muse.ai shows usage only in
+Settings -> General -> Usage ("Free plan - X% used", plus a separate
+"Additional tokens" meter), so the 1.8.13 chrome scan stayed "--".
+The page preload now observes the usage counter the signed-in page
+itself loads (percent number only, no extra requests), the scanner
+reads the Settings dialog and every tab (active first), rescans on
+page load/switch and every 60s, and caches the last known value per
+account with its update time. Badge and ring are larger, the percent
+is also printed beside the account name, and right-clicking an
+account offers "Làm mới % token" and "Mở Usage (Cài đặt → Chung)"
+manual fallbacks. Other apps/connectors unchanged.
+
+Android 1.8.16 (versionCode 26, install-over): Muse-only build.
+Removed other apps (Gemini/Meta AI/ChatGPT account types), the
+Kết nối/connectors Vault and the shared Library from the Android
+APK; Team Muse stays, Muse accounts only. Legacy non-Muse accounts
+migrate to Muse and their old home pages do not reopen; old backups
+containing library data still restore (library part ignored).
+Token %: same Usage-dialog root cause as Desktop; scanner now reads
+the Settings -> General -> Usage weekly meter (never the Additional
+tokens meter), embedded payload keys and dialogs, caches per
+account, badge no longer clipped, and Menu -> Tự động -> Token còn
+lại manually refreshes / opens Usage in the account session.
+Automation full-DOM scans are throttled to at most one per 1.5s
+during streaming mutations.
+
+## [1.8.15] - 2026-12-23
+
+Android only (versionCode 25, install-over). Performance deep fix for
+slow loading/lag: fast state writes no longer snapshot+fsync on every
+SPA history/pause/page-finish (main-thread jank), settings reads are
+cached by mtime, unchanged state saves are skipped, perf log is async,
+cookie flush throttled to 30s, chat-title changes debounce the account
+strip rebuild (and unchanged titles never rebuild), spellcheck/title
+interval DOM scans replaced by focus/title observers with a 20s
+visible-only fallback, automation scan debounce 0.9s->1.6s and
+approve safety scan 6s->12s, token scan 90s->180s with freshness
+skip, page scripts injected in one bridge call, progress-bar updates
+throttled, renderer priority important, WebView cache released on
+critical memory trim. Warm WebViews, sessions and drafts unchanged.
+
 ## [1.8.14] - 2026-12-23
 
 Android only (versionCode 24, install-over). Google Drive file links

@@ -1,4 +1,4 @@
-# MuseLEHA 1.7.4 — mã nguồn
+# MuseLEHA 1.8.16 — mã nguồn (Android, chuyên Muse)
 
 Master UI: logo Muse + chữ MuseLEHA + tên tài khoản hiện tại trên đầu,
 nút **Đội Muse** ngay header (1 chạm mở tự order việc/phối hợp), hàng
@@ -29,13 +29,19 @@ hình, cửa sổ riêng/PiP.
 JDK 17 tại `~/jdk`, Android SDK `~/Android/Sdk` (build-tools 35.0.0,
 platform android-34): `cd src && ./build.sh`. Keystore CN=Le Ha ở
 `../signing/` không bao giờ vào source zip. APK ở
-`../delivery/MuseLEHA-1.7.4.apk`.
+`../delivery/MuseLEHA-1.8.16.apk`.
 
-Package `com.leha.museleha`, versionName 1.7.4, versionCode 15,
+Package `com.leha.museleha`, versionName 1.8.16, versionCode 26,
 minSdk 26, targetSdk 34. by Le Ha
 
-**Xoá (1.7.4)**: nhấn giữ tab tài khoản hoặc Menu Quản lý > Quản lý
+**Xoá tài khoản**: nhấn giữ tab tài khoản hoặc Menu Quản lý > Quản lý
 tài khoản > biểu tượng thùng rác để xoá hẳn tài khoản (đăng nhập/hồ
 sơ/lịch của ô đó bị xoá, ô trống được +Thêm dùng lại; xoá tài khoản
-cuối cùng giữ 1 ô trống mới). Kết nối xoá được trong chi tiết kết nối
-(nhấn giữ dòng kết nối), phiên đăng nhập của kết nối bị xoá.
+cuối cùng giữ 1 ô trống mới).
+
+**1.8.16 chuyên Muse**: bỏ hẳn app khác (Gemini/Meta AI/ChatGPT),
+Kết nối/connectors (Vault) và Thư viện chung khỏi APK Android để
+giảm lag; Đội Muse phối hợp giữ nguyên nhưng chỉ gồm các Muse.
+Tài khoản cũ mang app khác tự chuyển về Muse, trang chủ app cũ
+không mở lại; sao lưu cũ chứa thư viện vẫn khôi phục được (phần
+thư viện bỏ qua). Desktop không đổi.
