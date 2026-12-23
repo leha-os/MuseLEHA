@@ -1,0 +1,118 @@
+package com.leha.museleha;
+
+import java.io.UnsupportedEncodingException;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/** Pure-Java Google Drive download helpers (JVM-testable).
+ *  Drive serves an HTML confirm / virus-scan interstitial for large or
+ *  unscanned files instead of the file itself; the real file URL hides in
+ *  a form (action + hidden inputs id/export/confirm/uuid) or a link to
+ *  drive.usercontent.google.com. Following it with the account cookies
+ *  yields the binary. Also rewrites Drive view/share URLs to the direct
+ *  download endpoint so the interstitial is the only HTML hop. */
+public final class DriveLinks {
+    private DriveLinks() {}
+
+    private static final Pattern FILE_ID = Pattern.compile(
+            "(?:drive\\.google\\.com/(?:file/d/|open\\?[^#]*\\bid=|uc\\?[^#]*\\bid=)"
+            + "|docs\\.google\\.com/[^/]+/d/)([A-Za-z0-9_-]{10,})");
+    private static final Pattern FORM = Pattern.compile(
+            "(?is)<form[^>]+action=[\"']([^\"']+)[\"'][^>]*>(.*?)</form>");
+    private static final Pattern INPUT = Pattern.compile(
+            "(?is)<input[^>]+name=[\"']([^\"']+)[\"'][^>]*>");
+    private static final Pattern VALUE = Pattern.compile(
+            "(?is)value=[\"']([^\"']*)[\"']");
+    private static final Pattern HREF = Pattern.compile(
+            "(?is)href=[\"']([^\"']*(?:drive\\.usercontent\\.google\\.com"
+            + "|/uc\\?[^\"']*export=download|confirm=)[^\"']*)[\"']");
+
+    public static boolean isDriveUrl(String url) {
+        return url != null && (url.contains("drive.google.com")
+                || url.contains("drive.usercontent.google.com")
+                || url.contains("docs.google.com"));
+    }
+
+    /** View/share/uc URL -> direct download URL; other URLs unchanged. */
+    public static String directDownloadUrl(String url) {
+        if (url == null) return null;
+        if (url.contains("drive.usercontent.google.com")) return url;
+        Matcher m = FILE_ID.matcher(url);
+        if (m.find()) {
+            return "https://drive.usercontent.google.com/download?id="
+                    + m.group(1) + "&export=download&confirm=t";
+        }
+        return url;
+    }
+
+    /**
+     * Extract the confirmed-download URL from a Drive HTML interstitial,
+     * or null when the page is not a Drive confirm page (login/error).
+     * baseUrl resolves relative form actions.
+     */
+    public static String confirmUrlFromHtml(String html, String baseUrl) {
+        if (html == null) return null;
+        String page = html.replace("&amp;", "&");
+        Matcher f = FORM.matcher(page);
+        while (f.find()) {
+            String action = f.group(1).trim();
+            String body = f.group(2);
+            if (!action.contains("usercontent") && !action.contains("/uc")
+                    && !body.contains("confirm") && !body.contains("uuid")) {
+                continue;
+            }
+            StringBuilder qs = new StringBuilder();
+            Matcher in = INPUT.matcher(body);
+            while (in.find()) {
+                Matcher v = VALUE.matcher(in.group(0));
+                String val = v.find() ? v.group(1) : "";
+                if (qs.length() > 0) qs.append('&');
+                qs.append(enc(in.group(1))).append('=').append(enc(val));
+            }
+            String abs = absolutize(action, baseUrl);
+            if (qs.length() == 0) return abs;
+            return abs + (abs.contains("?") ? "&" : "?") + qs;
+        }
+        Matcher h = HREF.matcher(page);
+        if (h.find()) return absolutize(h.group(1).trim(), baseUrl);
+        // Legacy download_warning cookie flow: confirm token in page.
+        Matcher c = Pattern.compile("confirm=([A-Za-z0-9_-]+)").matcher(page);
+        if (c.find() && isDriveUrl(baseUrl)) {
+            String direct = directDownloadUrl(baseUrl);
+            if (!direct.equals(baseUrl)) {
+                return direct.replace("confirm=t", "confirm=" + c.group(1));
+            }
+        }
+        return null;
+    }
+
+    public static boolean looksLikeInterstitial(String html) {
+        if (html == null) return false;
+        String s = html.toLowerCase();
+        return s.contains("drive.usercontent.google.com")
+                || s.contains("download anyway")
+                || s.contains("vẫn tải xuống")
+                || s.contains("can't scan this file")
+                || s.contains("không thể quét")
+                || (s.contains("confirm") && s.contains("uuid"));
+    }
+
+    static String absolutize(String url, String base) {
+        if (url.startsWith("http://") || url.startsWith("https://")) return url;
+        try {
+            return new java.net.URL(new java.net.URL(base), url).toString();
+        } catch (Exception e) {
+            return url;
+        }
+    }
+
+    private static String enc(String s) {
+        try {
+            return URLEncoder.encode(URLDecoder.decode(s, "UTF-8"), "UTF-8");
+        } catch (UnsupportedEncodingException e) {
+            return s;
+        }
+    }
+}

@@ -72,3 +72,20 @@ test('theme name/mode normalize to Mono/Warm/Midnight + light/dark/system', () =
   assert.strictEqual(identity.normalizeThemeMode('dark'), 'dark');
   assert.strictEqual(identity.normalizeThemeMode('bogus'), 'system');
 });
+
+test('Google/Gemini permissions incl. WebAuthn only on trusted hosts', () => {
+  assert.strictEqual(identity.permissionAllowed(
+    'publickey-credentials-get', 'https://accounts.google.com/'), true);
+  assert.strictEqual(identity.permissionAllowed(
+    'publickey-credentials-create', 'https://accounts.google.com/'), true);
+  assert.strictEqual(identity.permissionAllowed(
+    'media', 'https://gemini.google.com/app'), true);
+  assert.strictEqual(identity.permissionAllowed(
+    'media', 'https://mail.google.com/'), true);
+  assert.strictEqual(identity.permissionAllowed(
+    'media', 'https://evil.example/'), false);
+  assert.strictEqual(identity.permissionAllowed(
+    'publickey-credentials-get', 'http://accounts.google.com/'), false);
+  assert.strictEqual(identity.permissionAllowed(
+    'fullscreen', 'https://example.com/'), true);
+});

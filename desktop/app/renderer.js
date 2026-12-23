@@ -107,6 +107,140 @@ function toast(msg, isError) {
   $('#toasts').appendChild(el);
   setTimeout(() => el.remove(), isError ? 8000 : 4500);
 }
+/* ---- 1.8.9: webview load/restore recovery ----
+ * Blank main page with accounts in the left bars came from
+ * activeSlot=0 / a stale active tab / a failed first load leaving
+ * #empty visible and no webview with .active. Rules now: empty
+ * state only when no created account/app exists; a created
+ * account is always selected; failed loads retry with backoff;
+ * crashes recreate the view; a visible error card offers reload. */
+const loadRetries = new Map(); // webview key -> attempts
+function webviewErrorCard() {
+  let el = $('#webview-error');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'webview-error';
+    el.className = 'hidden';
+    el.innerHTML = '<b>Trang chưa tải được</b>' +
+      '<span id="webview-error-detail"></span>' +
+      '<div class="webview-error-btns">' +
+      '<button class="btn primary" id="webview-error-reload">Tải lại trang</button>' +
+      '<button class="btn" id="webview-error-home">Về trang chủ</button></div>';
+    $('#content').appendChild(el);
+    el.querySelector('#webview-error-reload').onclick = () => {
+      hideWebviewError(); reloadActivePage(true);
+    };
+    el.querySelector('#webview-error-home').onclick = () => {
+      hideWebviewError();
+      const wv = currentWebview();
+      if (wv) { try { wv.src = activeApp && currentApp()
+        ? currentApp().app.url : 'https://muse.ai/'; } catch (_) {} }
+    };
+  }
+  return el;
+}
+function showWebviewError(detail) {
+  const el = webviewErrorCard();
+  el.querySelector('#webview-error-detail').textContent =
+    detail || 'Kiểm tra mạng rồi tải lại. Tài khoản và tab vẫn được giữ nguyên.';
+  el.classList.remove('hidden');
+}
+function hideWebviewError() {
+  const el = $('#webview-error');
+  if (el) el.classList.add('hidden');
+}
+function currentWebview() {
+  if (activeApp) return activeAppWebview();
+  if (!state || !state.activeSlot) return null;
+  const ts = tabsOf(state.activeSlot);
+  return webviews.get(state.activeSlot + ':' + ts.activeId) || null;
+}
+function reloadActivePage(force) {
+  hideWebviewError();
+  // Snapshot account/tab: reload must preserve all three. If any
+  // state push during reload lost the active account, restore it
+  // instead of showing tabs-gone + Add-account (video regression).
+  const snapSlot = state && state.activeSlot;
+  const snapApp = activeApp ? { ...activeApp } : null;
+  const restoreChrome = () => {
+    if (state && snapSlot && !state.activeSlot && !snapApp) {
+      state.activeSlot = snapSlot;
+      window.api.openAccount(snapSlot);
+    }
+    if (snapApp && !activeApp) activeApp = snapApp;
+    syncWebviews();
+    renderTabs();
+  };
+  let wv = currentWebview();
+  if (!wv && state && state.activeSlot && !activeApp) {
+    wv = ensureWebview(state.activeSlot);
+    syncWebviews();
+  }
+  if (wv) {
+    loadRetries.delete(wv.dataset.key || '');
+    try {
+      const url = wv.getURL && wv.getURL();
+      if (force && (!url || url === 'about:blank')) {
+        wv.src = activeApp && currentApp()
+          ? currentApp().app.url : 'https://muse.ai/';
+      } else wv.reload();
+      restoreChrome();
+      setTimeout(restoreChrome, 350);
+      return true;
+    } catch (_) { /* fall through to main-process nav */ }
+  }
+  window.api.nav('reload');
+  restoreChrome();
+  setTimeout(restoreChrome, 350);
+  return false;
+}
+function watchWebviewLoad(wv, key, fallbackUrl, isActive) {
+  wv.dataset.key = key;
+  const retry = (reason) => {
+    if (!wv.isConnected) return;
+    const n = (loadRetries.get(key) || 0) + 1;
+    loadRetries.set(key, n);
+    if (n <= 3) {
+      setTimeout(() => {
+        if (!wv.isConnected) return;
+        try {
+          const url = wv.getURL && wv.getURL();
+          if (!url || url === 'about:blank') wv.src = fallbackUrl;
+          else wv.reload();
+        } catch (_) {}
+      }, [800, 2500, 6000][n - 1]);
+    } else if (isActive()) {
+      showWebviewError(reason +
+        ' Đã thử tải lại 3 lần. Tài khoản và tab vẫn được giữ nguyên.');
+    }
+  };
+  wv.addEventListener('did-fail-load', (e) => {
+    // -3 = aborted (user/navigation superseded it): not an error.
+    if (!e.isMainFrame || e.errorCode === -3) return;
+    retry('Lỗi tải trang (' + (e.errorDescription || e.errorCode) + ').');
+  });
+  const crashed = () => {
+    if (!wv.isConnected) return;
+    loadRetries.delete(key);
+    try { wv.reload(); } catch (_) { retry('Trang bị treo/đã khởi động lại.'); }
+  };
+  wv.addEventListener('crashed', crashed);
+  wv.addEventListener('render-process-gone', crashed);
+  wv.addEventListener('did-finish-load', () => {
+    loadRetries.delete(key);
+    if (isActive()) hideWebviewError();
+  });
+  // Watchdog: an active view that never becomes ready is retried
+  // once, then surfaced with a reload button instead of blank.
+  setTimeout(() => {
+    if (!wv.isConnected || !isActive()) return;
+    let ready = false;
+    try { ready = !!(wv.getURL && wv.getURL() &&
+      wv.getURL() !== 'about:blank'); } catch (_) {}
+    if (!ready && !loadRetries.get(key)) retry('Trang tải quá lâu.');
+  }, 20000);
+}
+
 /* ---- Account <webview> manager (1.8.2 DOM layout) ----
  * Pages live inside the flex layout: width/height 100% of #content.
  * Resize, Windows Snap and DPI scaling are pure CSS; panels and
@@ -161,14 +295,15 @@ function tabsOf(slot) {
   if (ts) return ts;
   const a = accBySlot(slot);
   const saved = (a && Array.isArray(a.tabs) && a.tabs.length) ? a.tabs : null;
-  const tabs = saved
+  const rawTabs = saved
     ? saved.map((t) => applyCustomName(slot, {
         id: t.id || newTabId(), url: t.url || 'https://muse.ai/',
         autoTitle: t.autoTitle || TabTitle.chatName(t.title, a && a.name),
         customTitle: t.customTitle || '',
       }))
     : [{ id: newTabId(), url: accountStartUrl(a), autoTitle: '', customTitle: '' }];
-  ts = { tabs, activeId: (a && tabs.some((t) => t.id === a.activeTabId)) ? a.activeTabId : tabs[0].id };
+  ts = StateRecovery.sanitizeTabs(rawTabs, a && a.activeTabId,
+    accountStartUrl(a), newTabId);
   tabState.set(slot, ts);
   return ts;
 }
@@ -261,7 +396,7 @@ function ensureTabWebview(slot, tab) {
   wv.addEventListener('did-stop-loading', () => {
     if (isActive()) $('#progress-bar').style.width = '0';
   });
-  wv.addEventListener('crashed', () => { try { wv.reload(); } catch (_) {} });
+  watchWebviewLoad(wv, key, tab.url || 'https://muse.ai/', isActive);
   wv.addEventListener('zoom-changed', (e) => {
     // Pinch / trackpad zoom gesture inside the guest page.
     if (isActive()) zoomStep(e.zoomDirection === 'in' ? 1 : -1);
@@ -328,7 +463,12 @@ function renderTabs() {
   if (state.activeSlot) inheritAutoTitles(state.activeSlot);
   const keepScroll = bar.scrollLeft; // rebuild must not jump left/right
   bar.innerHTML = '';
-  const slot = state.activeSlot;
+  let slot = state.activeSlot;
+  if (!slot) {
+    const fixed = StateRecovery.repairActiveState(state);
+    slot = fixed.activeSlot;
+    if (slot) state.activeSlot = slot;
+  }
   $('#tabstrip').style.display = slot ? 'flex' : 'none';
   if (!slot) return;
   const ts = tabsOf(slot);
@@ -544,30 +684,54 @@ function syncWebviews() {
     const cur = currentApp();
     if (!cur) { activeApp = null; }
     else {
+      if (activeApp.accountId !== cur.acc.id) {
+        activeApp.accountId = cur.acc.id;
+      }
       const ts = appTabsOf(cur.app, cur.acc);
-      ensureAppWebview(cur.app, cur.acc,
+      const wv = ensureAppWebview(cur.app, cur.acc,
         ts.tabs.find((t) => t.id === ts.activeId) || ts.tabs[0]);
-      for (const wv of webviews.values()) wv.classList.remove('active');
-      for (const [key, wv] of appWebviews) {
-        wv.classList.toggle('active',
+      for (const v of webviews.values()) v.classList.remove('active');
+      for (const [key, v] of appWebviews) {
+        v.classList.toggle('active',
           key === cur.app.id + ':' + cur.acc.id + ':' + ts.activeId);
       }
+      if (wv && !wv.classList.contains('active')) wv.classList.add('active');
       $('#empty').style.display = 'none';
       renderTabs();
       return;
     }
   }
   for (const wv of appWebviews.values()) wv.classList.remove('active');
-  if (state.activeSlot) ensureWebview(state.activeSlot);
+  // Never blank-with-accounts: if the active slot is missing/stale
+  // but created accounts exist, select the last-used one now.
+  if (!activeAcc() || !activeAcc().created) {
+    const pick = StateRecovery.pickActiveSlot(state.accounts,
+      state.activeSlot);
+    if (pick) {
+      state.activeSlot = pick;
+      for (const a of state.accounts) a.active = a.slot === pick;
+      window.api.openAccount(pick);
+    }
+  }
+  let activeWv = null;
+  if (state.activeSlot) activeWv = ensureWebview(state.activeSlot);
   for (const [key, wv] of webviews) {
     const slot = Number(wv.dataset.slot);
     const acc = accBySlot(slot);
     if (!acc || !acc.created) { wv.remove(); webviews.delete(key); continue; }
-    const show = slot === state.activeSlot && tabsOf(slot).activeId === wv.dataset.tab;
+    const show = slot === state.activeSlot &&
+      tabsOf(slot).activeId === wv.dataset.tab;
     wv.classList.toggle('active', show);
+    if (show) activeWv = wv;
   }
-  const acc = activeAcc();
-  $('#empty').style.display = acc ? 'none' : 'flex';
+  if (state.activeSlot && (!activeWv || !activeWv.isConnected)) {
+    activeWv = ensureWebview(state.activeSlot);
+    if (activeWv) activeWv.classList.add('active');
+  }
+  const showEmpty = StateRecovery.shouldShowEmpty(state.accounts, state.apps);
+  $('#empty').style.display = showEmpty ? 'flex' : 'none';
+  const recovery = $('#empty-recovery');
+  if (recovery) recovery.classList.toggle('hidden', showEmpty);
   if (state.activeSlot) applyZoom(state.activeSlot);
   renderTabs();
 }
@@ -624,13 +788,12 @@ function appTabsOf(app, acc) {
   const key = app.id + ':' + acc.id;
   let ts = appTabState.get(key);
   if (ts) return ts;
-  const tabs = (acc.tabs && acc.tabs.length)
+  const rawTabs = (acc.tabs && acc.tabs.length)
     ? acc.tabs.map((t) => ({ id: t.id || newTabId(), url: t.url || app.url,
         autoTitle: t.autoTitle || TabTitle.chatName(t.title, app.name),
         customTitle: t.customTitle || '' }))
     : [{ id: newTabId(), url: app.url, autoTitle: '', customTitle: '' }];
-  ts = { tabs, activeId: tabs.some((t) => t.id === acc.activeTabId)
-    ? acc.activeTabId : tabs[0].id };
+  ts = StateRecovery.sanitizeTabs(rawTabs, acc.activeTabId, app.url, newTabId);
   appTabState.set(key, ts);
   return ts;
 }
@@ -694,6 +857,7 @@ function ensureAppWebview(app, acc, tab) {
   wv.addEventListener('did-stop-loading', () => {
     if (isActive()) $('#progress-bar').style.width = '0';
   });
+  watchWebviewLoad(wv, key, tab.url || app.url, isActive);
   $('#webviews').appendChild(wv);
   appWebviews.set(key, wv);
   return wv;
@@ -704,6 +868,7 @@ function openApp(appId, accountId) {
   const acc = app.accounts.find((x) => x.id === accountId) ||
     app.accounts.find((x) => x.id === app.activeAccountId) || app.accounts[0];
   activeApp = { appId: app.id, accountId: acc.id };
+  if (window.api.setActiveApp) window.api.setActiveApp(activeApp);
   const ts = appTabsOf(app, acc);
   const tab = ts.tabs.find((t) => t.id === ts.activeId) || ts.tabs[0];
   ensureAppWebview(app, acc, tab);
@@ -2054,6 +2219,8 @@ function teamMembers() {
     name: a.name || ('Tài khoản ' + a.slot),
     color: a.color,
     warm: !!a.warm,
+    presence: a.presence || (a.warm ? 'online' : 'idle'),
+    presenceLabel: a.presenceLabel || (a.warm ? 'Đang mở sẵn' : 'Chưa mở'),
     role: (roles.get(a.slot) || ['Thành viên']).join(' · '),
   }));
 }
@@ -2062,7 +2229,14 @@ function panelTeam(body) {
   const transfers = state.teamTransfers || [];
   const created = state.accounts.filter((a) => a.created);
   const members = teamMembers();
+  const chat = state.teamChat || [];
+  const chatPending = chat.filter((m) => m.status === 'awaiting-approval').length;
   body.innerHTML = `
+    <div class="group"><div class="group-title">Khung trao đổi chung</div>
+      <div class="row-item"><span class="grow">Bạn + mọi Muse/app trong một khung
+        <span class="sub" style="display:block">${chat.length} tin · ${chatPending} chờ duyệt · hiện diện, chủ đề, thẻ sản phẩm, tự chuyển tiếp</span></span>
+        <button class="btn primary mini" id="team-open-frame">${icon('users')}<span>Mở khung chung</span></button></div>
+    </div>
     <div class="group"><div class="group-title">Thành viên & vai trò</div>
       <div class="row-item"><span class="team-avatar">B</span>
         <span class="grow">${esc(userNameSafe())}
@@ -2151,6 +2325,8 @@ function panelTeam(body) {
     toast('Đã tạo quy trình mẫu: ' + name);
   });
   body.querySelector('#wf-add').onclick = () => {
+  const openFrame = body.querySelector('#team-open-frame');
+  if (openFrame) openFrame.onclick = () => $('#btn-team-drawer').click();
     if (state.accounts.filter((a) => a.created).length < 1) {
       return toast('Hãy thêm tài khoản Muse trước.', true);
     }
@@ -2425,101 +2601,201 @@ function panelSettings(body, acc) {
   };
 }
 
-/* ---- Shared library: knowledge + style for every Muse ---- */
+/* ---- Shared library (1.8.9): Kiến thức / Phong cách / File ----
+ * Logical tabs, search + tag chips, item cards, and a clear
+ * approval queue (what changed, Duyệt/Từ chối) on top. */
+let libraryTab = 'knowledge';
+let libraryQuery = '';
+let libraryTag = '';
 function panelLibrary(body) {
   const lib = state.library || { version: 0, approvalGate: true, style: {}, items: [], pending: [], history: [], synced: {} };
   const created = state.accounts.filter((a) => a.created);
+  const items = lib.items || [];
   const typeLabel = { note: 'Ghi chú', doc: 'Tài liệu', code: 'Code', image: 'Ảnh', file: 'File',
     sheet: 'Bảng tính', pdf: 'PDF', link: 'Liên kết', prompt: 'Prompt', style: 'Phong cách' };
-  body.innerHTML = `
-    <p class="muted-text">Cập nhật một lần, app gửi gói ngữ cảnh (context pack) cho từng Muse khi giao việc / mở chat mới. App không ghi trực tiếp vào bộ nhớ riêng của từng tài khoản Muse.</p>
-    <div class="group"><div class="group-title">Phiên bản ${lib.version} · Cổng duyệt ${lib.approvalGate ? 'bật' : 'tắt'}</div>
-      <label class="row-item"><span class="grow">Duyệt trước khi đồng bộ<span class="sub" style="display:block">Xem trước, Duyệt/Từ chối, quay lại bản cũ</span></span>
-      <input type="checkbox" id="lib-gate" ${lib.approvalGate ? 'checked' : ''}></label>
-    </div>
-    ${(lib.pending || []).length ? `<div class="group"><div class="group-title">Chờ duyệt (${lib.pending.length})</div>
-      ${lib.pending.map((x) => `<div class="job"><div class="job-prompt">${esc(x.note)}</div>
-        <div class="job-meta">Từ: ${esc(x.from)} · ${fmtTime(x.time)} · ${(x.snapshot.items || []).length} mục · giọng: ${esc((x.snapshot.style || {}).tone || '')}</div>
-        <div class="job-btns"><button class="lib-approve" data-id="${x.id}">${icon('check')}<span>Duyệt</span></button>
-        <button class="lib-reject" data-id="${x.id}">${icon('trash')}<span>Từ chối</span></button></div></div>`).join('')}</div>` : ''}
-    <div class="group"><div class="group-title">Phong cách chung</div><div class="panel-form">
-      ${[['tone','Giọng điệu'],['format','Định dạng'],['taste','Gu thiết kế'],['dos','Nên làm'],['donts','Không nên']]
-        .map(([k,l]) => `<label class="form-label">${l}</label><input id="lib-style-${k}" value="${esc(lib.style[k] || '')}">`).join('')}
-    </div></div>
-    <div class="group"><div class="group-title">Thêm nội dung</div><div class="panel-form">
-      <label class="form-label">Loại</label>
-      <select id="lib-type">${Object.entries(typeLabel).map(([k,v]) => `<option value="${k}">${v}</option>`).join('')}</select>
-      <label class="form-label">Tiêu đề</label><input id="lib-title">
-      <label class="form-label">Nội dung / liên kết / đường dẫn file</label><textarea id="lib-content" rows="3"></textarea>
-      <label class="form-label">Thẻ (tags)</label><input id="lib-tags" placeholder="vd: thương hiệu, code, mẫu">
-      <button class="btn primary" id="lib-add">${icon('plus')}<span>Thêm vào thư viện</span></button>
-    </div></div>
-    <div class="group"><div class="group-title">Nội dung (${(lib.items || []).length})</div>
-      <input id="lib-search" placeholder="Tìm theo tiêu đề / thẻ…">
-      <div id="lib-items">${(lib.items || []).map((it, i) => `
-        <div class="job lib-item" data-search="${esc((it.title + ' ' + (it.tags || '')).toLowerCase())}">
-          <div class="job-prompt">[${esc(typeLabel[it.type] || it.type)}] ${esc(it.title)}</div>
-          ${it.type === 'image' && it.path ? `<img class="lib-thumb" src="file://${esc(it.path)}" alt="">` : ''}
-          ${it.type === 'code' ? `<pre class="lib-code">${esc((it.content || '').slice(0, 600))}</pre>`
-            : `<div class="job-meta">${esc((it.content || it.url || it.path || '').slice(0, 240))}${it.tags ? ' · #' + esc(it.tags) : ''}</div>`}
-          <div class="job-btns"><button class="lib-del" data-i="${i}">${icon('trash')}<span>Xoá</span></button></div>
-        </div>`).join('') || '<p class="muted-text">Chưa có nội dung.</p>'}
+  const typeIcon = { note: 'book', doc: 'list', code: 'list', image: 'grid',
+    file: 'folder', sheet: 'list', pdf: 'book', link: 'external',
+    prompt: 'send', style: 'edit' };
+  const counts = LibraryModel.counts(items);
+  const tags = LibraryModel.allTags(items);
+  const shown = LibraryModel.filterItems(items,
+    { tab: libraryTab, query: libraryQuery, tag: libraryTag });
+  const styleFields = [['tone', 'Giọng điệu'], ['format', 'Định dạng'],
+    ['taste', 'Gu thiết kế'], ['dos', 'Nên làm'], ['donts', 'Không nên']];
+  const pendingHtml = (lib.pending || []).length ? `
+    <div class="group lib-queue"><div class="group-title">Chờ duyệt (${lib.pending.length})</div>
+      ${lib.pending.map((x) => {
+        const d = LibraryModel.diffSummary(
+          (x.snapshot && x.snapshot.items) || [], items);
+        return `<div class="lib-card lib-pending-card">
+          <div class="lib-card-head">${icon('shield')}
+            <b>${esc(x.note || 'Cập nhật thư viện')}</b>
+            <span class="badge">Chờ duyệt</span></div>
+          <div class="job-meta">Từ: ${esc(x.from || 'Bạn')} · ${fmtTime(x.time)} ·
+            +${d.added} mới · ${d.changed} sửa · −${d.removed} xoá ·
+            tổng ${d.total} mục</div>
+          <div class="job-btns">
+            <button class="lib-approve" data-id="${x.id}">${icon('check')}<span>Duyệt &amp; đồng bộ</span></button>
+            <button class="lib-reject" data-id="${x.id}">${icon('x')}<span>Từ chối</span></button>
+          </div></div>`;
+      }).join('')}
+    </div>` : '';
+  const cardsHtml = shown.length ? shown.map(({ item: it, index: i }) => `
+    <article class="lib-card">
+      <div class="lib-card-head">${icon(typeIcon[it.type] || 'book')}
+        <b>${esc(it.title || '(không tiêu đề)')}</b>
+        <span class="badge">${esc(typeLabel[it.type] || it.type)}</span></div>
+      ${it.type === 'image' && it.path
+        ? `<img class="lib-thumb" src="file://${esc(it.path)}" alt="">` : ''}
+      ${it.type === 'code'
+        ? `<pre class="lib-code">${esc((it.content || '').slice(0, 600))}</pre>`
+        : `<p class="lib-card-body">${esc((it.content || it.url || it.path || '').slice(0, 320))}</p>`}
+      ${LibraryModel.parseTags(it.tags).length
+        ? `<div class="lib-tags">${LibraryModel.parseTags(it.tags)
+            .map((t) => `<button class="lib-tag" data-tag="${esc(t)}">#${esc(t)}</button>`).join('')}</div>` : ''}
+      <div class="job-btns">
+        ${it.url ? `<button class="lib-open" data-url="${esc(it.url)}">${icon('external')}<span>Mở liên kết</span></button>` : ''}
+        <button class="lib-del" data-i="${i}">${icon('trash')}<span>Xoá</span></button>
       </div>
+    </article>`).join('')
+    : `<div class="lib-empty">${icon('book')}
+        <b>Chưa có mục nào ở đây</b>
+        <span>${libraryQuery || libraryTag
+          ? 'Không khớp tìm kiếm/thẻ đang chọn.'
+          : 'Thêm mục đầu tiên ở khung bên dưới.'}</span></div>`;
+  body.innerHTML = `
+    <div class="lib-head">
+      <div><b>Thư viện chung</b><span>Phiên bản ${lib.version} ·
+        ${items.length} mục đã duyệt</span></div>
+      <label class="lib-gate"><span>Duyệt trước khi đồng bộ</span>
+        <input type="checkbox" id="lib-gate" ${lib.approvalGate ? 'checked' : ''}></label>
     </div>
+    <p class="muted-text">Cập nhật một lần, app gửi gói ngữ cảnh cho từng Muse khi giao việc. App không ghi trực tiếp vào bộ nhớ riêng của từng tài khoản.</p>
+    ${pendingHtml}
+    <div class="lib-tabs" role="tablist" aria-label="Thư viện chung">
+      ${LibraryModel.TABS.map((t) => `
+        <button role="tab" aria-selected="${libraryTab === t.key}"
+          class="lib-tab ${libraryTab === t.key ? 'on' : ''}" data-tab="${t.key}">
+          ${icon(t.icon)}<span>${t.label}</span>
+          <span class="lib-tab-count">${counts[t.key]}</span></button>`).join('')}
+    </div>
+    <div class="lib-search-row">
+      <input id="lib-search" type="search" placeholder="Tìm tiêu đề, nội dung, thẻ…"
+        value="${esc(libraryQuery)}" aria-label="Tìm trong thư viện">
+      ${libraryTag ? `<button class="lib-tag on" id="lib-tag-clear">#${esc(libraryTag)} ×</button>` : ''}
+    </div>
+    ${tags.length ? `<div class="lib-tags lib-all-tags">${tags.map((t) =>
+      `<button class="lib-tag ${libraryTag === t ? 'on' : ''}" data-tag="${esc(t)}">#${esc(t)}</button>`).join('')}</div>` : ''}
+    ${libraryTab === 'style' ? `
+    <div class="group"><div class="group-title">Phong cách chung</div>
+      <div class="panel-form">
+      ${styleFields.map(([k, l]) =>
+        `<label class="form-label">${l}</label><input id="lib-style-${k}" value="${esc(lib.style[k] || '')}">`).join('')}
+      <button class="btn primary" id="lib-style-save">${icon('check')}<span>Lưu phong cách</span></button>
+      </div></div>` : styleFields.map(([k]) =>
+        `<input type="hidden" id="lib-style-${k}" value="${esc(lib.style[k] || '')}">`).join('')}
+    <div class="lib-cards">${cardsHtml}</div>
+    <div class="group"><div class="group-title">Thêm vào ${esc(
+      LibraryModel.TABS.find((t) => t.key === libraryTab).label)}</div>
+      <div class="panel-form">
+      <label class="form-label">Loại</label>
+      <select id="lib-type">${Object.entries(typeLabel)
+        .filter(([k]) => LibraryModel.categoryOf({ type: k }) === libraryTab)
+        .map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
+      <label class="form-label">Tiêu đề</label><input id="lib-title">
+      <label class="form-label">Nội dung / liên kết / đường dẫn file</label>
+      <textarea id="lib-content" rows="3"></textarea>
+      <label class="form-label">Thẻ (tags, cách nhau bằng dấu phẩy)</label>
+      <input id="lib-tags" placeholder="vd: thương hiệu, code, mẫu">
+      <button class="btn primary" id="lib-add">${icon('plus')}<span>Thêm vào thư viện</span></button>
+      </div></div>
     <div class="group"><div class="group-title">Đồng bộ cho Muse</div>
       ${created.map((a) => `<label class="row-item"><input type="checkbox" class="lib-sync-acc" value="${a.slot}" checked>
         <span class="grow">${esc(a.name || ('Tài khoản ' + a.slot))}</span>
-        <span class="badge">${(lib.synced || {})[a.slot] === lib.version ? 'Đã đồng bộ v' + lib.version : 'Chưa đồng bộ' + ((lib.synced || {})[a.slot] ? ' (v' + lib.synced[a.slot] + ')' : '')}</span></label>`).join('')}
+        <span class="badge">${(lib.synced || {})[a.slot] === lib.version ? 'Đã đồng bộ v' + lib.version : 'Chưa đồng bộ' + ((lib.synced || {})[a.slot] ? ' (v' + lib.synced[a.slot] + ')' : '')}</span></label>`).join('')
+        || '<div class="row-item"><span class="grow muted-text">Chưa có tài khoản Muse.</span></div>'}
       <button class="btn primary" id="lib-sync" style="width:100%">${icon('send')}<span>Gửi gói ngữ cảnh v${lib.version}</span></button>
     </div>
     ${(lib.history || []).length ? `<div class="group"><div class="group-title">Lịch sử phiên bản</div>
       ${lib.history.map((h) => `<div class="row-item"><span class="grow">v${h.version} · ${esc(h.note || '')}<span class="sub" style="display:block">${fmtTime(h.time)}</span></span>
         <button class="btn mini lib-rollback" data-v="${h.version}">Quay lại</button></div>`).join('')}</div>` : ''}`;
-  const collect = (items) => ({
-    style: Object.fromEntries(['tone','format','taste','dos','donts']
-      .map((k) => [k, body.querySelector('#lib-style-' + k).value.trim()])),
-    items });
-  const propose = async (items, note) => {
-    const r = await window.api.libraryPropose({ ...collect(items), note, from: userNameSafe() });
-    toast(r.pending ? 'Đã gửi chờ duyệt — chưa đồng bộ.' : 'Đã cập nhật thư viện v' + r.version + '.');
+  const collect = (nextItems) => ({
+    style: Object.fromEntries(styleFields
+      .map(([k]) => [k, (body.querySelector('#lib-style-' + k) || {}).value || ''])
+      .map(([k, v]) => [k, String(v).trim()])),
+    items: nextItems });
+  const propose = async (nextItems, note) => {
+    const r = await window.api.libraryPropose(
+      { ...collect(nextItems), note, from: userNameSafe() });
+    toast(r.pending ? 'Đã gửi chờ duyệt — chưa đồng bộ.'
+      : 'Đã cập nhật thư viện v' + r.version + '.');
     state = await window.api.getState(); renderPanel();
   };
+  body.querySelectorAll('.lib-tab').forEach((b) => b.onclick = () => {
+    libraryTab = b.dataset.tab; renderPanel();
+  });
+  const search = body.querySelector('#lib-search');
+  search.oninput = () => {
+    libraryQuery = search.value;
+    const pos = search.selectionStart;
+    renderPanel();
+    const next = body.querySelector('#lib-search');
+    if (next) { next.focus(); next.setSelectionRange(pos, pos); }
+  };
+  body.querySelectorAll('.lib-tag[data-tag]').forEach((b) =>
+    b.onclick = () => {
+      libraryTag = libraryTag === b.dataset.tag ? '' : b.dataset.tag;
+      renderPanel();
+    });
+  const clearTag = body.querySelector('#lib-tag-clear');
+  if (clearTag) clearTag.onclick = () => { libraryTag = ''; renderPanel(); };
   body.querySelector('#lib-gate').onchange = async (e) => {
     await window.api.libraryGate(e.target.checked);
     state = await window.api.getState(); renderPanel();
   };
+  const styleSave = body.querySelector('#lib-style-save');
+  if (styleSave) styleSave.onclick = () =>
+    propose(items, 'Cập nhật phong cách chung');
   body.querySelector('#lib-add').onclick = () => {
     const title = body.querySelector('#lib-title').value.trim();
     if (!title) return toast('Nhập tiêu đề.', true);
     const type = body.querySelector('#lib-type').value;
     const content = body.querySelector('#lib-content').value.trim();
-    const item = { type, title, tags: body.querySelector('#lib-tags').value.trim(),
+    const item = { type, title,
+      tags: body.querySelector('#lib-tags').value.trim(),
       content, url: /^https?:/i.test(content) ? content : '',
       path: /^[a-zA-Z]:\\|^\//.test(content) ? content : '' };
-    propose([...(lib.items || []), item], 'Thêm: ' + title);
+    propose([...items, item], 'Thêm: ' + title);
   };
   body.querySelectorAll('.lib-del').forEach((b) => b.onclick = () =>
-    propose((lib.items || []).filter((_, i) => i !== Number(b.dataset.i)), 'Xoá nội dung'));
+    propose(items.filter((_, i) => i !== Number(b.dataset.i)),
+      'Xoá nội dung'));
+  body.querySelectorAll('.lib-open').forEach((b) => b.onclick = () =>
+    window.api.openExternal(b.dataset.url));
   body.querySelectorAll('.lib-approve').forEach((b) => b.onclick = async () => {
     await window.api.libraryDecide(b.dataset.id, true);
-    state = await window.api.getState(); renderPanel(); toast('Đã duyệt phiên bản mới.');
+    state = await window.api.getState(); renderPanel();
+    toast('Đã duyệt phiên bản mới.');
   });
   body.querySelectorAll('.lib-reject').forEach((b) => b.onclick = async () => {
     await window.api.libraryDecide(b.dataset.id, false);
-    state = await window.api.getState(); renderPanel(); toast('Đã từ chối đề xuất.');
+    state = await window.api.getState(); renderPanel();
+    toast('Đã từ chối đề xuất.');
   });
   body.querySelectorAll('.lib-rollback').forEach((b) => b.onclick = async () => {
     await window.api.libraryRollback(Number(b.dataset.v));
-    state = await window.api.getState(); renderPanel(); toast('Đã quay lại phiên bản cũ.');
+    state = await window.api.getState(); renderPanel();
+    toast('Đã quay lại phiên bản cũ.');
   });
-  const search = body.querySelector('#lib-search');
-  if (search) search.oninput = () => body.querySelectorAll('.lib-item').forEach((el) =>
-    el.style.display = el.dataset.search.includes(search.value.toLowerCase()) ? '' : 'none');
   body.querySelector('#lib-sync').onclick = async () => {
-    const slots = [...body.querySelectorAll('.lib-sync-acc:checked')].map((x) => Number(x.value));
+    const slots = [...body.querySelectorAll('.lib-sync-acc:checked')]
+      .map((x) => Number(x.value));
     if (!slots.length) return toast('Chọn ít nhất một Muse.', true);
     const r = await window.api.librarySync(slots);
-    toast(r.ok ? 'Đã gửi gói ngữ cảnh v' + r.version + '.' : 'Một số Muse chưa nhận được: ' + (r.results || []).filter((x) => !x.ok).map((x) => x.error).join('; '), !r.ok);
+    toast(r.ok ? 'Đã gửi gói ngữ cảnh v' + r.version + '.'
+      : 'Một số Muse chưa nhận được: ' +
+        (r.results || []).filter((x) => !x.ok).map((x) => x.error).join('; '),
+      !r.ok);
     state = await window.api.getState(); renderPanel();
   };
 }
@@ -2643,7 +2919,7 @@ function paletteItems() {
     ['Khôi phục', 'restore', restoreFlow],
     ['Phím tắt', 'list', shortcutsModal],
     ['Trang chủ Muse', 'home', () => window.api.nav('home')],
-    ['Tải lại trang', 'refresh', () => window.api.nav('reload')],
+    ['Tải lại trang', 'refresh', () => reloadActivePage(false)],
   ];
   for (const [label, ic, run] of actions) items.push({ label, sub: 'Menu', icon: ic, run });
   return items;
@@ -2811,6 +3087,8 @@ document.addEventListener('keydown', (e) => {
   } else if ((e.ctrlKey || e.metaKey) && e.key === '0') {
     e.preventDefault();
     if (state && state.activeSlot) setZoom(state.activeSlot, 100);
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') {
+    e.preventDefault(); reloadActivePage(false);
   } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 't') {
     e.preventDefault(); newTab();
   } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'w') {
@@ -2842,10 +3120,9 @@ $('#tb-forward').onclick = () => {
   const wv = activeApp && activeAppWebview();
   if (wv) { if (wv.canGoForward()) wv.goForward(); } else window.api.nav('forward');
 };
-$('#tb-reload').onclick = () => {
-  const wv = activeApp && activeAppWebview();
-  if (wv) wv.reload(); else window.api.nav('reload');
-};
+$('#tb-reload').onclick = () => reloadActivePage(false);
+const emptyReload = $('#empty-reload');
+if (emptyReload) emptyReload.onclick = () => reloadActivePage(true);
 $('#tb-home').onclick = () => {
   const cur = currentApp();
   const wv = activeApp && activeAppWebview();
@@ -2927,6 +3204,25 @@ window.api.onEvent((ev) => {
       }
     }
   }
+  else if (ev.type === 'auth-popup-closed') {
+    // Sign-in popup closed: cookies landed in this partition. If
+    // the visible page is still on a sign-in screen, refresh once.
+    syncWebviews();
+    const wv = currentWebview();
+    try {
+      const url = wv && wv.getURL && wv.getURL();
+      if (url && /accounts\.google\.com|login|signin|auth/i.test(url)) {
+        setTimeout(() => reloadActivePage(false), 600);
+      }
+    } catch (_) {}
+  }
+  else if (ev.type === 'team-message') {
+    window.api.getState().then((s) => {
+      state = s;
+      if (window.__renderTeamDrawer) window.__renderTeamDrawer();
+      if (activePanel === 'team') renderPanel();
+    });
+  }
   else if (ev.type === 'page-click') closeDrawers();
   else if (ev.type === 'window-state') setMaximizedIcon(ev.maximized);
   else if (ev.type === 'palette-open') openPalette();
@@ -2934,7 +3230,17 @@ window.api.onEvent((ev) => {
   else if (ev.type === 'zoom-reset') {
     if (state && state.activeSlot) setZoom(state.activeSlot, 100);
   }
-  else if (ev.type === 'state') { state = ev.state; applyAppearance(); renderStrip(); renderPanel(); }
+  else if (ev.type === 'state') {
+    state = ev.state;
+    const fixed = StateRecovery.repairActiveState(state);
+    if (fixed.repaired && fixed.activeSlot && !activeApp) {
+      state.activeSlot = fixed.activeSlot;
+      window.api.openAccount(fixed.activeSlot);
+    }
+    applyAppearance(); renderStrip(); renderTabs(); syncWebviews();
+    renderPanel();
+  }
+  else if (ev.type === 'reload-request') reloadActivePage(false);
   else if (ev.type === 'nav-state' && state && ev.slot === state.activeSlot) {
     $('#url-text').textContent = ev.url || 'muse.ai';
     $('#tb-back').disabled = !ev.canBack;
@@ -3001,7 +3307,15 @@ const snapQuery = matchMedia('(max-width: 899px)');
 const applySnap = () => document.body.classList.toggle('auto-collapsed', snapQuery.matches);
 snapQuery.addEventListener('change', applySnap);
 applySnap();
-window.api.getState().then((s) => { state = s; applyAppearance(); renderStrip(); });
+window.api.getState().then((s) => {
+  state = s; applyAppearance();
+  if (s.activeApp && s.activeApp.appId &&
+      (s.apps || []).some((a) => a.id === s.activeApp.appId)) {
+    activeApp = { appId: s.activeApp.appId,
+      accountId: s.activeApp.accountId };
+  }
+  renderStrip(); syncWebviews();
+});
 
 /* ---- 1.8.5: custom Master UI dropdowns (zero native <select>) ----
  * Every native select is hidden and replaced by a rounded button +
@@ -3128,51 +3442,153 @@ window.api.getState().then((s) => { state = s; applyAppearance(); renderStrip();
   const drawer = $('#team-drawer');
   if (!drawer) return;
   let files = [];
+  let threadFilter = 'all';
+  let replyTo = null;
   const mode = () => (state && state.settings && state.settings.teamMode) || 'user';
   const userName = () => (state && state.settings && state.settings.userDisplayName) || 'Bạn';
+  const statusText = {
+    sending: 'Đang chuyển tiếp…', sent: 'Đã chuyển tiếp',
+    'awaiting-approval': 'Chờ duyệt', approved: 'Đã duyệt',
+    rejected: 'Đã từ chối', failed: 'Chưa gửi được',
+    collected: 'Đã thu sản phẩm',
+  };
+  function messageHtml(m) {
+    const mine = m.from && m.from.kind === 'user';
+    const product = m.kind === 'product';
+    const filesHtml = (m.files || []).map((f) => f.thumb || f.image
+      ? `<span class="team-file-card">${f.thumb
+          ? `<img src="${esc(f.thumb)}" alt="">` : icon('grid')}
+          <small>${esc(f.name)}${f.size ? ' · ' + teamFmtSize(f.size) : ''}</small></span>`
+      : `<span class="team-file-card">${icon('folder')}
+          <small>${esc(f.name)}${f.size ? ' · ' + teamFmtSize(f.size) : ''}</small></span>`
+    ).join('');
+    return `<article class="team-bubble ${mine ? 'mine' : ''} ${product ? 'product' : ''}"
+        data-id="${esc(m.id)}">
+      <header><span class="team-dot" style="background:${esc((m.from || {}).color || '#0e7c86')}"></span>
+        <b>${esc((m.from || {}).label || 'Bạn')}</b>
+        ${m.to && m.to.length ? `<span class="team-to">→ ${esc(m.to.join(', '))}</span>` : ''}
+        <time>${fmtTime(m.time)}</time></header>
+      ${m.replyTo ? '<div class="team-reply-ref">Trả lời tin trước</div>' : ''}
+      ${m.text ? `<p>${esc(m.text)}</p>` : ''}
+      ${filesHtml ? `<div class="team-file-cards">${filesHtml}</div>` : ''}
+      <footer><span class="badge ${m.status === 'failed' ? 'danger' : ''}">${esc(statusText[m.status] || m.status || '')}</span>
+        ${m.detail ? `<span class="team-detail">${esc(m.detail)}</span>` : ''}
+        <button class="btn mini team-reply-btn" data-id="${esc(m.id)}">Trả lời</button>
+        ${m.status === 'awaiting-approval' ? `
+          <button class="btn mini primary team-approve" data-id="${esc(m.id)}">Duyệt${product ? ' sản phẩm' : ' & gửi'}</button>
+          <button class="btn mini team-reject" data-id="${esc(m.id)}">Từ chối</button>` : ''}
+      </footer></article>`;
+  }
   function renderTeamDrawer() {
+    if (!state) return;
     const m = mode();
     $('#team-mode-user').classList.toggle('on', m === 'user');
     $('#team-mode-main').classList.toggle('on', m === 'main');
     const nameEl = $('#team-user-name');
     if (document.activeElement !== nameEl) nameEl.value = userName();
     $('#team-user-avatar').textContent = (userName()[0] || 'B').toUpperCase();
-    const created = state ? state.accounts.filter((a) => a.created) : [];
+    const created = state.accounts.filter((a) => a.created);
     const target = $('#team-target');
     const prev = target.value;
-    const mainSlot = state && state.mainApproverSlot;
+    const mainSlot = state.mainApproverSlot;
     target.innerHTML = (m === 'main'
       ? `<option value="${mainSlot || (created[0] && created[0].slot) || ''}">Muse chính${mainSlot ? ': ' + esc(accountName(mainSlot)) : ''}</option>`
-      : `<option value="all">Tất cả Muse</option>` +
+      : `<option value="all">Tất cả Muse + ứng dụng</option>` +
         created.map((a) => `<option value="${a.slot}">${esc(a.name || ('Tài khoản ' + a.slot))}</option>`).join('') +
         (state.apps || []).flatMap((app) => (app.accounts || []).map((acc) =>
           `<option value="app:${app.id}:${acc.id}">${esc(app.name)} · ${esc(acc.name)}</option>`)).join(''));
     if ([...target.options].some((o) => o.value === prev)) target.value = prev;
-    const membersEl = $('#team-members');
-    if (membersEl) {
-      const members = state ? teamMembers() : [];
-      membersEl.innerHTML = members.length ? members.map((m) =>
-        `<span class="team-member"><span class="team-member-dot" style="background:${esc(m.color)}"></span>` +
-        `<span class="team-member-name">${esc(m.name)}</span>` +
-        `<span class="team-member-role">${esc(m.role)}</span></span>`).join('')
-        : '<span class="muted-text">Chưa có thành viên.</span>';
-    }
-    const wfs = (state && state.workflows) || [];
+    // Presence: user + every Muse + every app account, one frame.
+    const members = teamMembers();
+    const appMembers = (state.apps || []).flatMap((app) =>
+      (app.accounts || []).map((acc) => ({
+        name: app.name + ' · ' + acc.name, color: app.color || '#666',
+        role: 'Ứng dụng', presence: 'idle',
+        presenceLabel: 'Mở app để nhận việc' })));
+    const allMembers = [
+      { name: userName(), color: '#0e7c86', role: 'Chủ đội · Duyệt',
+        presence: 'online', presenceLabel: 'Đang điều phối' },
+      ...members, ...appMembers];
+    $('#team-members').innerHTML = allMembers.map((x) =>
+      `<span class="team-member" title="${esc(x.presenceLabel || '')}">
+        <span class="team-member-dot presence-${esc(x.presence || 'idle')}"
+          style="background:${esc(x.color)}"></span>
+        <span class="team-member-name">${esc(x.name)}</span>
+        <span class="team-member-role">${esc(x.role)}</span></span>`).join('');
+    const typing = allMembers.filter((x) => x.presence === 'typing');
+    const working = allMembers.filter((x) => x.presence === 'working');
+    $('#team-presence').innerHTML =
+      (typing.length
+        ? `<span class="team-typing">${esc(typing.map((x) => x.name).join(', '))} đang soạn / đang trả lời…</span>`
+        : working.length
+          ? `<span class="team-typing">${esc(working.map((x) => x.name).join(', '))} đang làm việc</span>`
+          : '<span class="muted-text">Mọi người trong cùng một khung trao đổi.</span>');
+    const wfs = state.workflows || [];
     $('#team-pipeline').innerHTML = wfs.length
       ? wfs.map((wf) => `<div class="team-pipe"><b>${esc(wf.name)}</b><span>Làm: ${esc(accountName(wf.roles.lam))} · Kiểm: ${esc(accountName(wf.roles.kiem))} · Chốt: ${esc(accountName(wf.roles.chot))}</span>${wf.pipeline ? `<span class="badge">${esc(wf.pipeline.status || '')}</span>` : ''}</div>`).join('')
       : '<div class="team-pipe"><span>Chưa có quy trình — giao việc trực tiếp bên dưới.</span></div>';
-    const feed = [];
-    for (const t of (state && state.teamTransfers) || []) feed.push({ time: t.time, html:
-      `<div class="team-card"><b>${esc(t.name || 'File')}</b><span>${esc(accountName(t.fromSlot) || 'Hệ thống')} → ${esc(accountName(t.toSlot) || '')} · ${teamFmtSize(t.size)} · ${esc(t.status)} ${t.progress || 0}%</span>
-       <div class="team-card-btns"><button class="btn mini team-approve">Duyệt</button><button class="btn mini team-reject">Từ chối</button><button class="btn mini" onclick="window.api.openDownloads()">Mở thư mục tải</button></div></div>` });
-    for (const l of (state && state.logs.team) || []) feed.push({ time: l.time, html:
-      `<div class="team-msg"><b>${esc(l.workflow || 'Đội Muse')}</b><span>${esc(l.detail || '')}</span><small>${fmtTime(l.time)}</small></div>` });
-    feed.sort((a, b) => b.time - a.time);
-    $('#team-feed').innerHTML = feed.length ? feed.slice(0, 40).map((f) => f.html).join('')
-      : '<div class="team-msg"><span>Chưa có trao đổi nào.</span></div>';
-    drawer.querySelectorAll('.team-approve,.team-reject').forEach((b) => {
-      b.onclick = () => { b.closest('.team-card').style.opacity = b.classList.contains('team-approve') ? '1' : '.45';
-        toast(b.classList.contains('team-approve') ? 'Đã duyệt sản phẩm.' : 'Đã từ chối sản phẩm.'); };
+    // Threads + chronological common feed.
+    const messages = TeamModel.sortMessages(state.teamChat || []);
+    const threads = TeamModel.threadsOf(messages);
+    const threadSel = $('#team-thread');
+    const prevThread = threadFilter;
+    threadSel.innerHTML = '<option value="all">Tất cả chủ đề</option>' +
+      '<option value="direct">Trao đổi chung</option>' +
+      threads.filter((t) => t.id !== 'direct').map((t) =>
+        `<option value="${esc(t.id)}">${esc(t.label)} (${t.count})</option>`).join('');
+    threadFilter = [...threadSel.options].some((o) => o.value === prevThread)
+      ? prevThread : 'all';
+    threadSel.value = threadFilter;
+    const pending = messages.filter((x) => x.status === 'awaiting-approval').length;
+    $('#team-pending-badge').textContent = pending ? pending + ' chờ duyệt' : '';
+    const legacy = [];
+    for (const t of state.teamTransfers || []) {
+      if (!messages.some((x) => (x.files || []).some((f) => f.name === t.name))) {
+        legacy.push({ id: 'legacy-' + t.id, time: t.time, kind: 'product',
+          threadId: t.workflowId ? 'wf:' + t.workflowId : 'direct',
+          threadLabel: t.workflow || 'Trao đổi chung',
+          from: { kind: 'muse', slot: t.fromSlot,
+            label: accountName(t.fromSlot) || 'Hệ thống', color: '#0e7c86' },
+          to: t.toSlot ? [accountName(t.toSlot)] : [],
+          text: t.name || 'File', files: [{ name: t.name, size: t.size }],
+          status: t.status === 'collected' ? 'awaiting-approval' : 'sent',
+          detail: (t.status || '') + ' ' + (t.progress || 0) + '%' });
+      }
+    }
+    const feed = TeamModel.sortMessages([...messages, ...legacy])
+      .filter((x) => threadFilter === 'all' || x.threadId === threadFilter);
+    const feedEl = $('#team-feed');
+    const nearBottom = feedEl.scrollHeight - feedEl.scrollTop -
+      feedEl.clientHeight < 120;
+    feedEl.innerHTML = feed.length ? feed.slice(-120).map(messageHtml).join('')
+      : '<div class="team-msg"><span>Chưa có trao đổi nào. Nhắn ở ô dưới để giao việc cho cả đội.</span></div>';
+    if (nearBottom) feedEl.scrollTop = feedEl.scrollHeight;
+    feedEl.querySelectorAll('.team-reply-btn').forEach((b) => {
+      b.onclick = () => {
+        replyTo = b.dataset.id;
+        const chip = $('#team-reply');
+        chip.classList.remove('hidden');
+        chip.innerHTML = 'Đang trả lời một tin trong khung chung ' +
+          '<button class="btn mini" id="team-reply-cancel">Huỷ</button>';
+        chip.querySelector('#team-reply-cancel').onclick = () => {
+          replyTo = null; chip.classList.add('hidden');
+        };
+        $('#team-msg').focus();
+      };
+    });
+    feedEl.querySelectorAll('.team-approve,.team-reject').forEach((b) => {
+      b.onclick = async () => {
+        const approve = b.classList.contains('team-approve');
+        if (String(b.dataset.id).startsWith('legacy-')) {
+          toast(approve ? 'Đã duyệt sản phẩm.' : 'Đã từ chối sản phẩm.');
+          b.closest('.team-bubble').style.opacity = approve ? '1' : '.45';
+          return;
+        }
+        const r = await window.api.teamChatDecide(b.dataset.id, approve);
+        toast(r.ok ? (approve ? 'Đã duyệt.' : 'Đã từ chối.')
+          : (r.error || 'Không xử lý được.'), !r.ok);
+        state = await window.api.getState(); renderTeamDrawer();
+      };
     });
   }
   window.__renderTeamDrawer = renderTeamDrawer;
@@ -3200,9 +3616,12 @@ window.api.getState().then((s) => { state = s; applyAppearance(); renderStrip();
     if (state) { state.settings.userDisplayName = v; await window.api.saveSettings({ userDisplayName: v }); }
     renderTeamDrawer();
   });
+  $('#team-thread').addEventListener('change', (e) => {
+    threadFilter = e.target.value; renderTeamDrawer();
+  });
   function addFiles(list) {
     for (const f of list) files.push(f);
-    $('#team-previews').innerHTML = files.map((f, i) =>
+    $('#team-previews').innerHTML = files.map((f) =>
       f.type && f.type.startsWith('image/')
         ? `<span class="team-thumb"><img src="${URL.createObjectURL(f)}" alt=""><small>${esc(f.name)}</small></span>`
         : `<span class="team-thumb file"><small>${esc(f.name)}</small></span>`).join('');
@@ -3216,28 +3635,51 @@ window.api.getState().then((s) => { state = s; applyAppearance(); renderStrip();
     const fs2 = [...(e.clipboardData.files || [])];
     if (fs2.length) addFiles(fs2);
   });
-  $('#team-send-now').onclick = async () => {
+  async function sendTeam() {
     const msg = $('#team-msg').value.trim();
     if (!msg && !files.length) return toast('Nhập nội dung hoặc đính kèm file.', true);
     const paths = files.map((f) => window.api.pathForFile(f)).filter(Boolean);
     const tv = $('#team-target').value;
-    const r = await window.api.teamSendPaths({
-      paths, message: msg, all: tv === 'all',
-      targets: tv === 'all' || tv.startsWith('app:') ? [] : [Number(tv)],
-      appTargets: tv.startsWith('app:') ? [tv.slice(4)] : [],
-    });
-    if (!r.ok) return toast(r.error || 'Không gửi được.', true);
-    toast(paths.length ? 'Đã đính kèm vào ô soạn tin của Muse nhận.' : 'Đã giao việc.');
-    files = []; $('#team-previews').innerHTML = ''; $('#team-msg').value = '';
-    state = await window.api.getState(); renderTeamDrawer();
-  };
+    const autoRelay = $('#team-auto-relay').checked;
+    const threadId = threadFilter !== 'all' ? threadFilter : 'direct';
+    const threadLabel = threadId === 'direct' ? 'Trao đổi chung'
+      : ($('#team-thread').selectedOptions[0] || {}).textContent || 'Chủ đề';
+    $('#team-send-now').disabled = true;
+    try {
+      const r = await window.api.teamSendPaths({
+        paths, message: msg, autoRelay, threadId, threadLabel,
+        replyTo: replyTo || '',
+        all: tv === 'all',
+        targets: tv === 'all' || tv.startsWith('app:') ? [] : [Number(tv)],
+        appTargets: tv === 'all'
+          ? (state.apps || []).flatMap((app) => (app.accounts || [])
+              .map((acc) => app.id + ':' + acc.id))
+          : tv.startsWith('app:') ? [tv.slice(4)] : [],
+      });
+      if (!r.ok && !r.held) return toast(r.error || 'Không gửi được.', true);
+      toast(r.held ? 'Đã đăng vào khung chung, chờ duyệt trước khi chuyển tiếp.'
+        : 'Đã đăng vào khung chung và chuyển tiếp cho đội.');
+      files = []; $('#team-previews').innerHTML = ''; $('#team-msg').value = '';
+      replyTo = null; $('#team-reply').classList.add('hidden');
+      state = await window.api.getState(); renderTeamDrawer();
+    } finally { $('#team-send-now').disabled = false; }
+  }
+  $('#team-send-now').onclick = sendTeam;
+  $('#team-msg').addEventListener('keydown', (e) => {
+    const enterToSend = !state || !state.settings ||
+      state.settings.enterToSend !== false;
+    if (e.key === 'Enter' && !e.isComposing &&
+        ((enterToSend && !e.shiftKey) || (!enterToSend && e.shiftKey))) {
+      e.preventDefault(); sendTeam();
+    }
+  });
   // Resizable width (drag left edge), persisted locally.
-  const savedW = Number(localStorage.getItem('teamDrawerWidth')) || 380;
-  drawer.style.width = Math.min(640, Math.max(300, savedW)) + 'px';
+  const savedW = Number(localStorage.getItem('teamDrawerWidth')) || 420;
+  drawer.style.width = Math.min(680, Math.max(320, savedW)) + 'px';
   $('#team-resize').addEventListener('mousedown', (e) => {
     e.preventDefault();
     const move = (ev) => {
-      const w = Math.min(640, Math.max(300, innerWidth - ev.clientX));
+      const w = Math.min(680, Math.max(320, innerWidth - ev.clientX));
       drawer.style.width = w + 'px'; localStorage.setItem('teamDrawerWidth', w);
     };
     const up = () => { removeEventListener('mousemove', move); removeEventListener('mouseup', up); };
@@ -3264,6 +3706,7 @@ window.api.getState().then((s) => { state = s; applyAppearance(); renderStrip();
   museBtn.innerHTML = '<img src="logo.png" alt="">'; // icon-only, tooltip = title
   museBtn.onclick = () => {
     activeApp = null;
+    if (window.api.setActiveApp) window.api.setActiveApp(null);
     if (state && state.activeSlot) window.api.openAccount(state.activeSlot);
     renderStrip(); syncWebviews();
   };

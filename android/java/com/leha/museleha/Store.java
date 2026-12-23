@@ -69,7 +69,7 @@ public final class Store {
         return new File(ctx.getFilesDir(), name);
     }
 
-    static JSONObject readJson(File f) {
+    private static JSONObject readJsonFile(File f) {
         try {
             if (!f.isFile()) return null;
             byte[] buf = new byte[(int) Math.min(f.length(), 1 << 20)];
@@ -84,6 +84,30 @@ public final class Store {
         }
     }
 
+    /** 1.8.9 recovery: main file, else .bak snapshot, else .tmp
+     *  left by a crash mid-write. Accounts/state are never lost to
+     *  one truncated write. */
+    static JSONObject readJson(File f) {
+        JSONObject o = readJsonFile(f);
+        if (o != null) return o;
+        o = readJsonFile(new File(f.getParentFile(), f.getName() + ".bak"));
+        if (o != null) return o;
+        return readJsonFile(new File(f.getParentFile(), f.getName() + ".tmp"));
+    }
+
+    private static void snapshotBak(File f) {
+        try {
+            if (readJsonFile(f) == null) return;
+            File bak = new File(f.getParentFile(), f.getName() + ".bak");
+            try (FileInputStream in = new FileInputStream(f);
+                 FileOutputStream out = new FileOutputStream(bak)) {
+                byte[] buf = new byte[8192]; int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                out.getFD().sync();
+            }
+        } catch (Exception ignored) {}
+    }
+
     /** Non-critical state: no fsync (fsync on every resume/pause janked). */
     static void writeJsonFast(File f, JSONObject obj) {
         try {
@@ -91,6 +115,7 @@ public final class Store {
             try (FileOutputStream out = new FileOutputStream(tmp)) {
                 out.write(obj.toString().getBytes(StandardCharsets.UTF_8));
             }
+            snapshotBak(f);
             if (!tmp.renameTo(f)) {
                 try (FileOutputStream out = new FileOutputStream(f)) {
                     out.write(obj.toString().getBytes(StandardCharsets.UTF_8));
@@ -108,6 +133,7 @@ public final class Store {
                 out.write(obj.toString().getBytes(StandardCharsets.UTF_8));
                 out.getFD().sync();
             }
+            snapshotBak(f);
             if (!tmp.renameTo(f)) {
                 try (FileOutputStream out = new FileOutputStream(f)) {
                     out.write(obj.toString().getBytes(StandardCharsets.UTF_8));

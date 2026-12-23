@@ -73,8 +73,9 @@ public final class Ui {
             cachedThemeMode = mode;
             cachedThemeAt = now;
         }
-        if ("dark".equals(mode)) return true;
-        if ("light".equals(mode)) return false;
+        if ("dark".equals(mode) || "midnight".equals(mode)) return true;
+        if ("light".equals(mode) || "mono".equals(mode)
+                || "warm".equals(mode)) return false;
         return (ctx.getResources().getConfiguration().uiMode
                 & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
                 == android.content.res.Configuration.UI_MODE_NIGHT_YES;
@@ -89,14 +90,76 @@ public final class Ui {
         return toDark;
     }
 
-    public static int accent(Context ctx) { return night(ctx) ? 0xFF2BB3BE : 0xFF0E7C86; }
-    public static int accentSoft(Context ctx) { return night(ctx) ? 0xFF15323A : 0xFFE1F2F3; }
-    public static int bg(Context ctx) { return night(ctx) ? 0xFF0F1117 : 0xFFF5F6FA; }
-    public static int surface(Context ctx) { return night(ctx) ? 0xFF171B24 : 0xFFFFFFFF; }
-    public static int surfaceMuted(Context ctx) { return night(ctx) ? 0xFF202633 : 0xFFECEEF4; }
-    public static int dividerColor(Context ctx) { return night(ctx) ? 0xFF262D3B : 0xFFE8EAF1; }
-    public static int text(Context ctx) { return night(ctx) ? 0xFFF2F5FA : 0xFF141A24; }
-    public static int muted(Context ctx) { return night(ctx) ? 0xFF9AA7B8 : 0xFF66707E; }
+    public static String themeMode(Context ctx) {
+        night(ctx); // refresh cache
+        return cachedThemeMode == null ? "system" : cachedThemeMode;
+    }
+    public static void setThemeMode(Context ctx, String mode) {
+        Store.putSetting(ctx, "themeMode", mode);
+        cachedThemeMode = mode;
+        cachedThemeAt = System.currentTimeMillis();
+    }
+    public static String themeName(Context ctx) {
+        switch (themeMode(ctx)) {
+            case "light": return "Sáng";
+            case "dark": return "Tối";
+            case "mono": return "Mono";
+            case "warm": return "Warm";
+            case "midnight": return "Midnight";
+            default: return "Hệ thống";
+        }
+    }
+    private static boolean is(Context ctx, String m) {
+        return m.equals(themeMode(ctx));
+    }
+    public static int accent(Context ctx) {
+        if (is(ctx, "mono")) return 0xFF111111;
+        if (is(ctx, "warm")) return 0xFFB3541E;
+        if (is(ctx, "midnight")) return 0xFF7C9CFF;
+        return night(ctx) ? 0xFF2BB3BE : 0xFF0E7C86;
+    }
+    public static int accentSoft(Context ctx) {
+        if (is(ctx, "mono")) return 0xFFE8E8E8;
+        if (is(ctx, "warm")) return 0xFFF7E3D3;
+        if (is(ctx, "midnight")) return 0xFF1B2748;
+        return night(ctx) ? 0xFF15323A : 0xFFE1F2F3;
+    }
+    public static int bg(Context ctx) {
+        if (is(ctx, "mono")) return 0xFFF4F4F4;
+        if (is(ctx, "warm")) return 0xFFFAF3EA;
+        if (is(ctx, "midnight")) return 0xFF070B18;
+        return night(ctx) ? 0xFF0F1117 : 0xFFF5F6FA;
+    }
+    public static int surface(Context ctx) {
+        if (is(ctx, "mono")) return 0xFFFFFFFF;
+        if (is(ctx, "warm")) return 0xFFFFFBF5;
+        if (is(ctx, "midnight")) return 0xFF0E1528;
+        return night(ctx) ? 0xFF171B24 : 0xFFFFFFFF;
+    }
+    public static int surfaceMuted(Context ctx) {
+        if (is(ctx, "mono")) return 0xFFEDEDED;
+        if (is(ctx, "warm")) return 0xFFF3E7D8;
+        if (is(ctx, "midnight")) return 0xFF16203C;
+        return night(ctx) ? 0xFF202633 : 0xFFECEEF4;
+    }
+    public static int dividerColor(Context ctx) {
+        if (is(ctx, "mono")) return 0xFFDDDDDD;
+        if (is(ctx, "warm")) return 0xFFEBDCC8;
+        if (is(ctx, "midnight")) return 0xFF22315C;
+        return night(ctx) ? 0xFF262D3B : 0xFFE8EAF1;
+    }
+    public static int text(Context ctx) {
+        if (is(ctx, "mono")) return 0xFF111111;
+        if (is(ctx, "warm")) return 0xFF2B1D12;
+        if (is(ctx, "midnight")) return 0xFFEAF0FF;
+        return night(ctx) ? 0xFFF2F5FA : 0xFF141A24;
+    }
+    public static int muted(Context ctx) {
+        if (is(ctx, "mono")) return 0xFF666666;
+        if (is(ctx, "warm")) return 0xFF8A6F57;
+        if (is(ctx, "midnight")) return 0xFF93A7D4;
+        return night(ctx) ? 0xFF9AA7B8 : 0xFF66707E;
+    }
     public static int danger(Context ctx) { return night(ctx) ? 0xFFFF8A80 : 0xFFC62828; }
     public static int success(Context ctx) { return night(ctx) ? 0xFF69D58C : 0xFF1E8E4F; }
     public static int warning(Context ctx) { return night(ctx) ? 0xFFFFC46B : 0xFFB26A00; }
@@ -222,11 +285,16 @@ public final class Ui {
         return icon(ctx, resId, tint, 22);
     }
 
-    /** Final MuseLEHA logo (option 5, font 5) (own colours, never tinted). */
+    /** Final MuseLEHA logo (option 5, font 5) (own colours, never tinted).
+     *  1.8.9: FIT_CENTER + inset padding so the full-bleed square mark
+     *  is never clipped by its container/ring at any size. */
     public static ImageView logo(Context ctx, int sizeDp) {
         ImageView iv = new ImageView(ctx);
         iv.setImageResource(R.drawable.logo_final);
         iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        iv.setAdjustViewBounds(false);
+        int pad = Math.max(2, dp(ctx, sizeDp) / 8);
+        iv.setPadding(pad, pad, pad, pad);
         iv.setContentDescription("MuseLEHA");
         int s = dp(ctx, sizeDp);
         iv.setLayoutParams(new LinearLayout.LayoutParams(s, s));
@@ -412,10 +480,10 @@ public final class Ui {
         View bg = new View(ctx);
         bg.setBackground(circle(surface(ctx)));
         frame.addView(bg, new android.widget.FrameLayout.LayoutParams(px, px));
-        ImageView mark = logo(ctx, Math.max(14, sizeDp - 10));
+        ImageView mark = logo(ctx, Math.max(12, sizeDp - 12));
         mark.setLayoutParams(new android.widget.FrameLayout.LayoutParams(
-                dp(ctx, Math.max(14, sizeDp - 10)),
-                dp(ctx, Math.max(14, sizeDp - 10)), Gravity.CENTER));
+                dp(ctx, Math.max(12, sizeDp - 12)),
+                dp(ctx, Math.max(12, sizeDp - 12)), Gravity.CENTER));
         frame.addView(mark);
         View ringView = new View(ctx);
         ringView.setBackground(ring(ctx, account.color, 2));

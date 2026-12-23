@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <!--
-  MuseLEHA Desktop 1.8.8 shell.
+  MuseLEHA Desktop 1.8.9 shell.
   Copyright 2026 Le Ha. SPDX-License-Identifier: Apache-2.0
 -->
 <html lang="vi">
@@ -67,8 +67,11 @@
     <main id="content">
       <div id="webviews"></div>
       <div id="empty">
+        <span class="empty-mark"><img class="logo-mark" src="logo.png" alt=""></span>
         <h1>MuseLEHA</h1>
         <p class="empty-sub">Không gian làm việc Muse đa tài khoản</p>
+        <p class="empty-sub hidden" id="empty-recovery">Đang khôi phục tài khoản…</p>
+        <button class="btn hidden" id="empty-reload">Tải lại trang</button>
         <button class="btn primary btn-lg" id="empty-add">
           <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
           <span>Thêm tài khoản</span>
@@ -95,13 +98,21 @@
       <div class="team-section-title">Quy trình</div>
       <div id="team-pipeline" class="team-pipeline"></div>
     </div>
-    <div class="team-section-title team-feed-title">Trao đổi</div>
+    <div class="team-section-title team-feed-title">Khung trao đổi chung</div>
+    <div class="team-thread-row">
+      <select id="team-thread" aria-label="Chủ đề trao đổi"></select>
+      <span class="badge" id="team-pending-badge"></span>
+    </div>
+    <div id="team-presence" class="team-presence"></div>
     <div id="team-feed" class="team-feed"></div>
     <div class="team-compose">
       <select id="team-target"></select>
       <div id="team-drop" class="team-drop">Kéo thả hoặc dán file / ảnh vào đây</div>
       <div id="team-previews" class="team-previews"></div>
-      <textarea id="team-msg" rows="2" placeholder="Giao việc / nhắn cho Muse…"></textarea>
+      <div id="team-reply" class="team-reply hidden"></div>
+      <textarea id="team-msg" rows="2" placeholder="Nhắn chung cho cả đội / giao việc… (Enter gửi, Shift+Enter xuống hàng)"></textarea>
+      <label class="team-relay"><input type="checkbox" id="team-auto-relay" checked>
+        <span>Tự chuyển tiếp vào ô soạn tin của Muse nhận</span></label>
       <div class="team-actions">
         <label class="btn" for="team-files">Đính kèm</label>
         <input id="team-files" type="file" multiple hidden>
@@ -135,6 +146,9 @@
 <div id="ctx-menu" class="hidden"></div>
 <div id="modal-root"></div>
 <script src="tab-title.js"></script>
+<script src="state-recovery.js"></script>
+<script src="library-model.js"></script>
+<script src="team-model.js"></script>
 <script src="i18n.js"></script>
 <script src="renderer.js"></script>
 </body>

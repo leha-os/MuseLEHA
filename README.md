@@ -1,7 +1,7 @@
 # MuseLEHA
 
 [![CI](https://github.com/OWNER/REPO/actions/workflows/build.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/build.yml)
-![Version](https://img.shields.io/badge/version-<!--VERSION-->1.8.8<!--/VERSION-->-blue)
+![Version](https://img.shields.io/badge/version-<!--VERSION-->1.8.9<!--/VERSION-->-blue)
 ![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-3DDC84?logo=android&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-x64-0078D6?logo=windows&logoColor=white)
 ![License](https://img.shields.io/badge/license-Apache--2.0-green)
@@ -18,8 +18,8 @@ no reload, no lost draft. One account equals one Muse.
 > MuseLEHA is an independent project by Le Ha. It is not affiliated
 > with or endorsed by Meta or Muse.
 
-Current release: **Desktop <!--VERSION-->1.8.8<!--/VERSION-->** (Windows) and
-**Android 1.8.7** (versionCode 17, package `com.leha.museleha`). 1.8.8 is a
+Current release: **Desktop <!--VERSION-->1.8.9<!--/VERSION-->** (Windows) and
+**Android 1.8.9** (versionCode 19, package `com.leha.museleha`). 1.8.8 is a
 Desktop-only fix release; Android is unchanged.
 
 ## Overview

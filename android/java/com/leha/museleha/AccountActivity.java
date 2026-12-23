@@ -29,7 +29,9 @@ import android.webkit.PermissionRequest;
 import android.webkit.SslErrorHandler;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebStorage;
 import android.webkit.WebView;
@@ -73,10 +75,14 @@ public abstract class AccountActivity extends Activity {
     private boolean closing;
     private AutoEngine.Bridge bridge;
     private String pendingDraft = "";
-    private android.app.AlertDialog downloadDialog;
+    private LinearLayout downloadChip;
+    private TextView downloadRetry;
     private ProgressBar downloadBar;
     private TextView downloadText;
     private FrameLayout contentBox;
+    private FrameLayout popupBox;
+    private WebView popupView;
+    private int loadRetries;
     private LinearLayout panelBox;
     // 0 none, 1 jobs, 2 downloads, 3 log, 4 settings
     private int panelIndex = 0;
@@ -257,7 +263,7 @@ public abstract class AccountActivity extends Activity {
         item.setOrientation(LinearLayout.VERTICAL);
         item.setGravity(Gravity.CENTER_HORIZONTAL);
         item.setPadding(Ui.dp(this, 4), Ui.dp(this, 2), Ui.dp(this, 4), 0);
-        item.setMinimumWidth(Ui.dp(this, compactWindow ? 52 : 62));
+        item.setMinimumWidth(Ui.dp(this, compactWindow ? 50 : 56));
         item.setClipToOutline(true);
         item.setBackground(Ui.boundedRipple(this,
                 Ui.accentSoft(this), 14));
@@ -266,7 +272,7 @@ public abstract class AccountActivity extends Activity {
         item.setContentDescription("Thêm tài khoản");
 
         FrameLayout frame = new FrameLayout(this);
-        int frameSize = Ui.dp(this, compactWindow ? 40 : 46);
+        int frameSize = Ui.dp(this, compactWindow ? 36 : 40);
         frame.setLayoutParams(new LinearLayout.LayoutParams(frameSize, frameSize));
         View ring = new View(this);
         ring.setBackground(Ui.ring(this, Ui.accent(this), 2));
@@ -321,7 +327,7 @@ public abstract class AccountActivity extends Activity {
         item.setOrientation(LinearLayout.VERTICAL);
         item.setGravity(Gravity.CENTER_HORIZONTAL);
         item.setPadding(Ui.dp(this, 4), Ui.dp(this, 2), Ui.dp(this, 4), 0);
-        item.setMinimumWidth(Ui.dp(this, compactWindow ? 52 : 62));
+        item.setMinimumWidth(Ui.dp(this, compactWindow ? 50 : 56));
         item.setClipToOutline(true);
         item.setBackground(Ui.boundedRipple(this,
                 active ? Ui.accentSoft(this) : android.graphics.Color.TRANSPARENT, 14));
@@ -330,14 +336,14 @@ public abstract class AccountActivity extends Activity {
         item.setContentDescription(a.displayName());
 
         FrameLayout frame = new FrameLayout(this);
-        int frameSize = Ui.dp(this, compactWindow ? 40 : 46);
+        int frameSize = Ui.dp(this, compactWindow ? 36 : 40);
         frame.setLayoutParams(new LinearLayout.LayoutParams(frameSize, frameSize));
         if (active) {
             View ring = new View(this);
             ring.setBackground(Ui.ring(this, Ui.accent(this), 2));
             frame.addView(ring, new FrameLayout.LayoutParams(frameSize, frameSize));
         }
-        int avSize = compactWindow ? 32 : 38;
+        int avSize = compactWindow ? 29 : 33;
         View avatar = Ui.avatarView(this, a, avSize, 16);
         FrameLayout.LayoutParams avLp = new FrameLayout.LayoutParams(
                 Ui.dp(this, avSize), Ui.dp(this, avSize), Gravity.CENTER);
@@ -1260,8 +1266,77 @@ public abstract class AccountActivity extends Activity {
 
         view.setWebViewClient(new WebViewClient() {
             @Override
+            public void onPageStarted(WebView view, String url,
+                                      android.graphics.Bitmap favicon) {
+                super.onPageStarted(view, url, favicon);
+                scrubPageIdentity(view);
+            }
+
+            @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return handleUrl(view, request.getUrl());
+            }
+
+            @Override
+            public void onReceivedError(WebView view,
+                    WebResourceRequest request, WebResourceError error) {
+                super.onReceivedError(view, request, error);
+                if (request == null || !request.isForMainFrame()) return;
+                if (view != webView && view != popupView) return;
+                // Retry transient failures, then offer reload/home
+                // instead of leaving a blank page (1.8.9).
+                if (loadRetries < 3) {
+                    loadRetries++;
+                    view.postDelayed(() -> {
+                        try {
+                            String u = view.getUrl();
+                            if (u == null || "about:blank".equals(u)) {
+                                view.loadUrl(Store.homeUrlForSlot(
+                                        AccountActivity.this, slot()));
+                            } else view.reload();
+                        } catch (Exception ignored) {}
+                    }, 800L * loadRetries);
+                } else {
+                    new android.app.AlertDialog.Builder(AccountActivity.this)
+                            .setTitle("Trang chưa tải được")
+                            .setMessage("Kiểm tra mạng rồi tải lại. "
+                                    + "Tài khoản và phiên đăng nhập vẫn được giữ nguyên.")
+                            .setPositiveButton("Tải lại", (d, w) -> {
+                                loadRetries = 0; view.reload();
+                            })
+                            .setNegativeButton("Trang chủ", (d, w) -> {
+                                loadRetries = 0;
+                                view.loadUrl(Store.homeUrlForSlot(
+                                        AccountActivity.this, slot()));
+                            })
+                            .show();
+                }
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view,
+                    android.webkit.RenderProcessGoneDetail detail) {
+                // Renderer crash: recreate this view in place with
+                // the same profile/cookies, never a dead blank page.
+                try {
+                    String url = Store.homeUrlForSlot(
+                            AccountActivity.this, slot());
+                    if (view == popupView) {
+                        closePopup();
+                    } else if (view == webView && contentBox != null) {
+                        contentBox.removeView(view);
+                        try { view.destroy(); } catch (Exception ignored) {}
+                        webView = new WebView(AccountActivity.this);
+                        contentBox.addView(webView, 0,
+                                new FrameLayout.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT));
+                        setupWebView(webView);
+                        loadRetries = 0;
+                        webView.loadUrl(url);
+                    }
+                } catch (Exception ignored) {}
+                return true;
             }
 
             @Override
@@ -1273,6 +1348,8 @@ public abstract class AccountActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                loadRetries = 0;
+                scrubPageIdentity(view);
                 CookieManager.getInstance().flush();
                 if (bridge != null) {
                     AutoEngine.attachAndInject(view, bridge, slot());
@@ -1320,35 +1397,61 @@ public abstract class AccountActivity extends Activity {
             @Override
             public boolean onCreateWindow(WebView view, boolean isDialog,
                     boolean isUserGesture, android.os.Message resultMsg) {
-                // Attachment/file links often open a new window; with
-                // multiple windows off the tap did nothing (1.7.3 fix).
-                // Route the child: file URL -> download, page -> main view.
+                // 1.8.9: real popup window in the SAME account
+                // profile (same process/data-dir => same cookies),
+                // opener preserved for OAuth postMessage. The old
+                // code destroyed the child and loaded its URL in the
+                // main view, which broke Google sign-in popups.
+                closePopup();
                 WebView child = new WebView(AccountActivity.this);
-                child.getSettings().setJavaScriptEnabled(true);
-                child.setWebViewClient(new WebViewClient() {
-                    @Override
-                    public boolean shouldOverrideUrlLoading(WebView v,
-                            WebResourceRequest request) {
-                        String url = request.getUrl() != null
-                                ? request.getUrl().toString() : null;
-                        if (url != null && FileNames.isDownloadUrl(url)) {
-                            startManualDownload(url, null, null, null);
-                        } else if (url != null && url.startsWith("http")) {
-                            webView.loadUrl(url);
-                        }
-                        v.destroy();
-                        return true;
-                    }
-                });
-                child.setDownloadListener((url, ua, cd, mime, len) -> {
-                    startManualDownload(url, null, mime, cd);
-                    child.destroy();
-                });
+                popupView = child;
+                setupWebView(child);
+                child.setDownloadListener((url, ua, cd, mime, len) ->
+                        startManualDownload(url, null, mime, cd));
+                popupBox = new FrameLayout(AccountActivity.this);
+                popupBox.setBackgroundColor(Ui.bg(AccountActivity.this));
+                LinearLayout popupRoot = new LinearLayout(AccountActivity.this);
+                popupRoot.setOrientation(LinearLayout.VERTICAL);
+                LinearLayout popupBar = new LinearLayout(AccountActivity.this);
+                popupBar.setOrientation(LinearLayout.HORIZONTAL);
+                popupBar.setGravity(Gravity.CENTER_VERTICAL);
+                popupBar.setPadding(Ui.dp(AccountActivity.this, 8),
+                        Ui.dp(AccountActivity.this, 4),
+                        Ui.dp(AccountActivity.this, 8),
+                        Ui.dp(AccountActivity.this, 4));
+                TextView popupTitle = Ui.label(AccountActivity.this,
+                        "Đăng nhập", 15, Ui.text(AccountActivity.this), true);
+                popupBar.addView(popupTitle, new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                popupBar.addView(Ui.iconButton(AccountActivity.this,
+                        R.drawable.ic_refresh, "Tải lại",
+                        Ui.text(AccountActivity.this),
+                        v -> child.reload()));
+                popupBar.addView(Ui.iconButton(AccountActivity.this,
+                        R.drawable.ic_x, "Đóng",
+                        Ui.text(AccountActivity.this),
+                        v -> closePopup()));
+                popupRoot.addView(popupBar);
+                popupRoot.addView(child, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                popupBox.addView(popupRoot, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+                if (contentBox != null) {
+                    contentBox.addView(popupBox, new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT));
+                }
                 WebView.WebViewTransport transport =
                         (WebView.WebViewTransport) resultMsg.obj;
                 transport.setWebView(child);
                 resultMsg.sendToTarget();
                 return true;
+            }
+
+            @Override
+            public void onCloseWindow(WebView window) {
+                if (window == popupView) closePopup();
             }
 
             @Override
@@ -1372,6 +1475,14 @@ public abstract class AccountActivity extends Activity {
 
             @Override
             public void onPermissionRequest(final PermissionRequest request) {
+                // Media/protected-media only for trusted sign-in/app
+                // origins (Google/Gemini/Gmail, Muse, Meta, ...).
+                String origin = request.getOrigin() == null ? ""
+                        : request.getOrigin().toString();
+                if (!isTrustedOrigin(origin)) {
+                    request.deny();
+                    return;
+                }
                 List<String> needed = new ArrayList<>();
                 for (String res : request.getResources()) {
                     if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)
@@ -1545,68 +1656,82 @@ public abstract class AccountActivity extends Activity {
 
             @Override
             public void onError(String name, String message, Runnable retry) {
-                hideDownloadProgress();
-                java.util.List<Ui.Action> actions =
-                        new java.util.ArrayList<>();
-                actions.add(new Ui.Action(R.drawable.ic_x, "Đóng",
-                        false, false, () -> {}));
-                if (retry != null) {
-                    actions.add(Ui.primary(R.drawable.ic_refresh, "Thử lại",
-                            () -> {
-                                showDownloadProgress(name, 0, -1);
-                                retry.run();
-                            }));
-                }
-                Ui.sheet(AccountActivity.this, R.drawable.ic_download,
-                        "Tải tệp thất bại", name + "\n" + message, null,
-                        actions);
+                showDownloadChip(name + " — tải thất bại", -1, retry);
+                Toast.makeText(AccountActivity.this,
+                        "Tải thất bại: " + name, Toast.LENGTH_LONG).show();
             }
         };
     }
 
     private void showDownloadProgress(String name, long done, long total) {
-        if (isFinishing() || isDestroyed()) return;
-        if (downloadDialog == null || !downloadDialog.isShowing()) {
-            LinearLayout box = new LinearLayout(this);
-            box.setOrientation(LinearLayout.VERTICAL);
-            int pad = Ui.dp(this, 20);
-            box.setPadding(pad, pad, pad, pad);
-            downloadText = Ui.label(this, name, 15, Ui.text(this), true);
-            box.addView(downloadText);
+        int pct = total > 0 ? (int) Math.min(100, done * 100 / total) : -1;
+        String label = name + (pct >= 0 ? " · " + pct + "%"
+                : done > 0 ? " · " + (done / 1024) + " KB" : " · đang tải…");
+        showDownloadChip(label, pct, null);
+    }
+
+    /** Non-blocking bottom progress chip: page stays usable, download
+     *  continues in background with a system notification. */
+    private void showDownloadChip(String label, int pct, Runnable retry) {
+        if (isFinishing() || isDestroyed() || contentBox == null) return;
+        if (downloadChip == null) {
+            downloadChip = new LinearLayout(this);
+            downloadChip.setOrientation(LinearLayout.VERTICAL);
+            int pad = Ui.dp(this, 12);
+            downloadChip.setPadding(pad, pad, pad, pad);
+            downloadChip.setBackground(Ui.rounded(Ui.cardColor(this), Ui.dp(this, 16)));
+            downloadChip.setElevation(Ui.dp(this, 6));
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            downloadText = Ui.label(this, label, 13, Ui.text(this), true);
+            downloadText.setMaxLines(1);
+            downloadText.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+            row.addView(downloadText, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            downloadRetry = Ui.label(this, "Thử lại", 13, Ui.accent(this), true);
+            downloadRetry.setPadding(Ui.dp(this, 10), Ui.dp(this, 4),
+                    Ui.dp(this, 4), Ui.dp(this, 4));
+            row.addView(downloadRetry);
+            TextView close = Ui.label(this, "✕", 14, Ui.muted(this), true);
+            close.setPadding(Ui.dp(this, 8), Ui.dp(this, 4),
+                    Ui.dp(this, 2), Ui.dp(this, 4));
+            close.setOnClickListener(v -> hideDownloadProgress());
+            row.addView(close);
+            downloadChip.addView(row);
             downloadBar = new ProgressBar(this, null,
                     android.R.attr.progressBarStyleHorizontal);
             downloadBar.setMax(100);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 8));
-            lp.topMargin = Ui.dp(this, 14);
-            box.addView(downloadBar, lp);
-            downloadDialog = new android.app.AlertDialog.Builder(this)
-                    .setView(box)
-                    .setCancelable(true)
-                    .setNegativeButton("Ẩn", null)
-                    .create();
-            downloadDialog.show();
+                    ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 5));
+            lp.topMargin = Ui.dp(this, 8);
+            downloadChip.addView(downloadBar, lp);
+            FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    android.view.Gravity.BOTTOM);
+            int m = Ui.dp(this, 12);
+            flp.setMargins(m, 0, m, m);
+            contentBox.addView(downloadChip, flp);
         }
-        String label = name;
-        if (total > 0) {
-            int pct = (int) Math.min(100, done * 100 / total);
-            downloadBar.setIndeterminate(false);
-            downloadBar.setProgress(pct);
-            label = name + " · " + pct + "%";
-        } else {
-            downloadBar.setIndeterminate(true);
-            if (done > 0) {
-                label = name + " · " + (done / 1024) + " KB";
-            }
-        }
+        downloadChip.setVisibility(View.VISIBLE);
+        downloadChip.bringToFront();
         if (downloadText != null) downloadText.setText(label);
+        if (downloadBar != null) {
+            downloadBar.setIndeterminate(pct < 0);
+            if (pct >= 0) downloadBar.setProgress(pct);
+        }
+        if (downloadRetry != null) {
+            downloadRetry.setVisibility(retry != null ? View.VISIBLE : View.GONE);
+            downloadRetry.setOnClickListener(retry == null ? null : v -> {
+                showDownloadProgress(label, 0, -1);
+                retry.run();
+            });
+        }
     }
 
     private void hideDownloadProgress() {
-        if (downloadDialog != null) {
-            try { downloadDialog.dismiss(); } catch (Exception ignored) {}
-            downloadDialog = null;
-        }
+        if (downloadChip != null) downloadChip.setVisibility(View.GONE);
     }
 
     private void openDownloaded(Uri uri, String mime) {
@@ -1616,11 +1741,78 @@ public abstract class AccountActivity extends Activity {
             view.setDataAndType(uri, mime != null ? mime : "*/*");
             view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                     | Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(Intent.createChooser(view, "Mở tệp đã tải"));
+            if (mime != null && mime.contains("package-archive")) {
+                startActivity(view); // system installer
+            } else {
+                startActivity(Intent.createChooser(view, "Mở tệp đã tải"));
+            }
         } catch (Exception e) {
             Toast.makeText(this, "Đã tải xong, mở trong Tải về / Downloads",
                     Toast.LENGTH_LONG).show();
         }
+    }
+
+    private void closePopup() {
+        try {
+            if (popupBox != null && popupBox.getParent() instanceof ViewGroup) {
+                ((ViewGroup) popupBox.getParent()).removeView(popupBox);
+            }
+        } catch (Exception ignored) {}
+        popupBox = null;
+        if (popupView != null) {
+            try { popupView.destroy(); } catch (Exception ignored) {}
+            popupView = null;
+        }
+        // Cookies from the popup landed in this account profile;
+        // refresh a main page still sitting on a sign-in screen.
+        try {
+            String u = webView == null ? null : webView.getUrl();
+            if (u != null && (u.contains("accounts.google.com")
+                    || u.contains("/login") || u.contains("/signin"))) {
+                webView.postDelayed(() -> {
+                    try { webView.reload(); } catch (Exception ignored) {}
+                }, 600);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    static boolean isTrustedOrigin(String origin) {
+        if (origin == null) return false;
+        String host;
+        try { host = Uri.parse(origin).getHost(); }
+        catch (Exception e) { return false; }
+        if (host == null) return false;
+        host = host.toLowerCase(Locale.ROOT);
+        String[] suffixes = {"muse.ai", "meta.com", "facebook.com",
+                "instagram.com", "google.com", "googleapis.com",
+                "gstatic.com", "youtube.com", "apple.com", "microsoft.com",
+                "microsoftonline.com", "live.com", "openai.com",
+                "chatgpt.com", "anthropic.com", "claude.ai", "github.com",
+                "zalo.me", "whatsapp.com", "telegram.org"};
+        for (String suf : suffixes) {
+            if (host.equals(suf) || host.endsWith("." + suf)) return true;
+        }
+        String first = host.split("\\.")[0];
+        return host.split("\\.").length > 2
+                && java.util.Arrays.asList("accounts", "login", "auth",
+                        "oauth", "signin", "sign-in", "sso", "id")
+                        .contains(first);
+    }
+
+    /** Remove embedded-shell identity signals a page can read.
+     *  navigator.webdriver is false in normal Chrome; window.process
+     *  /require/module do not exist there. Honest limit: Google may
+     *  still refuse sign-in in any embedded shell. */
+    private void scrubPageIdentity(WebView view) {
+        try {
+            view.evaluateJavascript("(function(){try{"
+                    + "Object.defineProperty(navigator,'webdriver',"
+                    + "{get:function(){return false;},configurable:true});"
+                    + "}catch(e){}try{"
+                    + "['process','require','module','Buffer','global']"
+                    + ".forEach(function(k){try{delete window[k];}catch(e){}});"
+                    + "}catch(e){}})()", null);
+        } catch (Exception ignored) {}
     }
 
     /** @return true if handled outside the WebView. */
@@ -1867,7 +2059,7 @@ public abstract class AccountActivity extends Activity {
                 v -> go.accept(this::perfLogDialog)));
         manage.addView(Ui.divider(this));
         manage.addView(Ui.menuRow(this, R.drawable.ic_info, "Giới thiệu",
-                "1.8.7", v -> go.accept(() -> openMain("about", slot()))));
+                "1.8.9", v -> go.accept(() -> openMain("about", slot()))));
         content.addView(manage);
 
         compactMenuGrid(content);
@@ -2093,7 +2285,10 @@ public abstract class AccountActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (panelIndex != 0) {
+        if (popupView != null) {
+            if (popupView.canGoBack()) popupView.goBack();
+            else closePopup();
+        } else if (panelIndex != 0) {
             showPanel(0);
         } else if (webView != null && webView.canGoBack()) {
             webView.goBack();

@@ -1,6 +1,6 @@
 'use strict';
 /**
- * MuseLEHA Desktop 1.8.8 main process.
+ * MuseLEHA Desktop 1.8.9 main process.
  * Copyright 2026 Le Ha. SPDX-License-Identifier: Apache-2.0
  *
  * Fifteen isolated Muse accounts, shared connectors with an approval
@@ -21,6 +21,8 @@ const workflows = require('./workflows');
 const teamBus = require('./team-bus');
 const appsCatalog = require('./apps');
 const identity = require('./identity');
+const stateRecovery = require('./state-recovery');
+const teamModel = require('./team-model');
 const crypto = require('crypto');
 
 const HOME_URL = 'https://muse.ai/';
@@ -93,15 +95,39 @@ function defaultConfig() {
     mainApproverSlot: 0,
     workflows: [],
     teamTransfers: [],
+    teamChat: [],
+    activeSlot: 0,
+    activeApp: null,
     seenDownloads: {},
     runState: {},
     lastSchedulerCheck: 0,
   };
 }
 let config = defaultConfig();
+function readConfigFile(file) {
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return raw && typeof raw === 'object' ? raw : null;
+  } catch (_) { return null; }
+}
 function loadConfig() {
   try {
-    const raw = JSON.parse(fs.readFileSync(configPath(), 'utf8'));
+    // 1.8.9 recovery: main file, else the atomic-save backup, else
+    // a leftover .tmp from a crash mid-write. If the main file was
+    // truncated/restored older than the backup, union the accounts
+    // so created accounts and their tabs are never lost.
+    let raw = readConfigFile(configPath());
+    const bak = readConfigFile(configPath() + '.bak');
+    if (!raw) raw = bak || readConfigFile(configPath() + '.tmp');
+    if (!raw) throw new Error('no readable config');
+    if (bak && bak !== raw) {
+      raw = { ...raw,
+        accounts: stateRecovery.mergeAccountLists(raw.accounts, bak.accounts),
+        apps: (Array.isArray(raw.apps) && raw.apps.length)
+          ? raw.apps : (bak.apps || []),
+        teamChat: (Array.isArray(raw.teamChat) && raw.teamChat.length)
+          ? raw.teamChat : (bak.teamChat || []) };
+    }
     const base = defaultConfig();
     config = { ...base, ...raw,
       settings: { ...base.settings, ...(raw.settings || {}),
@@ -124,6 +150,11 @@ function loadConfig() {
       config[key] = Array.isArray(raw[key]) ? raw[key] : [];
     }
     config.mainApproverSlot = Number(raw.mainApproverSlot) || 0;
+    config.teamChat = (Array.isArray(raw.teamChat) ? raw.teamChat : [])
+      .slice(-300).map((m) => teamModel.normalizeMessage(m, m && m.time));
+    config.activeApp = (raw.activeApp && raw.activeApp.appId)
+      ? { appId: String(raw.activeApp.appId),
+          accountId: String(raw.activeApp.accountId || '') } : null;
     const rawAccounts = Array.isArray(raw.accounts) && raw.accounts.length
       ? raw.accounts : base.accounts;
     config.accounts = rawAccounts.map((rawAcc, i) => {
@@ -131,7 +162,8 @@ function loadConfig() {
       const d = defaultAccount(slot);
       const { note: _legacy, ...a } = rawAcc;
       return { ...d, ...a, slot,
-        tabs: Array.isArray(a.tabs) ? a.tabs.slice(0, 30) : [],
+        tabs: stateRecovery.sanitizeTabs(a.tabs, a.activeTabId,
+          'https://muse.ai/').tabs,
         activeTabId: a.activeTabId || '',
         drafts: (a.drafts && typeof a.drafts === 'object' && !Array.isArray(a.drafts))
           ? Object.fromEntries(Object.entries(a.drafts).slice(0, 100)
@@ -154,15 +186,41 @@ function loadConfig() {
     // fresh slot when nothing was created yet.
     const created = config.accounts.filter((a) => a.created);
     config.accounts = created.length ? created : [defaultAccount(1)];
-  } catch (_) { config = defaultConfig(); }
+    // Blank-main-page root cause (1.8.8): activeSlot always started
+    // at 0, so with accounts present the renderer showed the empty
+    // "add account" state until/unless a late openAccount landed.
+    // Restore the persisted/last-used account immediately.
+    activeSlot = stateRecovery.pickActiveSlot(config.accounts,
+      Number(raw.activeSlot) || 0);
+    config.activeSlot = activeSlot;
+    if (config.activeApp &&
+        !config.apps.some((a) => a.id === config.activeApp.appId)) {
+      config.activeApp = null;
+    }
+  } catch (_) { config = defaultConfig(); activeSlot = 0; }
 }
 let saveTimer = null;
 function saveConfig(now) {
   const write = () => {
     try {
-      const tmp = configPath() + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify(config, null, 1));
-      fs.renameSync(tmp, configPath());
+      config.activeSlot = activeSlot;
+      const file = configPath();
+      const tmp = file + '.tmp';
+      const data = JSON.stringify(config, null, 1);
+      // Atomic: write+fsync tmp, snapshot the previous good file to
+      // .bak, then rename over. A crash at any point leaves either
+      // the old config, the .bak, or a complete .tmp to recover.
+      const fd = fs.openSync(tmp, 'w');
+      try { fs.writeSync(fd, data); fs.fsyncSync(fd); }
+      finally { fs.closeSync(fd); }
+      try {
+        if (readConfigFile(file)) fs.copyFileSync(file, file + '.bak');
+      } catch (_) {}
+      fs.renameSync(tmp, file);
+      try {
+        const dirFd = fs.openSync(path.dirname(file), 'r');
+        try { fs.fsyncSync(dirFd); } finally { fs.closeSync(dirFd); }
+      } catch (_) {}
     } catch (e) { console.error('saveConfig', e); }
   };
   if (now) { clearTimeout(saveTimer); write(); return; }
@@ -188,9 +246,31 @@ function sendUi(ev) {
   if (win && !win.isDestroyed()) win.webContents.send('ui-event', ev);
 }
 function publicState() {
+  // Invariant: accounts exist => activeSlot is a created account.
+  // A reload-triggered state push must never blank the main page
+  // or hide the top tabs (video regression, 1.8.9).
+  activeSlot = stateRecovery.repairActiveState(
+    { accounts: config.accounts, apps: config.apps, activeSlot }).activeSlot;
   const now = Date.now();
   return {
-    accounts: config.accounts.map((a) => ({ ...a, warm: views.has(a.slot), active: a.slot === activeSlot })),
+    accounts: config.accounts.map((a) => {
+      const rec = views.get(a.slot);
+      const loading = !!(rec && rec.wc && !rec.wc.isDestroyed() &&
+        rec.wc.isLoading());
+      const working = runningJobs.has(a.slot) ||
+        (config.workflows || []).some((wf) => wf.pipeline &&
+          ['sending', 'waiting-output'].includes(wf.pipeline.status) &&
+          Object.values(wf.roles || {}).includes(a.slot));
+      const waitingApproval = (config.workflows || []).some((wf) =>
+        wf.pipeline && wf.pipeline.status === 'waiting-approval' &&
+        Object.values(wf.roles || {}).includes(a.slot));
+      const member = { warm: views.has(a.slot), loading, working,
+        waitingApproval };
+      return { ...a, warm: member.warm, loading, working,
+        presence: teamModel.presenceOf(member),
+        presenceLabel: teamModel.statusLabel(member),
+        active: a.slot === activeSlot };
+    }),
     jobs: config.jobs.map((j) => ({ ...j, nextRun: j.enabled ? (schedule.nextRun(j, new Date()) || null) : null })),
     settings: config.settings,
     logs: config.logs,
@@ -208,6 +288,8 @@ function publicState() {
     mainApproverSlot: config.mainApproverSlot,
     workflows: config.workflows.map((wf) => ({ ...wf, stageFiles: teamStageFiles(wf) })),
     teamTransfers: (config.teamTransfers || []).slice(0, 50),
+    teamChat: teamModel.sortMessages(config.teamChat || []).slice(-300),
+    activeApp: config.activeApp || null,
     apps: config.apps || [],
     library: config.library || { version: 0, approvalGate: true, style: {}, items: [], pending: [], history: [], synced: {} },
     appPresets: appsCatalog.PRESETS,
@@ -238,6 +320,42 @@ function configureSessionIdentity(ses) {
     cb({ requestHeaders: identity.normalizeRequestHeaders(
       details.requestHeaders, process.versions.chrome, process.platform) });
   });
+  // 1.8.9: one permission policy for account/app/connector/popup
+  // sessions. Previously account sessions only allowed muse.ai,
+  // so Google/Gemini media + passkey (WebAuthn) requests were
+  // denied before the page could even prompt. Trusted auth hosts
+  // get media/notifications/fullscreen/clipboard/WebAuthn; other
+  // https pages get only the safe set. See identity.js.
+  try {
+    ses.setPermissionRequestHandler((wc, permission, cb, details) => {
+      const url = (details && details.requestingUrl) ||
+        (wc && !wc.isDestroyed() ? wc.getURL() : '');
+      cb(identity.permissionAllowed(permission, url));
+    });
+    ses.setPermissionCheckHandler((wc, permission, origin) =>
+      identity.permissionAllowed(permission, origin || ''));
+  } catch (_) {}
+  // Passkey account/authenticator choice: without a listener,
+  // discoverable-credential sign-in is cancelled with
+  // NotAllowedError even when exactly one credential matches.
+  try {
+    ses.on('select-webauthn-account', (_e, details, cb) => {
+      const first = details && details.accounts && details.accounts[0];
+      cb(first ? first.credentialId : null);
+    });
+    ses.on('select-webauthn-authenticator', (e, cb) => {
+      const names = (e && e.authenticators) || [];
+      cb(names.includes('platformPasskeys') ? 'platformPasskeys'
+        : (names[0] || null));
+    });
+  } catch (_) {}
+  // Security-key (HID/USB) selection for WebAuthn on auth hosts.
+  try {
+    ses.setDevicePermissionHandler((details) =>
+      identity.permissionAllowed(
+        details && details.deviceType === 'hid' ? 'hid' : 'usb',
+        (details && details.origin) || ''));
+  } catch (_) {}
 }
 try { app.userAgentFallback = cleanUA(); } catch (_) {}
 // No automation surface: pages must not see navigator.webdriver.
@@ -263,14 +381,25 @@ function installPopupHandler(wc) {
   if (wc.getType && wc.getType() !== 'window') {
     try { wc.setUserAgent(cleanUA()); } catch (_) {}
   }
-  wc.setWindowOpenHandler(({ url }) => {
+  wc.setWindowOpenHandler(({ url, features }) => {
     const decision = identity.popupDecision(url, wc.getURL());
     if (decision === 'popup') {
       const parent = BrowserWindow.fromWebContents(wc) || win;
+      // Honour the size the sign-in flow asked for (clamped), like
+      // a real Chrome popup, instead of forcing one fixed size.
+      const feat = {};
+      for (const part of String(features || '').split(',')) {
+        const [k, v] = part.split('=').map((x) => (x || '').trim());
+        if (k) feat[k.toLowerCase()] = Number(v) || v;
+      }
+      const width = Math.min(900, Math.max(380, Number(feat.width) || 520));
+      const height = Math.min(900, Math.max(520, Number(feat.height) || 680));
       return {
         action: 'allow',
         overrideBrowserWindowOptions: {
-          width: 520, height: 680, minWidth: 360, minHeight: 480,
+          width, height, minWidth: 360, minHeight: 480,
+          useContentSize: true, center: true, show: true,
+          alwaysOnTop: false, skipTaskbar: false,
           parent: parent && !parent.isDestroyed() ? parent : undefined,
           title: 'Đăng nhập',
           icon: path.join(__dirname, 'icon.png'),
@@ -296,6 +425,15 @@ function installPopupHandler(wc) {
     try { child.removeMenu(); } catch (_) {}
     try { child.setMenuBarVisibility(false); } catch (_) {}
     try { child.webContents.setUserAgent(cleanUA()); } catch (_) {}
+    // Same session object as the opener (set in the popup options):
+    // cookies land in the opener's partition. Re-assert identity on
+    // that session and tell the shell when the popup closes so a
+    // page still sitting on the sign-in screen can refresh once.
+    try { configureSessionIdentity(child.webContents.session); } catch (_) {}
+    child.once('closed', () => {
+      sendUi({ type: 'auth-popup-closed' });
+      pushState();
+    });
   });
   // One shared guest context menu (no native-menu popup windows,
   // no duplicate menus from per-attach handlers).
@@ -351,14 +489,7 @@ function setupSession(slot) {
   const ses = session.fromPartition(partitionOf(slot));
   if (configuredSessions.has(slot)) return ses;
   configuredSessions.add(slot);
-  configureSessionIdentity(ses);
-  ses.setPermissionRequestHandler((wc, permission, cb, details) => {
-    const url = (details && details.requestingUrl) || wc.getURL();
-    const okOrigin = /muse\.ai/i.test(url);
-    cb(okOrigin && ['media', 'geolocation', 'notifications', 'fullscreen', 'pointerLock'].includes(permission));
-  });
-  ses.setPermissionCheckHandler((wc, permission, origin) =>
-    /muse\.ai/i.test(origin || '') && ['media', 'geolocation', 'notifications'].includes(permission));
+  configureSessionIdentity(ses); // incl. Google/WebAuthn permissions
   ses.on('will-download', (_e, item) => handleDownload(slot, item));
   return ses;
 }
@@ -637,10 +768,7 @@ function setupAppSession(appId, accountId, label) {
   const ses = session.fromPartition(partition);
   if (!configuredAppSessions.has(partition)) {
     configuredAppSessions.add(partition);
-    configureSessionIdentity(ses);
-    ses.setPermissionRequestHandler((wc, permission, cb) => {
-      cb(['media', 'geolocation', 'notifications', 'fullscreen'].includes(permission));
-    });
+    configureSessionIdentity(ses); // incl. Google/WebAuthn permissions
     ses.on('will-download', (_e, item) => handleDownload(0, item, label || 'Ung dung'));
   }
   return ses;
@@ -751,6 +879,7 @@ function openAccount(slot) {
   if (!a || !a.created) return { ok: false, error: 'Tài khoản chưa được tạo.' };
   setupSession(slot);
   activeSlot = slot;
+  config.activeSlot = slot;
   a.lastOpened = Date.now();
   const rec = views.get(slot);
   if (rec) rec.lastUsed = Date.now();
@@ -1025,6 +1154,92 @@ function ensureTeamWorkspace(wf) {
   }
   return root;
 }
+/* ---- 1.8.9: one common Team frame ----
+ * User + every Muse/app share config.teamChat: messages, product
+ * cards and system events in chronological threads. Sending from
+ * the frame relays into each target's real composer (attach +
+ * __muselehaSend), it is not just a log line any more. */
+function addTeamMessage(input) {
+  const msg = teamModel.normalizeMessage(input);
+  if (!Array.isArray(config.teamChat)) config.teamChat = [];
+  config.teamChat.push(msg);
+  config.teamChat = config.teamChat.slice(-300);
+  saveConfig(true);
+  sendUi({ type: 'team-message', message: msg });
+  pushState();
+  return msg;
+}
+function updateTeamMessage(id, patch) {
+  const msg = (config.teamChat || []).find((m) => m.id === id);
+  if (!msg) return null;
+  Object.assign(msg, patch);
+  saveConfig(true);
+  sendUi({ type: 'team-message', message: msg });
+  pushState();
+  return msg;
+}
+async function relayToAccount(slot, message, paths) {
+  openAccount(slot);
+  const rec = await ensureViewForJob(slot);
+  await waitLoaded(rec.wc, 20000);
+  injectAutomation(slot, rec.wc);
+  await sleep(400);
+  if (paths && paths.length) {
+    const ar = await attachFilesToComposer(rec.wc, paths, slot);
+    if (!ar.ok) return { ok: false, error: ar.error };
+    await sleep(600);
+  }
+  const text = String(message || '').trim() ||
+    (paths && paths.length
+      ? 'Đã gửi kèm file: ' + paths.map((f) => path.basename(f)).join(', ')
+      : '');
+  if (!text) return { ok: true };
+  const result = await Promise.race([
+    rec.wc.executeJavaScript(
+      'window.__muselehaSend ? window.__muselehaSend(' +
+        JSON.stringify(text) + ') : "error: chưa tiêm được script"', true),
+    sleep(60000).then(() => 'error: quá thời gian chờ gửi'),
+  ]);
+  return result === 'ok' ? { ok: true }
+    : { ok: false, error: String(result) };
+}
+async function relayToApp(key, message, paths) {
+  const wc = appWc.get(String(key));
+  if (!wc || wc.isDestroyed()) {
+    return { ok: false, error: 'Ứng dụng chưa mở — hãy mở app đó trước.' };
+  }
+  if (paths && paths.length) {
+    const ar = await attachFilesToComposer(wc, paths).catch(
+      (e) => ({ ok: false, error: e.message }));
+    if (!ar.ok) return ar;
+    await sleep(600);
+  }
+  const text = String(message || '').trim();
+  if (!text) return { ok: true };
+  // Generic composer injection for cross-app targets (Gemini /
+  // ChatGPT / Meta AI / custom): set text, then Enter/send button.
+  const script = `(function(){var els=document.querySelectorAll(
+    'textarea,[contenteditable="true"],[role="textbox"]');var best=null;
+    els.forEach(function(el){if(el.offsetParent===null)return;
+      var r=el.getBoundingClientRect();if(r.width<120||r.height<20)return;
+      if(!best||r.bottom>best.getBoundingClientRect().bottom)best=el;});
+    if(!best)return 'not-found';best.focus();
+    if(best.tagName==='TEXTAREA'||best.tagName==='INPUT'){
+      var proto=best.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype
+        :HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto,'value').set
+        .call(best,${JSON.stringify(text)});
+      best.dispatchEvent(new Event('input',{bubbles:true}));
+    }else{document.execCommand('selectAll',false,null);
+      document.execCommand('insertText',false,${JSON.stringify(text)});}
+    return 'ok';})()`;
+  const set = await wc.executeJavaScript(script, true).catch(() => 'error');
+  if (set !== 'ok') return { ok: false, error: 'Không tìm thấy ô soạn tin của ứng dụng.' };
+  await sleep(500);
+  wc.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
+  wc.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
+  return { ok: true };
+}
 function addTransfer(entry) {
   if (!config.teamTransfers) config.teamTransfers = [];
   const rec = { id: 'tr' + Date.now().toString(36) +
@@ -1175,6 +1390,17 @@ function collectTeamDownload(slot, savePath) {
       round: info.round, fromSlot: slot, toSlot: 0,
       name: path.basename(dest), size: infoFile ? infoFile.size : 0,
       status: 'collected', progress: 100 });
+    addTeamMessage({ kind: 'product', threadId: 'wf:' + wf.id,
+      threadLabel: wf.name,
+      from: { kind: 'muse', slot,
+        label: account(slot).name || 'Tài khoản ' + slot,
+        color: account(slot).color },
+      text: 'Sản phẩm bước ' + teamBus.ROLE_LABELS[info.step] +
+        ' vòng ' + info.round + ': ' + path.basename(dest),
+      files: [{ name: path.basename(dest),
+        size: infoFile ? infoFile.size : 0, path: dest,
+        thumb: thumbFor(dest) }],
+      status: 'awaiting-approval' });
     teamLog(wf, 'Đã thu file ' + path.basename(dest) + ' vào ' + stage +
       '/, chuyển ngay bước tiếp.');
     saveConfig(true); pushState();
@@ -1252,7 +1478,7 @@ async function writeBackupTo(filePath, password) {
   sendUi({ type: 'destroy-connector-webview' }); connectorOpenId = '';
   sendUi({ type: 'destroy-app-webviews' });
   await sleep(300);
-  activeSlot = 0;
+  const slotBeforeBackup = activeSlot;
   await flushAllSessions();
   await sleep(500);
   saveConfig(true);
@@ -1266,7 +1492,8 @@ async function writeBackupTo(filePath, password) {
     config.lastBackup = { time: Date.now(), path: filePath, ok: true,
       bytes: fs.statSync(filePath).size };
     saveConfig(true);
-    const back = lastUsedSlot();
+    const back = stateRecovery.pickActiveSlot(config.accounts,
+      slotBeforeBackup);
     if (back) openAccount(back); else pushState();
     return { ok: true, filePath, files: res.files,
       bytes: fs.statSync(filePath).size, encrypted: !!password };
@@ -1501,7 +1728,7 @@ function registerIpc() {
   const deleteAccount = async (_e, slot) => {
     destroyView(slot);
     await sleep(350); // renderer removes the <webview> element first
-    if (activeSlot === slot) activeSlot = 0;
+    const wasActive = activeSlot === Number(slot);
     const ses = session.fromPartition(partitionOf(slot));
     await ses.clearStorageData();
     await ses.clearCache();
@@ -1524,9 +1751,10 @@ function registerIpc() {
     if (config.mainApproverSlot === slot) config.mainApproverSlot = 0;
     delete config.seenDownloads[slot];
     saveConfig(true);
-    const next = activeSlot ? 0 : lastUsedSlot();
-    if (next) openAccount(next);
-    pushState();
+    const next = wasActive
+      ? stateRecovery.pickActiveSlot(config.accounts, 0) : activeSlot;
+    if (next && next !== activeSlot) openAccount(next);
+    else { activeSlot = next || 0; pushState(); }
     buildTrayMenu();
     return { ok: true };
   };
@@ -1534,13 +1762,30 @@ function registerIpc() {
   ipcMain.handle('delete-account-data', deleteAccount);
   ipcMain.handle('close-account', (_e, slot) => {
     destroyView(slot);
-    if (activeSlot === slot) activeSlot = 0;
+    if (activeSlot === Number(slot)) {
+      // Closing the visible account moves to another created one;
+      // the empty state is only for a workspace with no accounts.
+      const next = stateRecovery.pickActiveSlot(
+        config.accounts.filter((a) => a.slot !== Number(slot)), 0);
+      if (next) { openAccount(next); return { ok: true }; }
+      activeSlot = 0;
+    }
     pushState();
     return { ok: true };
   });
   ipcMain.handle('nav', (_e, action) => {
+    activeSlot = stateRecovery.repairActiveState(
+      { accounts: config.accounts, apps: config.apps, activeSlot }).activeSlot;
     const rec = views.get(activeSlot);
-    if (!rec || !rec.wc || rec.wc.isDestroyed()) return { ok: false };
+    if (!rec || !rec.wc || rec.wc.isDestroyed()) {
+      // Reload with no registered view: reopen the account so the
+      // page/tabs come back instead of a blank Add-account screen.
+      if (action === 'reload' && activeSlot) {
+        openAccount(activeSlot);
+        return { ok: true, reopened: activeSlot };
+      }
+      return { ok: false };
+    }
     const wc = rec.wc;
     if (action === 'back' && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
     else if (action === 'forward' && wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
@@ -1593,13 +1838,16 @@ function registerIpc() {
   ipcMain.handle('save-tabs', (_e, slot, tabs, activeTabId, tabNames) => {
     const a = account(Number(slot));
     if (!a) return { ok: false };
-    a.tabs = (Array.isArray(tabs) ? tabs : []).slice(0, 30).map((t) => ({
-      id: String(t.id || ''), url: String(t.url || '').slice(0, 2000),
-      title: String(t.title || '').slice(0, 200),
-      autoTitle: String(t.autoTitle || '').slice(0, 120),
-      customTitle: String(t.customTitle || '').slice(0, 120),
-    })).filter((t) => t.id);
-    a.activeTabId = String(activeTabId || '');
+    const clean = stateRecovery.sanitizeTabs(
+      (Array.isArray(tabs) ? tabs : []).map((t) => ({
+        id: String((t && t.id) || ''),
+        url: String((t && t.url) || '').slice(0, 2000),
+        title: String((t && t.title) || '').slice(0, 200),
+        autoTitle: String((t && t.autoTitle) || '').slice(0, 120),
+        customTitle: String((t && t.customTitle) || '').slice(0, 120),
+      })), String(activeTabId || ''), 'https://muse.ai/');
+    a.tabs = clean.tabs;
+    a.activeTabId = clean.activeId;
     if (tabNames && typeof tabNames === 'object' && !Array.isArray(tabNames)) {
       a.tabNames = Object.fromEntries(Object.entries(tabNames).slice(0, 300)
         .filter(([k, v]) => k && String(v).trim())
@@ -2091,46 +2339,129 @@ function registerIpc() {
     saveConfig(true); pushState();
     return { ok: results.every((r) => r.ok), version: lib.version, results, pack };
   });
+  // 1.8.9 common Team frame: post once, relay into every target's
+  // real composer (auto-relay on), or hold for approval (off).
   ipcMain.handle('team-send-paths', async (_e, input) => {
     const paths = (Array.isArray(input && input.paths) ? input.paths : [])
       .map(String).filter((x) => x && fs.existsSync(x));
-    const message = String((input && input.message) || '').slice(0, 4000);
+    const message = String((input && input.message) || '').slice(0, 8000);
     let targets = (Array.isArray(input && input.targets) ? input.targets : [])
       .map(Number).filter((s) => account(s) && account(s).created);
-    if (input && input.all) targets = config.accounts.filter((a) => a.created).map((a) => a.slot);
-    if (!targets.length && !(input && input.appTargets && input.appTargets.length)) return { ok: false, error: 'Hãy chọn Muse nhận.' };
+    if (input && input.all) {
+      targets = config.accounts.filter((a) => a.created).map((a) => a.slot);
+    }
+    const appTargets = (Array.isArray(input && input.appTargets)
+      ? input.appTargets : []).map(String);
+    if (!targets.length && !appTargets.length) {
+      return { ok: false, error: 'Hãy chọn Muse nhận.' };
+    }
+    if (!message.trim() && !paths.length) {
+      return { ok: false, error: 'Nhập nội dung hoặc đính kèm file.' };
+    }
+    const autoRelay = !input || input.autoRelay !== false;
+    const toLabels = [
+      ...targets.map((s) => account(s).name || 'Tài khoản ' + s),
+      ...appTargets,
+    ];
+    const msg = addTeamMessage({
+      kind: paths.length && !message.trim() ? 'product' : 'message',
+      threadId: String((input && input.threadId) || 'direct'),
+      threadLabel: String((input && input.threadLabel) || 'Trao đổi chung'),
+      from: { kind: 'user',
+        label: (config.settings && config.settings.userDisplayName) || 'Bạn' },
+      to: toLabels,
+      text: message,
+      files: paths.map((fp) => ({ name: path.basename(fp),
+        size: fs.statSync(fp).size, path: fp, thumb: thumbFor(fp) })),
+      status: autoRelay ? 'sending' : 'awaiting-approval',
+      replyTo: String((input && input.replyTo) || ''),
+      detail: autoRelay ? '' : 'Chờ duyệt trước khi chuyển tiếp',
+    });
+    if (!autoRelay) {
+      // Held in the common frame; Duyệt & gửi relays it later.
+      msg.targets = targets; msg.appTargets = appTargets;
+      saveConfig(true); pushState();
+      return { ok: true, held: true, messageId: msg.id, results: [] };
+    }
     const results = [];
     for (const toSlot of targets) {
-      let ok = true, error = '';
-      if (paths.length) {
-        const ar = await attachToAccount(toSlot, paths).catch((e) => ({ ok: false, error: e.message }));
-        ok = ar.ok; error = ar.error || '';
-        for (const fp of paths) addTransfer({ workflowId: '', workflow: 'Đội Muse trực tiếp',
-          step: 'manual', fromSlot: activeSlot, toSlot, name: path.basename(fp),
-          size: fs.statSync(fp).size, status: ok ? 'awaiting-confirm' : 'needs-manual-attach',
-          progress: ok ? 90 : 50 });
-        if (ok) pendingManualSend = { slot: toSlot, path: paths[0], transferId: '' };
-      }
-      if (message) addLog('team', { workflow: 'Đội Muse trực tiếp',
-        detail: 'Giao việc cho ' + (account(toSlot).name || ('Tài khoản ' + toSlot)) + ': ' + message.slice(0, 200) });
-      results.push({ slot: toSlot, ok, error });
+      const r = await relayToAccount(toSlot, message, paths)
+        .catch((e) => ({ ok: false, error: e.message }));
+      for (const fp of paths) addTransfer({ workflowId: '',
+        workflow: 'Đội Muse trực tiếp', step: 'manual',
+        fromSlot: activeSlot, toSlot, name: path.basename(fp),
+        size: fs.statSync(fp).size,
+        status: r.ok ? 'sent' : 'needs-manual-attach',
+        progress: r.ok ? 100 : 50 });
+      results.push({ slot: toSlot, ok: r.ok, error: r.error || '' });
     }
-    for (const key of (Array.isArray(input && input.appTargets) ? input.appTargets : [])) {
-      const wc = appWc.get(String(key));
-      let ok = false, error = 'Ứng dụng chưa mở — hãy mở app đó trước.';
-      if (wc && !wc.isDestroyed() && paths.length) {
-        const ar = await attachFilesToComposer(wc, paths).catch((e) => ({ ok: false, error: e.message }));
-        ok = ar.ok; error = ar.error || '';
-      } else if (!paths.length && message) { ok = true; error = ''; }
-      if (message) addLog('team', { workflow: 'Đội xuyên ứng dụng', detail: 'Giao việc cho ' + key + ': ' + message.slice(0, 200) });
-      for (const fp of paths) addTransfer({ workflowId: '', workflow: 'Đội xuyên ứng dụng',
-        step: 'manual', fromSlot: activeSlot, toSlot: 0, name: path.basename(fp),
-        size: fs.statSync(fp).size, status: ok ? 'awaiting-confirm' : 'needs-manual-attach', progress: ok ? 90 : 50 });
-      results.push({ slot: 0, app: key, ok, error });
+    for (const key of appTargets) {
+      const r = await relayToApp(key, message, paths)
+        .catch((e) => ({ ok: false, error: e.message }));
+      for (const fp of paths) addTransfer({ workflowId: '',
+        workflow: 'Đội xuyên ứng dụng', step: 'manual',
+        fromSlot: activeSlot, toSlot: 0, name: path.basename(fp),
+        size: fs.statSync(fp).size,
+        status: r.ok ? 'sent' : 'needs-manual-attach',
+        progress: r.ok ? 100 : 50 });
+      results.push({ slot: 0, app: key, ok: r.ok, error: r.error || '' });
     }
+    const allOk = results.every((r) => r.ok);
+    updateTeamMessage(msg.id, {
+      status: allOk ? 'sent' : 'failed',
+      detail: allOk ? 'Đã chuyển tiếp tới ' + toLabels.join(', ')
+        : results.filter((r) => !r.ok).map((r) => r.error).join('; '),
+    });
+    addLog('team', { workflow: 'Đội Muse trực tiếp',
+      detail: 'Giao việc cho ' + toLabels.join(', ') + ': ' +
+        message.slice(0, 200) });
     pushState();
-    return { ok: results.every((r) => r.ok), results,
+    return { ok: allOk, messageId: msg.id, results,
       error: results.filter((r) => !r.ok).map((r) => r.error).join('; ') };
+  });
+  // Approve/reject a held message or a product card in the frame.
+  ipcMain.handle('team-chat-decide', async (_e, id, approve) => {
+    const msg = (config.teamChat || []).find((m) => m.id === id);
+    if (!msg) return { ok: false, error: 'Không tìm thấy mục này.' };
+    if (!approve) {
+      updateTeamMessage(id, { status: 'rejected',
+        detail: 'Đã từ chối' });
+      return { ok: true };
+    }
+    const targets = (msg.targets || msg._targets || []).map(Number)
+      .filter((s) => account(s) && account(s).created);
+    const appTargets = (msg.appTargets || msg._appTargets || []).map(String);
+    const paths = (msg.files || []).map((f) => f.path)
+      .filter((x) => x && fs.existsSync(x));
+    if (!targets.length && !appTargets.length) {
+      // Product card approval: mark approved, nothing to relay.
+      updateTeamMessage(id, { status: 'approved',
+        detail: 'Đã duyệt sản phẩm' });
+      return { ok: true };
+    }
+    updateTeamMessage(id, { status: 'sending', detail: 'Đang chuyển tiếp…' });
+    const results = [];
+    for (const toSlot of targets) {
+      results.push(await relayToAccount(toSlot, msg.text, paths)
+        .catch((e) => ({ ok: false, error: e.message })));
+    }
+    for (const key of appTargets) {
+      results.push(await relayToApp(key, msg.text, paths)
+        .catch((e) => ({ ok: false, error: e.message })));
+    }
+    const allOk = results.every((r) => r.ok);
+    updateTeamMessage(id, { status: allOk ? 'approved' : 'failed',
+      detail: allOk ? 'Đã duyệt và chuyển tiếp'
+        : results.filter((r) => !r.ok).map((r) => r.error).join('; ') });
+    return { ok: allOk,
+      error: results.filter((r) => !r.ok).map((r) => r.error).join('; ') };
+  });
+  ipcMain.handle('set-active-app', (_e, activeApp) => {
+    config.activeApp = (activeApp && activeApp.appId)
+      ? { appId: String(activeApp.appId),
+          accountId: String(activeApp.accountId || '') } : null;
+    saveConfig();
+    return { ok: true };
   });
   ipcMain.handle('team-confirm-send', async () => {
     if (!pendingManualSend) return { ok: false, error: 'Không có file đang chờ gửi.' };
@@ -2285,15 +2616,15 @@ function createWindow(startHidden) {
     if (input.type !== 'keyDown') return;
     const mod = input.control || input.meta;
     if (mod && input.key.toLowerCase() === 'f') { e.preventDefault(); sendUi({ type: 'find-open' }); }
-    if (mod && input.key.toLowerCase() === 'r') { e.preventDefault(); const r = views.get(activeSlot); if (r && r.wc && !r.wc.isDestroyed()) r.wc.reload(); }
+    if (mod && input.key.toLowerCase() === 'r') { e.preventDefault(); sendUi({ type: 'reload-request' }); }
     if (input.alt && input.key === 'ArrowLeft') { const r = views.get(activeSlot); if (r && r.wc && !r.wc.isDestroyed() && r.wc.navigationHistory.canGoBack()) r.wc.navigationHistory.goBack(); }
     if (input.alt && input.key === 'ArrowRight') { const r = views.get(activeSlot); if (r && r.wc && !r.wc.isDestroyed() && r.wc.navigationHistory.canGoForward()) r.wc.navigationHistory.goForward(); }
   });
 }
 app.whenReady().then(() => {
   configureSessionIdentity(session.defaultSession);
+  loadConfig(); // restores activeSlot before the first state push
   migratePartitions();
-  loadConfig();
   registerIpc();
   const startHidden = process.argv.includes('--hidden') || config.settings.startMinimized && process.argv.includes('--hidden');
   createWindow(startHidden);
@@ -2306,7 +2637,7 @@ app.whenReady().then(() => {
   } catch (e) { console.error('tray', e); }
   applyLoginItem();
   win.webContents.once('did-finish-load', () => {
-    const last = lastUsedSlot();
+    const last = stateRecovery.pickActiveSlot(config.accounts, activeSlot);
     if (last) openAccount(last);
     for (const a of config.accounts) {
       if (a.created && a.settings.keepAlive && !views.has(a.slot)) ensureViewForJob(a.slot).catch(() => {});

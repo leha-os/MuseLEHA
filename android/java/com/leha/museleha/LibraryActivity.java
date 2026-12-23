@@ -22,8 +22,9 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 
-/** Shared library screen (1.8.7): knowledge/style/code/link/file items,
- *  approval gate, version + rollback, context pack for every account. */
+/** Shared library screen (1.8.9): logical tabs Kiến thức / Phong
+ *  cách / File, search + tag filter, item cards, clear approval
+ *  queue, version + rollback, context pack for every account. */
 public class LibraryActivity extends Activity {
     private static final int REQ_FILE = 7201;
     private static final String[] TYPES = {"Ghi chú", "Phong cách", "Code",
@@ -31,6 +32,33 @@ public class LibraryActivity extends Activity {
     private static final String[] TYPE_KEYS = {"note", "style", "code",
             "prompt", "link", "doc", "image", "file"};
     private int typeIndex = 0;
+    private String tab = "knowledge"; // knowledge | style | file
+    private String query = "";
+    private String tagFilter = "";
+
+    static String categoryOf(String type) {
+        if (type == null) return "knowledge";
+        switch (type) {
+            case "file": case "image": case "doc": case "sheet":
+            case "pdf": return "file";
+            case "style": case "prompt": return "style";
+            default: return "knowledge";
+        }
+    }
+    private boolean matches(JSONObject it) {
+        if (!categoryOf(it.optString("type")).equals(tab)) return false;
+        if (!tagFilter.isEmpty()
+                && !it.optString("tags").toLowerCase()
+                        .contains(tagFilter.toLowerCase())) return false;
+        if (query.trim().isEmpty()) return true;
+        String hay = (it.optString("title") + " " + it.optString("body")
+                + " " + it.optString("tags") + " "
+                + it.optString("type")).toLowerCase();
+        for (String w : query.toLowerCase().trim().split("\\s+")) {
+            if (!hay.contains(w)) return false;
+        }
+        return true;
+    }
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -49,7 +77,7 @@ public class LibraryActivity extends Activity {
         bar.setPadding(Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 4));
         bar.addView(Ui.iconButton(this, R.drawable.ic_arrow_left, "Quay lại",
                 Ui.text(this), v -> finish()));
-        bar.addView(Ui.logo(this, 32));
+        bar.addView(Ui.logo(this, 30));
         TextView t = Ui.label(this, "Thư viện chung", 19, Ui.text(this), true);
         t.setPadding(Ui.dp(this, 10), 0, 0, 0);
         bar.addView(t, new LinearLayout.LayoutParams(0,
@@ -70,6 +98,62 @@ public class LibraryActivity extends Activity {
                 13.5f, Ui.muted(this), false);
         intro.setPadding(Ui.dp(this, 20), Ui.dp(this, 4), Ui.dp(this, 20), 0);
         body.addView(intro);
+
+        // Logical tabs with counts.
+        JSONArray allItems = lib.optJSONArray("items");
+        int[] counts = new int[3];
+        if (allItems != null) {
+            for (int i = 0; i < allItems.length(); i++) {
+                String c = categoryOf(
+                        allItems.optJSONObject(i).optString("type"));
+                counts["knowledge".equals(c) ? 0
+                        : "style".equals(c) ? 1 : 2]++;
+            }
+        }
+        String[][] tabDefs = {{"knowledge", "Kiến thức"},
+                {"style", "Phong cách"}, {"file", "File"}};
+        int[] tabIcons = {R.drawable.ic_note, R.drawable.ic_palette,
+                R.drawable.ic_folder};
+        LinearLayout tabs = new LinearLayout(this);
+        tabs.setOrientation(LinearLayout.HORIZONTAL);
+        tabs.setPadding(Ui.dp(this, 16), Ui.dp(this, 12),
+                Ui.dp(this, 16), Ui.dp(this, 2));
+        for (int i = 0; i < tabDefs.length; i++) {
+            final String key = tabDefs[i][0];
+            View b = Ui.iconLabelButton(this, tabIcons[i],
+                    tabDefs[i][1] + " (" + counts[i] + ")",
+                    key.equals(tab), false,
+                    v -> { tab = key; render(); });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, Ui.dp(this, 46), 1f);
+            if (i > 0) lp.setMargins(Ui.dp(this, 8), 0, 0, 0);
+            tabs.addView(b, lp);
+        }
+        body.addView(tabs);
+        EditText search = input("Tìm tiêu đề, nội dung, thẻ…", false);
+        search.setText(query);
+        search.setSelection(query.length());
+        search.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence c, int a,
+                    int b, int d) {}
+            @Override public void onTextChanged(CharSequence c, int a,
+                    int b, int d) {}
+            @Override public void afterTextChanged(android.text.Editable e) {
+                String q = e.toString();
+                if (!q.equals(query)) {
+                    query = q;
+                    search.postDelayed(() -> {
+                        if (q.equals(query)) render();
+                    }, 450);
+                }
+            }
+        });
+        body.addView(pad(search));
+        if (!tagFilter.isEmpty()) {
+            body.addView(Ui.menuRow(this, R.drawable.ic_x,
+                    "Đang lọc thẻ: #" + tagFilter, "Bấm để bỏ lọc",
+                    v -> { tagFilter = ""; render(); }));
+        }
 
         body.addView(Ui.groupTitle(this, R.drawable.ic_shield, "Cổng duyệt"));
         LinearLayout gate = Ui.card(this);
@@ -104,14 +188,15 @@ public class LibraryActivity extends Activity {
         JSONArray pending = lib.optJSONArray("pending");
         if (pending != null && pending.length() > 0) {
             body.addView(Ui.groupTitle(this, R.drawable.ic_bell,
-                    "Chờ duyệt (" + pending.length() + ")"));
+                    "Hàng chờ duyệt (" + pending.length() + ") — duyệt mới đồng bộ"));
             LinearLayout card = Ui.card(this);
             for (int i = 0; i < pending.length(); i++) {
                 final int idx = i;
                 JSONObject it = pending.optJSONObject(i);
                 if (i > 0) card.addView(Ui.divider(this));
                 card.addView(Ui.menuRow(this, R.drawable.ic_eye,
-                        it.optString("title"), preview(it), v -> {
+                        it.optString("title"),
+                        "Chờ duyệt · " + preview(it), v -> {
                             Ui.confirm(this, R.drawable.ic_check_circle,
                                     "Duyệt mục này?", preview(it),
                                     R.drawable.ic_check, "Duyệt", false, () -> {
@@ -120,7 +205,7 @@ public class LibraryActivity extends Activity {
                                     });
                         }));
                 card.addView(Ui.menuRow(this, R.drawable.ic_x,
-                        "Từ chối mục trên", null, v -> {
+                        "Từ chối mục trên (không đồng bộ)", null, v -> {
                             LibraryStore.reject(this, idx); render();
                         }));
             }
@@ -179,20 +264,35 @@ public class LibraryActivity extends Activity {
         body.addView(add);
 
         JSONArray items = lib.optJSONArray("items");
+        int shown = 0;
+        if (items != null) {
+            for (int i = 0; i < items.length(); i++) {
+                if (matches(items.optJSONObject(i))) shown++;
+            }
+        }
         body.addView(Ui.groupTitle(this, R.drawable.ic_archive,
-                "Đã duyệt (" + (items == null ? 0 : items.length()) + ")"));
-        if (items == null || items.length() == 0) {
+                "Đã duyệt · " + shown + " mục"));
+        if (shown == 0) {
             body.addView(Ui.emptyState(this, R.drawable.ic_archive,
-                    "Chưa có mục nào", "Thêm kiến thức hoặc phong cách ở trên.",
+                    "Chưa có mục nào ở đây",
+                    query.isEmpty() && tagFilter.isEmpty()
+                            ? "Thêm mục đầu tiên ở khung Thêm mục."
+                            : "Không khớp tìm kiếm/thẻ đang chọn.",
                     "Thêm mục", R.drawable.ic_plus, v -> {}));
         } else {
             LinearLayout card = Ui.card(this);
+            boolean first = true;
             for (int i = 0; i < items.length(); i++) {
                 final int idx = i;
                 JSONObject it = items.optJSONObject(i);
-                if (i > 0) card.addView(Ui.divider(this));
+                if (!matches(it)) continue;
+                if (!first) card.addView(Ui.divider(this));
+                first = false;
+                String itemTags = it.optString("tags");
                 card.addView(Ui.menuRow(this, iconFor(it.optString("type")),
-                        it.optString("title"), preview(it), v -> {
+                        it.optString("title"),
+                        preview(it) + (itemTags.isEmpty() ? "" : " · #" + itemTags),
+                        v -> {
                             Ui.confirm(this, R.drawable.ic_trash,
                                     "Xoá mục này?", preview(it),
                                     R.drawable.ic_trash, "Xoá", true, () -> {
@@ -200,6 +300,14 @@ public class LibraryActivity extends Activity {
                                         render();
                                     });
                         }));
+                if (!itemTags.isEmpty()) {
+                    String firstTag = itemTags.split("[,;#]")[0].trim();
+                    if (!firstTag.isEmpty()) {
+                        card.addView(Ui.menuRow(this, R.drawable.ic_search,
+                                "Lọc theo thẻ #" + firstTag, null,
+                                v -> { tagFilter = firstTag; render(); }));
+                    }
+                }
             }
             body.addView(card);
         }

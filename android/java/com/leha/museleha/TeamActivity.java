@@ -43,6 +43,9 @@ public class TeamActivity extends Activity {
     private static final int REQ_INPUT_FILES = 7101;
 
     private int screen = SCREEN_LIST;
+    private int teamTargetSlot = 0; // 0 = tất cả Muse
+    private boolean teamAutoRelay = true;
+    private String teamThread = "all";
     private long detailId;
     private TeamStore.Workflow draft;   // edit-screen working copy
     private boolean draftIsNew;
@@ -119,6 +122,7 @@ public class TeamActivity extends Activity {
     private String signature() {
         StringBuilder sb = new StringBuilder();
         sb.append(screen).append('|').append(detailId);
+        sb.append('|').append(TeamChatStore.load(this).size());
         for (TeamStore.Workflow wf : TeamStore.loadAll(this)) {
             sb.append('|').append(wf.id).append(':').append(wf.status)
                     .append(':').append(wf.currentStep).append(':')
@@ -277,6 +281,7 @@ public class TeamActivity extends Activity {
         intro.setPadding(Ui.dp(this, 20), Ui.dp(this, 4), Ui.dp(this, 20), 0);
         intro.setLineSpacing(Ui.dp(this, 3), 1f);
         body.addView(intro);
+        renderCommonFrame(body);
         if (workflows.isEmpty()) {
             body.addView(Ui.emptyState(this, R.drawable.ic_users,
                     "Chưa có quy trình phối hợp",
@@ -316,6 +321,207 @@ public class TeamActivity extends Activity {
         noteText.setLineSpacing(Ui.dp(this, 3), 1f);
         note.addView(noteText);
         body.addView(note);
+    }
+
+    /** 1.8.9 one common frame: presence, threads, messages/product
+     *  cards with approval, composer with auto-relay toggle. */
+    private void renderCommonFrame(LinearLayout body) {
+        body.addView(Ui.groupTitle(this, R.drawable.ic_message,
+                "Khung trao đổi chung"));
+        // Presence: Bạn + every used Muse (warm = in open order).
+        LinearLayout presence = Ui.card(this);
+        StringBuilder pres = new StringBuilder("Bạn · Chủ đội");
+        java.util.List<Integer> warm = Store.openOrder(this);
+        for (Store.Account a : Store.loadAccounts(this)) {
+            if (!a.used()) continue;
+            pres.append("\n").append(a.displayName()).append(" · ")
+                    .append(warm.contains(a.slot)
+                            ? "Đang mở sẵn" : "Chưa mở");
+        }
+        TextView presText = Ui.label(this, pres.toString(), 13,
+                Ui.muted(this), false);
+        presText.setPadding(Ui.dp(this, 16), Ui.dp(this, 12),
+                Ui.dp(this, 16), Ui.dp(this, 12));
+        presText.setLineSpacing(Ui.dp(this, 4), 1f);
+        presence.addView(presText);
+        body.addView(presence);
+
+        java.util.List<TeamChatStore.Message> messages =
+                TeamChatStore.load(this);
+        // Thread filter chips: Tất cả / Trao đổi chung / workflows.
+        LinearLayout chips = new LinearLayout(this);
+        chips.setOrientation(LinearLayout.HORIZONTAL);
+        chips.setPadding(Ui.dp(this, 16), Ui.dp(this, 8),
+                Ui.dp(this, 16), Ui.dp(this, 2));
+        String[][] chipDefs = {{"all", "Tất cả"},
+                {"direct", "Trao đổi chung"}};
+        for (String[] def : chipDefs) {
+            final String key = def[0];
+            View b = Ui.iconLabelButton(this, R.drawable.ic_message,
+                    def[1], key.equals(teamThread), false,
+                    v -> { teamThread = key; render(); });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, Ui.dp(this, 42), 1f);
+            if (!"all".equals(key)) lp.setMargins(Ui.dp(this, 8), 0, 0, 0);
+            chips.addView(b, lp);
+        }
+        body.addView(chips);
+
+        LinearLayout feed = Ui.card(this);
+        int shown = 0;
+        for (TeamChatStore.Message m : messages) {
+            if (!"all".equals(teamThread)
+                    && !teamThread.equals(m.threadId)) continue;
+            shown++;
+            if (shown > 1) feed.addView(Ui.divider(this));
+            String status = "awaiting-approval".equals(m.status)
+                    ? "Chờ duyệt" : "approved".equals(m.status)
+                    ? "Đã duyệt" : "rejected".equals(m.status)
+                    ? "Đã từ chối" : "failed".equals(m.status)
+                    ? "Chưa gửi được" : "Đã chuyển tiếp";
+            String sub = (m.toLabel.isEmpty() ? "" : "→ " + m.toLabel + " · ")
+                    + status
+                    + (m.detail.isEmpty() ? "" : " · " + m.detail)
+                    + (m.fileName.isEmpty() ? "" : " · " + m.fileName);
+            feed.addView(Ui.row(this,
+                    "product".equals(m.kind) ? R.drawable.ic_folder
+                            : R.drawable.ic_message,
+                    m.fromLabel + ": " + m.text, sub, null, null));
+            if ("awaiting-approval".equals(m.status)) {
+                final long mid = m.id;
+                feed.addView(Ui.menuRow(this, R.drawable.ic_check,
+                        "Duyệt & chuyển tiếp", null, v -> {
+                            boolean ok = true;
+                            for (String part : m.targets.split(",")) {
+                                if (part.trim().isEmpty()) continue;
+                                ok &= TeamChatStore.relay(this,
+                                        Integer.parseInt(part.trim()), m.text);
+                            }
+                            TeamChatStore.update(this, mid,
+                                    ok ? "approved" : "failed",
+                                    ok ? "Đã duyệt và chuyển tiếp"
+                                            : "Chưa gửi được");
+                            render();
+                        }));
+                feed.addView(Ui.menuRow(this, R.drawable.ic_x,
+                        "Từ chối", null, v -> {
+                            TeamChatStore.update(this, mid, "rejected",
+                                    "Đã từ chối");
+                            render();
+                        }));
+            }
+        }
+        if (shown == 0) {
+            TextView empty = Ui.label(this,
+                    "Chưa có trao đổi nào. Nhắn ở ô dưới để giao việc cho cả đội.",
+                    13, Ui.muted(this), false);
+            empty.setPadding(Ui.dp(this, 16), Ui.dp(this, 12),
+                    Ui.dp(this, 16), Ui.dp(this, 12));
+            feed.addView(empty);
+        }
+        body.addView(feed);
+
+        // Composer: target, auto-relay, message, send.
+        LinearLayout composer = Ui.card(this);
+        java.util.List<Store.Account> used = new ArrayList<>();
+        for (Store.Account a : Store.loadAccounts(this)) {
+            if (a.used()) used.add(a);
+        }
+        String targetLabel = teamTargetSlot == 0 ? "Tất cả Muse"
+                : accountName(teamTargetSlot);
+        composer.addView(Ui.row(this, R.drawable.ic_users, "Gửi tới",
+                targetLabel, Ui.valueChevron(this, targetLabel), v -> {
+                    String[] names = new String[used.size() + 1];
+                    int[] icons = new int[used.size() + 1];
+                    names[0] = "Tất cả Muse";
+                    icons[0] = R.drawable.ic_users;
+                    int sel = 0;
+                    for (int i = 0; i < used.size(); i++) {
+                        names[i + 1] = used.get(i).displayName();
+                        icons[i + 1] = R.drawable.ic_user;
+                        if (used.get(i).slot == teamTargetSlot) sel = i + 1;
+                    }
+                    Ui.choiceSheet(this, R.drawable.ic_users, "Gửi tới",
+                            names, icons, sel, which -> {
+                                teamTargetSlot = which == 0 ? 0
+                                        : used.get(which - 1).slot;
+                                render();
+                            });
+                }));
+        composer.addView(Ui.divider(this));
+        composer.addView(Ui.row(this, R.drawable.ic_send,
+                "Tự chuyển tiếp",
+                teamAutoRelay ? "Gửi thẳng vào ô soạn tin của Muse nhận"
+                        : "Đăng vào khung chung, chờ duyệt mới gửi",
+                Ui.toggle(this, teamAutoRelay,
+                        v -> { teamAutoRelay = v; render(); }), null));
+        EditText input = new EditText(this);
+        input.setHint("Nhắn chung cho cả đội / giao việc…");
+        input.setMinLines(2);
+        Ui.styleInput(this, input);
+        LinearLayout inputPad = new LinearLayout(this);
+        inputPad.setPadding(Ui.dp(this, 16), Ui.dp(this, 8),
+                Ui.dp(this, 16), Ui.dp(this, 4));
+        inputPad.addView(input, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        composer.addView(inputPad);
+        LinearLayout sendRow = new LinearLayout(this);
+        sendRow.setPadding(Ui.dp(this, 16), Ui.dp(this, 6),
+                Ui.dp(this, 16), Ui.dp(this, 12));
+        sendRow.addView(Ui.iconLabelButton(this, R.drawable.ic_send,
+                "Gửi cho đội", true, false, v -> {
+                    String text = input.getText().toString().trim();
+                    if (text.isEmpty()) {
+                        toast("Nhập nội dung trước");
+                        return;
+                    }
+                    java.util.List<Integer> targets = new ArrayList<>();
+                    StringBuilder toLabel = new StringBuilder();
+                    if (teamTargetSlot == 0) {
+                        for (Store.Account a : used) {
+                            targets.add(a.slot);
+                            if (toLabel.length() > 0) toLabel.append(", ");
+                            toLabel.append(a.displayName());
+                        }
+                    } else {
+                        targets.add(teamTargetSlot);
+                        toLabel.append(accountName(teamTargetSlot));
+                    }
+                    if (targets.isEmpty()) {
+                        toast("Chưa có tài khoản Muse nào");
+                        return;
+                    }
+                    TeamChatStore.Message m = new TeamChatStore.Message();
+                    m.text = text;
+                    m.toLabel = toLabel.toString();
+                    StringBuilder tg = new StringBuilder();
+                    for (int slot : targets) {
+                        if (tg.length() > 0) tg.append(",");
+                        tg.append(slot);
+                    }
+                    m.targets = tg.toString();
+                    if (!teamAutoRelay) {
+                        m.status = "awaiting-approval";
+                        m.detail = "Chờ duyệt trước khi chuyển tiếp";
+                        TeamChatStore.add(this, m);
+                        toast("Đã đăng vào khung chung, chờ duyệt");
+                    } else {
+                        boolean ok = true;
+                        for (int slot : targets) {
+                            ok &= TeamChatStore.relay(this, slot, text);
+                        }
+                        m.status = ok ? "sent" : "failed";
+                        m.detail = ok ? "Đã chuyển tiếp"
+                                : "Một số Muse chưa nhận được";
+                        TeamChatStore.add(this, m);
+                        toast(ok ? "Đã gửi cho đội"
+                                : "Một số Muse chưa nhận được");
+                    }
+                    render();
+                }), new LinearLayout.LayoutParams(0, Ui.dp(this, 50), 1f));
+        composer.addView(sendRow);
+        body.addView(composer);
     }
 
     private View workflowCard(TeamStore.Workflow wf) {

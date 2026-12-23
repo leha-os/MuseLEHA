@@ -226,6 +226,17 @@ public class MainActivity extends Activity {
         return bar;
     }
 
+    private void themePicker() {
+        String[] names = {"Hệ thống", "Sáng", "Tối", "Mono", "Warm", "Midnight"};
+        String[] modes = {"system", "light", "dark", "mono", "warm", "midnight"};
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Kiểu giao diện")
+                .setItems(names, (d, i) -> {
+                    Ui.setThemeMode(this, modes[i]);
+                    recreate();
+                }).show();
+    }
+
     private void showSettings() {
         showShell("Cài đặt chung");
         ScrollView scroll = new ScrollView(this);
@@ -243,6 +254,11 @@ public class MainActivity extends Activity {
                     Ui.toggleTheme(this);
                     recreate();
                 }), null));
+        display.addView(Ui.divider(this));
+        display.addView(Ui.row(this, R.drawable.ic_star, "Kiểu giao diện",
+                "Mono · Warm · Midnight · Sáng · Tối",
+                Ui.valueChevron(this, Ui.themeName(this)),
+                v -> themePicker()));
         content.addView(display);
 
         content.addView(Ui.groupTitle(this, R.drawable.ic_users, "Tự động"));
@@ -394,7 +410,7 @@ public class MainActivity extends Activity {
         content.addView(Ui.groupTitle(this, R.drawable.ic_info, "Ứng dụng"));
         LinearLayout app = Ui.card(this);
         app.addView(Ui.row(this, R.drawable.ic_info, "Giới thiệu", null,
-                Ui.valueChevron(this, "1.8.7"), v -> showAbout()));
+                Ui.valueChevron(this, "1.8.9"), v -> showAbout()));
         content.addView(app);
 
         scroll.addView(content);
@@ -579,7 +595,7 @@ public class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER_HORIZONTAL);
         box.addView(Ui.logo(this, 56));
-        TextView name = Ui.label(this, "MuseLEHA 1.8.7", 17,
+        TextView name = Ui.label(this, "MuseLEHA 1.8.9", 17,
                 Ui.text(this), true);
         name.setGravity(Gravity.CENTER);
         name.setPadding(0, Ui.dp(this, 10), 0, 0);

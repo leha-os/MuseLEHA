@@ -121,6 +121,27 @@ function normalizeRequestHeaders(headers, chromeVersion, platform) {
   return { ...out, ...forced };
 }
 
+// Permissions a sign-in / meeting page legitimately needs. Granted
+// only on trusted auth/app hosts (Google/Gemini/Gmail, Muse, Meta,
+// Microsoft, Apple, OpenAI, GitHub, ... or a generic auth subdomain),
+// never blanket-granted to arbitrary pages. WebAuthn/passkey names
+// cover Chromium's publickey-credentials-* permission strings.
+const TRUSTED_PERMISSIONS = new Set([
+  'media', 'geolocation', 'notifications', 'fullscreen', 'pointerLock',
+  'clipboard-read', 'clipboard-sanitized-write', 'display-capture',
+  'publickey-credentials-get', 'publickey-credentials-create',
+  'webauthn', 'midi', 'midiSysex', 'hid', 'usb', 'serial',
+]);
+const SAFE_PERMISSIONS = new Set(['fullscreen', 'clipboard-sanitized-write']);
+function permissionAllowed(permission, url) {
+  const perm = String(permission || '');
+  let u;
+  try { u = new URL(String(url || '')); } catch (_) { return false; }
+  if (u.protocol !== 'https:') return false;
+  if (isAuthHost(u.hostname)) return TRUSTED_PERMISSIONS.has(perm);
+  return SAFE_PERMISSIONS.has(perm);
+}
+
 const THEME_NAMES = ['mono', 'warm', 'midnight'];
 const THEME_MODES = ['light', 'dark', 'system'];
 const normalizeThemeName = (v) => (THEME_NAMES.includes(v) ? v : 'mono');
@@ -129,5 +150,6 @@ const normalizeThemeMode = (v) => (THEME_MODES.includes(v) ? v : 'system');
 module.exports = {
   AUTH_SUFFIXES, hostOf, isAuthHost, relatedHosts, popupDecision,
   chromeMajor, cleanUA, clientHintHeaders, normalizeRequestHeaders,
+  TRUSTED_PERMISSIONS, permissionAllowed,
   THEME_NAMES, THEME_MODES, normalizeThemeName, normalizeThemeMode,
 };

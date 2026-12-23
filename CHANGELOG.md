@@ -6,6 +6,56 @@ versioning for the Android app (`android/version.properties`).
 
 <!-- CHANGELOG:INSERT -->
 
+## [1.8.10] - 2026-12-23
+
+Android only (versionCode 20, install-over). Background downloads with a
+non-blocking progress chip + notification (no modal), Google Drive
+confirm/virus-scan interstitial handling with account cookies, automatic
+retry queue, original filename preserved, APK opens the system installer
+after download.
+
+## [1.8.9] - 2026-12-23
+
+Android (versionCode 19, install-over) + Desktop.
+
+### Fixed
+- Reload no longer blanks the main page: clicking reload or
+  Ctrl+R only reloads the visible page. Account, top tabs and
+  active tab are preserved by an invariant in main + renderer
+  (created accounts => activeSlot is never 0, tab strip never
+  hidden, Add-account empty state never shown), with a regression
+  test simulating the reload state push that reset activeSlot.
+  Failed loads retry with backoff, renderer crashes recreate the
+  view, and a visible error card offers reload/home.
+- State restore: atomic config writes with .bak snapshot and
+  recovery (main -> .bak -> .tmp) on Desktop and Android; account
+  lists are union-merged on recovery so accounts/tabs are never
+  lost to one truncated write. Active account/app persist.
+- Google/Gemini sign-in, deeper legitimate identity: popup on the
+  same session/partition with opener preserved, no native menu,
+  clean Chrome UA + client hints, Electron fingerprints removed
+  (navigator.webdriver=false, no window.process/require/module),
+  WebAuthn/passkey + media permissions for trusted auth origins.
+  Android gets a real same-profile popup window instead of
+  destroying the child. Honest limit: Google may still refuse
+  embedded-shell sign-in; system-browser fallback is offered and
+  that session does not transfer. No bypass is claimed.
+- Logo never clipped: padding + object-fit/FIT_CENTER everywhere,
+  smaller avatar circles/rings; left bars narrower, top tabs
+  shorter, avatars smaller and never clipped.
+
+### Added
+- Shared library redesign (Desktop + Android): logical tabs
+  Kiến thức / Phong cách / File with counts, search
+  (diacritic-insensitive on Desktop), tag filter, item cards and
+  a clear approval queue with diff summary before sync.
+- Team one common frame (Desktop + Android): user + every
+  Muse/app in a single chronological frame with presence/typing/
+  status, threads, product cards, image/file cards, auto-relay
+  into each target's composer (toggle; off = held for approval),
+  and explicit approve/reject. Held relay targets survive restart.
+
+
 ## [1.8.8] - 2026-12-23
 
 Desktop-only release (Android stays 1.8.7; platform-only fixes bump

@@ -48,6 +48,8 @@ contextBridge.exposeInMainWorld('api', {
   teamSendFile: (input) => ipcRenderer.invoke('team-send-file', input),
   teamConfirmSend: () => ipcRenderer.invoke('team-confirm-send'),
   teamSendPaths: (input) => ipcRenderer.invoke('team-send-paths', input),
+  teamChatDecide: (id, approve) => ipcRenderer.invoke('team-chat-decide', id, approve),
+  setActiveApp: (activeApp) => ipcRenderer.invoke('set-active-app', activeApp),
   libraryPropose: (input) => ipcRenderer.invoke('library-propose', input),
   libraryDecide: (id, approve) => ipcRenderer.invoke('library-decide', id, approve),
   libraryRollback: (version) => ipcRenderer.invoke('library-rollback', version),

@@ -252,13 +252,49 @@ public final class Downloader {
                                  String userAgent, String contentDisposition,
                                  String expected, String referer,
                                  Listener listener) {
+        // Retry queue: transient failures retry in background (2s/6s),
+        // user is never blocked by a modal; final failure notifies with
+        // a manual retry action.
+        for (int attempt = 1; ; attempt++) {
+            try {
+                downloadOnce(ctx, slot, account, url, suggested, mimeType,
+                        userAgent, contentDisposition, expected, referer,
+                        listener);
+                return;
+            } catch (Retryable e) {
+                if (attempt >= 3) {
+                    Runnable retry = () -> POOL.execute(() -> download(ctx,
+                            slot, account, url, suggested, mimeType,
+                            userAgent, contentDisposition, expected, referer,
+                            listener));
+                    finishError(ctx, slot, account, expected, e, retry,
+                            listener);
+                    return;
+                }
+                try { Thread.sleep(attempt == 1 ? 2000 : 6000); }
+                catch (InterruptedException ie) { return; }
+            }
+        }
+    }
+
+    private static final class Retryable extends Exception {
+        Retryable(String m) { super(m); }
+    }
+
+    private static void downloadOnce(Context ctx, int slot,
+                                 Store.Account account,
+                                 String url, String suggested, String mimeType,
+                                 String userAgent, String contentDisposition,
+                                 String expected, String referer,
+                                 Listener listener) throws Retryable {
         String folder = sanitize(account.displayName(), "Muse " + slot);
         HttpURLConnection conn = null;
         Uri mediaUri = null;
         File legacyFile = null;
         try {
-            String current = url;
-            for (int hop = 0; hop <= 8; hop++) {
+            String current = DriveLinks.directDownloadUrl(url);
+            java.util.Map<String, String> jar = new java.util.LinkedHashMap<>();
+            for (int hop = 0; hop <= 10; hop++) {
                 conn = (HttpURLConnection) new URL(current).openConnection();
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(20000);
@@ -269,8 +305,55 @@ public final class Downloader {
                     conn.setRequestProperty("Referer", referer);
                 }
                 String cookie = CookieManager.getInstance().getCookie(current);
-                if (cookie != null) conn.setRequestProperty("Cookie", cookie);
+                StringBuilder ck = new StringBuilder();
+                if (cookie != null) ck.append(cookie);
+                for (java.util.Map.Entry<String, String> e : jar.entrySet()) {
+                    if (ck.length() > 0) ck.append("; ");
+                    ck.append(e.getKey()).append('=').append(e.getValue());
+                }
+                if (ck.length() > 0) {
+                    conn.setRequestProperty("Cookie", ck.toString());
+                }
                 int code = conn.getResponseCode();
+                for (java.util.Map.Entry<String, java.util.List<String>> h
+                        : conn.getHeaderFields().entrySet()) {
+                    if (h.getKey() != null
+                            && h.getKey().equalsIgnoreCase("Set-Cookie")) {
+                        for (String v : h.getValue()) {
+                            String pair = v.split(";", 2)[0];
+                            int eqi = pair.indexOf('=');
+                            if (eqi > 0) jar.put(pair.substring(0, eqi).trim(),
+                                    pair.substring(eqi + 1).trim());
+                            try {
+                                CookieManager.getInstance()
+                                        .setCookie(current, v);
+                            } catch (Exception ignored) {}
+                        }
+                    }
+                }
+                String ct0 = conn.getContentType();
+                if (code >= 200 && code < 300 && ct0 != null
+                        && ct0.contains("text/html")
+                        && DriveLinks.isDriveUrl(current)) {
+                    String html;
+                    try (InputStream in = conn.getInputStream()) {
+                        java.io.ByteArrayOutputStream bos =
+                                new java.io.ByteArrayOutputStream();
+                        byte[] b = new byte[8192]; int r;
+                        while ((r = in.read(b)) > 0 && bos.size() < 1048576) {
+                            bos.write(b, 0, r);
+                        }
+                        html = bos.toString("UTF-8");
+                    }
+                    String next = DriveLinks.confirmUrlFromHtml(html, current);
+                    conn.disconnect(); conn = null;
+                    if (next == null || next.equals(current)) {
+                        throw new Retryable("Google Drive chưa trả tệp "
+                                + "(trang xác nhận/đăng nhập), sẽ thử lại");
+                    }
+                    current = next;
+                    continue;
+                }
                 if (code >= 300 && code < 400) {
                     String loc = conn.getHeaderField("Location");
                     conn.disconnect();
@@ -355,16 +438,17 @@ public final class Downloader {
             legacyFile = null;
             finishOk(ctx, slot, account, folder, name, mediaUri,
                     mediaMime(contentType, name), listener);
+        } catch (Retryable e) {
+            if (legacyFile != null) legacyFile.delete();
+            throw e;
         } catch (Exception e) {
             if (mediaUri != null) {
                 try { ctx.getContentResolver().delete(mediaUri, null, null); }
                 catch (Exception ignored) {}
             }
             if (legacyFile != null) legacyFile.delete();
-            Runnable retry = () -> POOL.execute(() -> download(ctx, slot,
-                    account, url, suggested, mimeType, userAgent,
-                    contentDisposition, expected, referer, listener));
-            finishError(ctx, slot, account, expected, e, retry, listener);
+            throw new Retryable(e.getMessage() == null
+                    ? e.toString() : e.getMessage());
         } finally {
             if (conn != null) conn.disconnect();
         }
