@@ -50,7 +50,7 @@ function matches(el, sel) {
   return false;
 }
 
-function runScenario(build) {
+function runScenario(build, advanceMs) {
   const root = new El('HTML');
   const body = root.append(new El('BODY'));
   const logs = { approve: [], payment: [], download: [] };
@@ -69,14 +69,24 @@ function runScenario(build) {
   const timers = [];
   const realSetTimeout = setTimeout;
   global.setTimeout = (fn, ms) => { timers.push(fn); return timers.length; };
-  global.setInterval = () => 0;
+  const intervals = [];
+  global.setInterval = fn => { intervals.push(fn); return intervals.length; };
   const api = build(body);
+  // Virtual clock: approve retries are throttled to one per 1500ms of
+  // real time, so advance Date.now per timer round or the retry
+  // scenario can only ever click once.
+  const realNow = Date.now;
+  let virtualNow = realNow();
+  Date.now = () => virtualNow;
   eval(script);
   // Flush scheduled scans (250ms debounce, 900ms gone-check, 1500ms scan).
-  for (let round = 0; round < 6; round++) {
+  for (let round = 0; round < 12; round++) {
+    virtualNow += advanceMs || 0;
     const due = timers.splice(0, timers.length);
     due.forEach(fn => fn());
+    intervals.forEach(fn => fn()); // safety interval scan
   }
+  Date.now = realNow;
   global.setTimeout = realSetTimeout;
   return { logs, api, body };
 }
@@ -147,7 +157,7 @@ function dialog(body, text, buttons) {
     ref = dialog(body, 'Muse muốn gửi file?', [['Đồng ý tiếp tục']]);
     ref.btns[0].onClick = () => {}; // stays open
     return ref;
-  });
+  }, 800);
   eq('retry-clicks', true, ref.btns[0].clicks >= 2 && ref.btns[0].clicks <= 3);
   eq('box-restored-visible', '', ref.d.style.visibility);
 }

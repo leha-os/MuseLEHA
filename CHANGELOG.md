@@ -6,6 +6,25 @@ versioning for the Android app (`android/version.properties`).
 
 <!-- CHANGELOG:INSERT -->
 
+## [1.9.1] - 2026-12-24
+
+Android (versionCode 28, install-over) + Desktop, shared version.
+Token percent now reads in the background: the shell calls the same
+subscription counter the Settings -> General -> Usage dialog calls,
+inside each signed-in account page, with no Settings open, no
+navigation and no reload. The per-deploy action id is discovered
+from the page's own chunks and cached only after a successful read.
+Badge + ring update per account; unknown still shows --.
+
+## [1.9.0] - 2026-12-24
+
+Clean Muse-only rebuild from the 1.8.12 base line (five versions back), retaining later token/performance/download fixes. Desktop and Android: top Muse account tabs only, no left auxiliary sidebar, no other apps/connectors/library/cross-app team injection, compact menu, preserved Muse sessions/partitions/backup, warm tabs, manual reload only (no auto-reload loops), token badge+ring, back/reload, drag reorder. Repeated script-injection toasts removed.
+
+
+## [1.8.17] - 2026-12-23
+
+Desktop: fixed auto-reload loop — no automatic webview reload on load failure/crash/watchdog/popup close (manual reload card only), single-shot crash recovery with 2-minute circuit breaker, token scan active-account only every 5 minutes and skipped while loading/fresh, tab-title poll active tab every 10s, automation injection deduped/throttled and removed from in-page navigation/tab switch/token update/settings saves, background throttling off for warm views.
+
 ## [1.8.16] - 2026-12-23
 
 Desktop only. Token-percent badge fix: muse.ai shows usage only in

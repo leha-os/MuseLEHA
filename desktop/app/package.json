@@ -1,8 +1,8 @@
 {
  "name": "museleha-desktop",
  "productName": "MuseLEHA",
- "version": "1.8.16",
- "description": "MuseLEHA Desktop - unlimited Muse accounts and apps, shared connectors and team workflows on Windows",
+ "version": "1.9.0",
+ "description": "MuseLEHA Desktop - Muse accounts only, clean top tabs on Windows",
  "license": "Apache-2.0",
  "author": "Le Ha",
  "main": "main.js",

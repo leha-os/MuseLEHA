@@ -1,12 +1,18 @@
-# MuseLEHA 1.8.16 — mã nguồn (Android, chuyên Muse)
+# MuseLEHA 1.9.0 — mã nguồn (Android, chuyên Muse)
 
-Master UI: logo Muse + chữ MuseLEHA + tên tài khoản hiện tại trên đầu,
-nút **Đội Muse** ngay header (1 chạm mở tự order việc/phối hợp), hàng
-avatar tài khoản ngay dưới (chạm chuyển ngay, không load lại/giữ nháp).
-Mô hình đơn giản: **1 tài khoản = 1 Muse**, không thanh bên, không
-lưu chat riêng, không thanh gợi ý. Mọi nút/menu đều có icon vector + nhãn tiếng
-Việt, menu nhóm Trang/Tự động/Dữ liệu/Quản lý. Giao diện sáng/tối đổi
-tại chỗ không load lại trang. Font Be Vietnam Pro đóng gói sẵn (OFL).
+Master UI: chỉ một hàng tab tài khoản trên cùng (avatar logo Muse +
+tên từng Muse, vòng % token + nhãn % còn lại, nút **+ Thêm** cố định,
+**Quay lại**/**Tải lại**/Menu gọn bên phải) — không thanh bên trái,
+không thanh tiêu đề/app-name, không nút Đội Muse trên header (Đội
+Muse nằm trong Menu → Tự động). Chạm tab chuyển ngay không load
+lại/giữ nháp; nhấn giữ kéo thả đổi thứ tự tab (lưu bền). Trang không
+bao giờ tự tải lại (lỗi trang/renderer dừng/đóng popup đăng nhập chỉ
+hiện lựa chọn Tải lại thủ công). Link Google Drive chạm trong chat
+tải nền ngay (chip tiến trình + thông báo, không sheet che màn hình,
+giữ tên file gốc). Mô hình đơn giản: **1 tài khoản = 1 Muse**, không
+lưu chat riêng, không thanh gợi ý. Mọi nút/menu đều có icon vector +
+nhãn tiếng Việt, menu nhóm Trang/Tự động/Dữ liệu/Quản lý dạng lưới
+2 cột gọn. Giao diện sáng/tối đổi tại chỗ không load lại trang.
 Tối đa 15 tài khoản (15 tiến trình `:acc01`…`:acc15`, mỗi tài khoản thư
 mục WebView riêng); cài đè giữ nguyên đăng nhập/cài đặt/ghi chú/avatar/
 lịch. Dữ liệu cũ của tính năng đã bỏ được bỏ qua an toàn, không xoá
@@ -29,9 +35,9 @@ hình, cửa sổ riêng/PiP.
 JDK 17 tại `~/jdk`, Android SDK `~/Android/Sdk` (build-tools 35.0.0,
 platform android-34): `cd src && ./build.sh`. Keystore CN=Le Ha ở
 `../signing/` không bao giờ vào source zip. APK ở
-`../delivery/MuseLEHA-1.8.16.apk`.
+`../delivery/MuseLEHA-1.9.0.apk`.
 
-Package `com.leha.museleha`, versionName 1.8.16, versionCode 26,
+Package `com.leha.museleha`, versionName 1.9.0, versionCode 27,
 minSdk 26, targetSdk 34. by Le Ha
 
 **Xoá tài khoản**: nhấn giữ tab tài khoản hoặc Menu Quản lý > Quản lý

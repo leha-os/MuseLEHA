@@ -190,7 +190,7 @@ function buildPageScript(config) {
     try { name = extractChatName(); } catch (e) {}
     return { name: name, url: location.href, threadId: threadIdFromUrl() };
   };
-  setInterval(reportChatName, 1500);
+  setInterval(reportChatName, 15000);
   // Spellcheck permanently off: no red underlines in any composer.
   function killSpellcheck() {
     document.querySelectorAll('textarea, input, [contenteditable]').forEach(function (el) {
@@ -198,7 +198,7 @@ function buildPageScript(config) {
     });
     if (document.body) document.body.setAttribute('spellcheck', 'false');
   }
-  killSpellcheck(); setInterval(killSpellcheck, 2000);
+  killSpellcheck(); document.addEventListener('focusin', killSpellcheck, true);
   // Enter behaviour (1.8.7): enterToSend=true -> Enter sends,
   // Shift+Enter newline; false -> Enter newline, Shift+Enter sends.
   function isComposerEl(el) {

@@ -56,7 +56,7 @@ test('levels and label', () => {
 });
 
 test('page scripts are syntactically valid and scoped', () => {
-  for (const src of [TokenUsage.SCRIPT, TokenUsage.OBSERVER, TokenUsage.OPEN_USAGE_SCRIPT]) {
+  for (const src of [TokenUsage.SCRIPT, TokenUsage.FETCH_SCRIPT, TokenUsage.OBSERVER, TokenUsage.OPEN_USAGE_SCRIPT]) {
     assert.doesNotThrow(() => new Function('return ' + src));
   }
   assert.ok(TokenUsage.SCRIPT.includes('progressbar'));
@@ -67,4 +67,11 @@ test('page scripts are syntactically valid and scoped', () => {
   // Open-usage helper never clicks upgrade/manage/destructive items.
   assert.ok(!/upgrade|manage subscription|delete/i.test(
     TokenUsage.OPEN_USAGE_SCRIPT.replace(/never[^']*/gi, '')));
+});
+
+test('background fetch uses the Usage subscription action, no navigation', () => {
+  assert.ok(TokenUsage.FETCH_SCRIPT.includes('fetchSubscriptionAction'));
+  assert.ok(TokenUsage.FETCH_SCRIPT.includes('percentUsed'));
+  assert.ok(TokenUsage.FETCH_SCRIPT.includes('Next-Action'));
+  assert.ok(!/location\s*=|location\.href\s*=|\.reload\(/.test(TokenUsage.FETCH_SCRIPT));
 });

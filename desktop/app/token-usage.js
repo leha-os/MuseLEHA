@@ -381,5 +381,91 @@
     await sleep(400);
     return usageVisible() ? 'usage-visible' : 'settings-opened';
   } catch (e) { return 'error'; } })()`;
-  return { clamp, parseText, parseObject, level, label, SCRIPT, OBSERVER, OPEN_USAGE_SCRIPT };
+
+  /**
+   * Background fetch (1.9.1): call the same subscription server
+   * action the Settings -> General -> Usage dialog itself calls
+   * (fetchSubscriptionAction), from inside the signed-in page, so
+   * the percent updates without opening Settings, navigating, or
+   * reloading. The action id changes per deploy: cache it in
+   * localStorage only after a successful parse, rediscover it from
+   * the page's own static chunks on 400/404/409. Resolves remaining
+   * percent or -1. One in-flight request per page.
+   */
+  const FETCH_SCRIPT = `(async function(){try{
+    if (!/(^|\\.)muse\\.ai$/i.test(location.hostname)) return -1;
+    if (window.__muselehaUsageFetch) return window.__muselehaUsageFetch;
+    var run = (async function(){
+      function parseFlight(text){
+        var m = String(text||'').match(/\\\\?"percentUsed\\\\?"\\s*:\\s*(\\d{1,3}(?:\\.\\d+)?)/);
+        if (!m) return -1;
+        var used = parseFloat(m[1]);
+        if (!isFinite(used) || used < 0 || used > 100) return -1;
+        return Math.max(0, Math.min(100, Math.round(100 - used)));
+      }
+      async function postAction(id){
+        var res = await fetch('/', { method:'POST', credentials:'include',
+          headers:{ 'Next-Action': id, 'Content-Type':'text/plain;charset=UTF-8' },
+          body:'[{"includeAgreement":false}]' });
+        var text = await res.text();
+        return { status: res.status, pct: parseFlight(text) };
+      }
+      function actionIdIn(text){
+        var m = String(text||'').match(/createServerReference\\(\\s*["']([0-9a-f]{40,})["'][^)]{0,200}?["']fetchSubscriptionAction["']/);
+        return m ? m[1] : null;
+      }
+      async function discover(){
+        var urls = [], seen = {};
+        function add(u){ try{ u = new URL(u, location.href).href; }catch(e){ return; }
+          if (!/_next\\/static\\/(immutable\\/)?chunks\\/[^?#]+\\.js/.test(u)) return;
+          if (seen[u] || urls.length >= 192) return; seen[u]=1; urls.push(u); }
+        document.querySelectorAll('script[src]').forEach(function(s){ add(s.src); });
+        try { performance.getEntriesByType('resource').forEach(function(r){ add(r.name); }); } catch(e){}
+        if (urls.length < 20) {
+          try {
+            var html = await (await fetch('/', { credentials:'include' })).text();
+            var re = /_next\\/static\\/(?:immutable\\/)?chunks\\/[^"'\\\\\\s]+\\.js/g, mm;
+            while ((mm = re.exec(html)) !== null) add('/' + mm[0]);
+          } catch(e){}
+        }
+        for (var i = 0; i < urls.length; i += 8) {
+          var batch = urls.slice(i, i + 8);
+          var texts = await Promise.all(batch.map(function(u){
+            return fetch(u, { credentials:'omit', cache:'force-cache' })
+              .then(function(r){ return r.ok ? r.text() : ''; })
+              .catch(function(){ return ''; });
+          }));
+          for (var j = 0; j < texts.length; j++) {
+            var id = actionIdIn(texts[j]);
+            if (id) return id;
+          }
+        }
+        return null;
+      }
+      var cached = null;
+      try { cached = localStorage.getItem('museleha.subscriptionActionId'); } catch(e){}
+      if (cached && /^[0-9a-f]{40,}$/i.test(cached)) {
+        var first = await postAction(cached);
+        if (first.pct >= 0) return first.pct;
+        if ([400,404,409].indexOf(first.status) < 0) return -1;
+        try { localStorage.removeItem('museleha.subscriptionActionId'); } catch(e){}
+      }
+      var id = await discover();
+      if (!id) return -1;
+      var second = await postAction(id);
+      if (second.pct >= 0) {
+        try { localStorage.setItem('museleha.subscriptionActionId', id); } catch(e){}
+        return second.pct;
+      }
+      return -1;
+    })();
+    window.__muselehaUsageFetch = run.then(function(pct){
+      window.__muselehaUsageFetch = null;
+      if (pct >= 0) { window.__muselehaUsagePct = pct; window.__muselehaUsageAt = Date.now(); }
+      return pct;
+    }, function(){ window.__muselehaUsageFetch = null; return -1; });
+    return window.__muselehaUsageFetch;
+  } catch(e){ return -1; } })()`;
+
+  return { clamp, parseText, parseObject, level, label, SCRIPT, FETCH_SCRIPT, OBSERVER, OPEN_USAGE_SCRIPT };
 });

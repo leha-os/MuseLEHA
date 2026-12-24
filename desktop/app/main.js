@@ -583,10 +583,16 @@ function clearDraft(slot, tabId, urlOrPath, text) {
   if (a.draft && (!text || a.draft.text === text)) { a.draft = null; changed = true; }
   if (changed) saveConfig(true);
 }
-function injectAutomation(slot, targetWc) {
+const injectState = new Map();
+function injectAutomation(slot, targetWc, force) {
   const rec = views.get(slot);
   const wc = targetWc || (rec && rec.wc);
   if (!wc || wc.isDestroyed()) return;
+  const now = Date.now();
+  const prev = injectState.get(wc.id) || { at: 0, url: '' };
+  let url = ''; try { url = wc.getURL(); } catch (_) {}
+  if (!force && url === prev.url && now - prev.at < 30000) return;
+  injectState.set(wc.id, { at: now, url });
   const a = account(slot);
   const draft = draftFor(slot, wc);
   const script = buildPageScript({
@@ -802,6 +808,7 @@ function attachAppWebContents(msg, wc) {
 function attachWebContents(slot, wc) {
   setupSession(slot);
   wc.setUserAgent(cleanUA());
+  try { wc.setBackgroundThrottling(false); } catch (_) {}
   if (wc.__muselehaAttached) return;
   wc.__muselehaAttached = true;
   installPopupHandler(wc); // sign-in popups in-app, same partition
@@ -814,16 +821,17 @@ function attachWebContents(slot, wc) {
     }
   });
   wc.on('dom-ready', () => injectAutomation(slot, wc));
-  if (!wc.isLoading()) injectAutomation(slot, wc);
-  wc.on('did-navigate-in-page', (_e, url, isMainFrame) => {
-    if (isMainFrame) injectAutomation(slot, wc);
-  });
   wc.on('did-finish-load', () => injectAutomation(slot, wc));
   wc.on('render-process-gone', (_e, details) => {
-    if (details.reason !== 'clean-exit' && !wc.isDestroyed()) {
+    if (details.reason === 'clean-exit' || wc.isDestroyed()) return;
+    const now = Date.now();
+    if (wc.__muselehaCrashAt && now - wc.__muselehaCrashAt < 120000) return;
+    wc.__muselehaCrashAt = now;
+    setTimeout(() => {
+      if (wc.isDestroyed()) return;
       const a2 = account(slot);
       wc.loadURL(a2.lastUrl && /muse\.ai/i.test(a2.lastUrl) ? a2.lastUrl : HOME_URL).catch(() => {});
-    }
+    }, 1500);
   });
   wc.on('did-navigate', (_e, url) => {
     const a = account(slot);
@@ -833,7 +841,6 @@ function attachWebContents(slot, wc) {
   wc.on('did-start-loading', () => sendUi({ type: 'loading', slot, loading: true }));
   wc.on('did-stop-loading', () => {
     sendUi({ type: 'loading', slot, loading: false });
-    injectAutomation(slot, wc);
   });
   wc.on('page-title-updated', (_e, title) => sendUi({ type: 'title', slot, title }));
   wc.on('destroyed', () => {
@@ -1725,10 +1732,13 @@ function registerIpc() {
         a.settings.zoom = Math.min(200, Math.max(50, Math.round(Number(patch.settings.zoom) || 100)));
       }
     }
+    const tokenOnly = patch.tokenPercent !== undefined &&
+      Object.keys(patch).every((k) => k === 'tokenPercent' || k === 'tokenAt');
+    if (tokenOnly) { saveConfig(); return { ok: true }; }
     if (a.created && a.settings.keepAlive && !views.has(slot)) ensureViewForJob(slot).catch(() => {});
     enforceWarmLimit();
     saveConfig(true);
-    injectAutomation(slot);
+    if (patch.settings) injectAutomation(slot, null, true);
     pushState();
     buildTrayMenu();
     return { ok: true };
@@ -1837,7 +1847,6 @@ function registerIpc() {
     const wc = tabWc.get(slot + ':' + msg.tabId);
     if (wc && !wc.isDestroyed()) {
       views.set(slot, { wc, lastUsed: Date.now() });
-      injectAutomation(slot);
       sendUi({ type: 'nav-state', slot, url: wc.getURL(),
         canBack: wc.navigationHistory.canGoBack(),
         canForward: wc.navigationHistory.canGoForward() });
@@ -1891,7 +1900,7 @@ function registerIpc() {
     config.settings.enterToSend = config.settings.enterToSend !== false;
     saveConfig(true);
     // Apply Enter behaviour to every open account/app immediately.
-    for (const slot of views.keys()) injectAutomation(slot);
+    if (patch.enterToSend !== undefined) for (const slot of views.keys()) injectAutomation(slot, null, true);
     applyLoginItem();
     enforceWarmLimit();
     pushState();

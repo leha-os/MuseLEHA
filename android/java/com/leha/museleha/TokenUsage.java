@@ -148,4 +148,62 @@ public final class TokenUsage {
     public static String label(int pct) {
         return pct < 0 ? "--" : pct + "%";
     }
+
+    /**
+     * Background fetch (1.9.1): same subscription server action the
+     * Settings -> General -> Usage dialog calls, run inside the
+     * signed-in page. No navigation, no reload, no Settings open.
+     * WebView evaluateJavascript does not await promises, so
+     * FETCH_START_SCRIPT stores the result on
+     * window.__muselehaFetchPct (-2 = pending) and Java polls it.
+     */
+    public static final String FETCH_SCRIPT =
+            "(async function(){try{\n    if (!/(^|\\.)muse\\.ai$/i.test(location.hostname)) return -1;\n    if (windo"
+            + "w.__muselehaUsageFetch) return window.__muselehaUsageFetch;\n    var run = (async function(){\n      f"
+            + "unction parseFlight(text){\n        var m = String(text||'').match(/\\\\?\"percentUsed\\\\?\"\\s*:\\s*(\\d{1,3"
+            + "}(?:\\.\\d+)?)/);\n        if (!m) return -1;\n        var used = parseFloat(m[1]);\n        if (!isFinit"
+            + "e(used) || used < 0 || used > 100) return -1;\n        return Math.max(0, Math.min(100, Math.round(10"
+            + "0 - used)));\n      }\n      async function postAction(id){\n        var res = await fetch('/', { metho"
+            + "d:'POST', credentials:'include',\n          headers:{ 'Next-Action': id, 'Content-Type':'text/plain;c"
+            + "harset=UTF-8' },\n          body:'[{\"includeAgreement\":false}]' });\n        var text = await res.text"
+            + "();\n        return { status: res.status, pct: parseFlight(text) };\n      }\n      function actionIdIn"
+            + "(text){\n        var m = String(text||'').match(/createServerReference\\(\\s*[\"']([0-9a-f]{40,})[\"'][^)"
+            + "]{0,200}?[\"']fetchSubscriptionAction[\"']/);\n        return m ? m[1] : null;\n      }\n      async func"
+            + "tion discover(){\n        var urls = [], seen = {};\n        function add(u){ try{ u = new URL(u, loca"
+            + "tion.href).href; }catch(e){ return; }\n          if (!/_next\\/static\\/(immutable\\/)?chunks\\/[^?#]+\\.j"
+            + "s/.test(u)) return;\n          if (seen[u] || urls.length >= 192) return; seen[u]=1; urls.push(u); }\n"
+            + "        document.querySelectorAll('script[src]').forEach(function(s){ add(s.src); });\n        try { "
+            + "performance.getEntriesByType('resource').forEach(function(r){ add(r.name); }); } catch(e){}\n        "
+            + "if (urls.length < 20) {\n          try {\n            var html = await (await fetch('/', { credentials"
+            + ":'include' })).text();\n            var re = /_next\\/static\\/(?:immutable\\/)?chunks\\/[^\"'\\\\\\s]+\\.js/g"
+            + ", mm;\n            while ((mm = re.exec(html)) !== null) add('/' + mm[0]);\n          } catch(e){}\n   "
+            + "     }\n        for (var i = 0; i < urls.length; i += 8) {\n          var batch = urls.slice(i, i + 8)"
+            + ";\n          var texts = await Promise.all(batch.map(function(u){\n            return fetch(u, { crede"
+            + "ntials:'omit', cache:'force-cache' })\n              .then(function(r){ return r.ok ? r.text() : ''; "
+            + "})\n              .catch(function(){ return ''; });\n          }));\n          for (var j = 0; j < text"
+            + "s.length; j++) {\n            var id = actionIdIn(texts[j]);\n            if (id) return id;\n         "
+            + " }\n        }\n        return null;\n      }\n      var cached = null;\n      try { cached = localStorage"
+            + ".getItem('museleha.subscriptionActionId'); } catch(e){}\n      if (cached && /^[0-9a-f]{40,}$/i.test("
+            + "cached)) {\n        var first = await postAction(cached);\n        if (first.pct >= 0) return first.pc"
+            + "t;\n        if ([400,404,409].indexOf(first.status) < 0) return -1;\n        try { localStorage.remove"
+            + "Item('museleha.subscriptionActionId'); } catch(e){}\n      }\n      var id = await discover();\n      i"
+            + "f (!id) return -1;\n      var second = await postAction(id);\n      if (second.pct >= 0) {\n        try"
+            + " { localStorage.setItem('museleha.subscriptionActionId', id); } catch(e){}\n        return second.pct"
+            + ";\n      }\n      return -1;\n    })();\n    window.__muselehaUsageFetch = run.then(function(pct){\n     "
+            + " window.__muselehaUsageFetch = null;\n      if (pct >= 0) { window.__muselehaUsagePct = pct; window._"
+            + "_muselehaUsageAt = Date.now(); }\n      return pct;\n    }, function(){ window.__muselehaUsageFetch = "
+            + "null; return -1; });\n    return window.__muselehaUsageFetch;\n  } catch(e){ return -1; } })()";
+
+    public static final String FETCH_START_SCRIPT =
+            "(function(){window.__muselehaFetchPct=-2;"
+            + "try{Promise.resolve("
+            + FETCH_SCRIPT
+            + ").then(function(p){window.__muselehaFetchPct=p;},"
+            + "function(){window.__muselehaFetchPct=-1;});}"
+            + "catch(e){window.__muselehaFetchPct=-1;}"
+            + "return -2;})()";
+
+    public static final String FETCH_POLL_SCRIPT =
+            "(function(){return typeof window.__muselehaFetchPct==='number'"
+            + "?window.__muselehaFetchPct:-1;})()";
 }

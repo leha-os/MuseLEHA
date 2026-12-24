@@ -71,7 +71,7 @@ function avatarHtml(a, id) {
    shown with its update time; unknown shows --. Manual fallback:
    right-click account -> Làm mới % token / Mở Usage. */
 let tokenScanBusy = false;
-async function scanTokenUsage(onlySlot) {
+async function scanTokenUsage(onlySlot, force) {
   if (!state) return {};
   if (tokenScanBusy) return {};
   tokenScanBusy = true;
@@ -85,11 +85,14 @@ async function scanTokenUsage(onlySlot) {
       // even when it returned unknown.)
       const ordered = [...ts.tabs].sort((x, y) =>
         (y.id === ts.activeId) - (x.id === ts.activeId));
-      for (const tab of ordered) {
+      if (!force && a.tokenAt && Date.now() - a.tokenAt < 240000 && a.tokenPercent >= 0) continue;
+      for (const tab of ordered.slice(0, 1)) {
         const wv = webviews.get(a.slot + ':' + tab.id);
         if (!wv || !wv.executeJavaScript) continue;
+        try { if (wv.isLoading && wv.isLoading()) continue; } catch (_) {}
         try {
-          const pct = await wv.executeJavaScript(TokenUsage.SCRIPT);
+          let pct = await wv.executeJavaScript(TokenUsage.FETCH_SCRIPT);
+          if (pct == null || Number(pct) < 0) pct = await wv.executeJavaScript(TokenUsage.SCRIPT);
           if (pct != null && Number(pct) >= 0) {
             found[a.slot] = Math.round(Number(pct));
             const changed = found[a.slot] !== a.tokenPercent;
@@ -111,7 +114,7 @@ function scheduleTokenScan(slot, delay) {
   clearTimeout(tokenScanTimers.get(slot));
   tokenScanTimers.set(slot, setTimeout(() => scanTokenUsage(slot), delay || 1500));
 }
-setInterval(() => { if (!document.hidden) scanTokenUsage(0); }, 60000);
+setInterval(() => { if (!document.hidden && state && state.activeSlot) scanTokenUsage(state.activeSlot); }, 300000);
 /* Manual refresh / open-Usage fallback for one account. */
 async function refreshTokenUsage(slot, openUsage) {
   const a = accBySlot(slot);
@@ -120,14 +123,14 @@ async function refreshTokenUsage(slot, openUsage) {
     window.api.openAccount(slot);
     await new Promise((r) => setTimeout(r, 1600));
   }
-  let found = await scanTokenUsage(slot);
+  let found = await scanTokenUsage(slot, true);
   if (found[slot] == null && openUsage) {
     const ts = tabsOf(slot);
     const wv = webviews.get(slot + ':' + ts.activeId);
     if (wv && wv.executeJavaScript) {
       try { await wv.executeJavaScript(TokenUsage.OPEN_USAGE_SCRIPT); } catch (_) {}
       await new Promise((r) => setTimeout(r, 600));
-      found = await scanTokenUsage(slot);
+      found = await scanTokenUsage(slot, true);
     }
   }
   if (found[slot] != null) {
@@ -191,7 +194,10 @@ async function refreshTokenUsage(slot, openUsage) {
   window.__hideTip = hide;
 })();
 
+const lastToast={msg:'',at:0};
 function toast(msg, isError) {
+  if(/chưa tiêm được script|Ứng dụng chưa mở/.test(String(msg))) return;
+  const now=Date.now(); if(msg===lastToast.msg && now-lastToast.at<30000) return; lastToast.msg=msg; lastToast.at=now;
   const el = document.createElement('div');
   el.className = 'toast' + (isError ? ' error' : '');
   el.textContent = msg;
@@ -287,33 +293,20 @@ function reloadActivePage(force) {
 }
 function watchWebviewLoad(wv, key, fallbackUrl, isActive) {
   wv.dataset.key = key;
-  const retry = (reason) => {
-    if (!wv.isConnected) return;
-    const n = (loadRetries.get(key) || 0) + 1;
-    loadRetries.set(key, n);
-    if (n <= 3) {
-      setTimeout(() => {
-        if (!wv.isConnected) return;
-        try {
-          const url = wv.getURL && wv.getURL();
-          if (!url || url === 'about:blank') wv.src = fallbackUrl;
-          else wv.reload();
-        } catch (_) {}
-      }, [800, 2500, 6000][n - 1]);
-    } else if (isActive()) {
-      showWebviewError(reason +
-        ' Đã thử tải lại 3 lần. Tài khoản và tab vẫn được giữ nguyên.');
-    }
-  };
+  // 1.8.17: NEVER auto-reload. Failures/crashes only surface a
+  // manual reload card on the active view; main-process crash
+  // recovery is single-shot with a circuit breaker. The old
+  // retry x3 + crash reload + watchdog stacked with main-process
+  // recovery into a visible reload loop.
   wv.addEventListener('did-fail-load', (e) => {
-    // -3 = aborted (user/navigation superseded it): not an error.
     if (!e.isMainFrame || e.errorCode === -3) return;
-    retry('Lỗi tải trang (' + (e.errorDescription || e.errorCode) + ').');
+    if (isActive()) showWebviewError('Lỗi tải trang (' +
+      (e.errorDescription || e.errorCode) + '). Bấm Tải lại trang khi sẵn sàng.');
   });
   const crashed = () => {
-    if (!wv.isConnected) return;
-    loadRetries.delete(key);
-    try { wv.reload(); } catch (_) { retry('Trang bị treo/đã khởi động lại.'); }
+    if (wv.isConnected && isActive()) {
+      showWebviewError('Trang bị treo/đã khởi động lại. Bấm Tải lại trang để khôi phục.');
+    }
   };
   wv.addEventListener('crashed', crashed);
   wv.addEventListener('render-process-gone', crashed);
@@ -321,15 +314,6 @@ function watchWebviewLoad(wv, key, fallbackUrl, isActive) {
     loadRetries.delete(key);
     if (isActive()) hideWebviewError();
   });
-  // Watchdog: an active view that never becomes ready is retried
-  // once, then surfaced with a reload button instead of blank.
-  setTimeout(() => {
-    if (!wv.isConnected || !isActive()) return;
-    let ready = false;
-    try { ready = !!(wv.getURL && wv.getURL() &&
-      wv.getURL() !== 'about:blank'); } catch (_) {}
-    if (!ready && !loadRetries.get(key)) retry('Trang tải quá lâu.');
-  }, 20000);
 }
 
 /* ---- Account <webview> manager (1.8.2 DOM layout) ----
@@ -497,7 +481,7 @@ function ensureTabWebview(slot, tab) {
     extractTabName(slot, tab, wv);
     // Usage counter loads with the signed-in page; give it a moment,
     // then read the badge value (observer cache or Settings dialog).
-    scheduleTokenScan(slot, 2500);
+    scheduleTokenScan(slot, 10000);
   });
   $('#webviews').appendChild(wv);
   webviews.set(key, wv);
@@ -1947,20 +1931,15 @@ function panelMenu(body, acc) {
   const gateJobs = state.jobs.filter((j) => j.gate === 'ha').length;
   body.innerHTML = `
     <div class="group"><div class="group-title">Trang</div>
-      ${menuRow('grid', 'Bảng điều khiển', 'Tổng quan tài khoản · kết nối · Đội Muse', 'm-dashboard')}
+      ${menuRow('grid', 'Bảng điều khiển', 'Tổng quan tài khoản Muse', 'm-dashboard')}
       ${menuRow('external', 'Mở bằng trình duyệt', '', 'm-browser')}
     </div>
     <div class="group"><div class="group-title">Kết nối</div>
-      ${menuRow('plug', 'Kết nối', (state.connectors || []).length + ' dịch vụ dùng chung' +
-        (pending ? ' · ' + pending + ' yêu cầu chờ duyệt' : ''), 'm-connectors')}
-      ${menuRow('book', 'Thư viện chung', 'Kiến thức · phong cách · file dùng chung', 'm-library')}
-      ${menuRow('users', 'Đội Muse phối hợp', (state.workflows || []).length + ' quy trình' +
-        (gateJobs ? ' · ' + gateJobs + ' bước Chốt chờ duyệt' : ''), 'm-team')}
     </div>
     <div class="group"><div class="group-title">Tự động</div>
       ${menuRow('clock', 'Lịch gửi việc', acc ? acc.name : '', 'm-jobs')}
       ${menuRow('shield', 'Tự tải file · Tự duyệt', acc ? acc.name : '', 'm-acc-settings')}
-      ${menuRow('list', 'Nhật ký', 'Tự duyệt · Tải file · Gửi việc · Đội Muse', 'm-logs')}
+      ${menuRow('list', 'Nhật ký', 'Tự duyệt · Tải file · Gửi việc', 'm-logs')}
     </div>
     <div class="group"><div class="group-title">Dữ liệu</div>
       ${menuRow('download', 'File đã tải', 'Downloads/MuseLEHA', 'm-downloads')}
@@ -1974,9 +1953,6 @@ function panelMenu(body, acc) {
     </div>`;
   const on = (id, fn) => { const el = body.querySelector('#' + id); if (el) el.onclick = fn; };
   on('m-browser', () => window.api.nav('open-browser'));
-  on('m-connectors', () => setPanel('connectors'));
-  on('m-team', () => setPanel('team'));
-  on('m-library', () => setPanel('library'));
   on('m-dashboard', () => setPanel('dashboard'));
   on('m-jobs', () => { if (acc) setPanel('jobs'); else toast('Hãy thêm tài khoản trước.', true); });
   on('m-acc-settings', () => {
@@ -3022,7 +2998,6 @@ function paletteItems() {
   const actions = [
     ['Bảng điều khiển', 'dashboard', () => setPanel('dashboard')],
     ['Kết nối', 'connectors', () => setPanel('connectors')],
-    ['Đội Muse phối hợp', 'team', () => setPanel('team')],
     ['Lịch gửi việc', 'jobs', () => setPanel('jobs')],
     ['File đã tải', 'downloads', () => setPanel('downloads')],
     ['Nhật ký', 'logs', () => setPanel('logs')],
@@ -3324,9 +3299,7 @@ window.api.onEvent((ev) => {
     const wv = currentWebview();
     try {
       const url = wv && wv.getURL && wv.getURL();
-      if (url && /accounts\.google\.com|login|signin|auth/i.test(url)) {
-        setTimeout(() => reloadActivePage(false), 600);
-      }
+      // No auto-reload after popup close (1.8.17): user reloads manually.
     } catch (_) {}
   }
   else if (ev.type === 'team-message') {
@@ -3351,7 +3324,7 @@ window.api.onEvent((ev) => {
       window.api.openAccount(fixed.activeSlot);
     }
     applyAppearance(); renderStrip(); renderTabs(); syncWebviews();
-    renderPanel();
+    if (activePanel !== 'closed') renderPanel();
   }
   else if (ev.type === 'reload-request') reloadActivePage(false);
   else if (ev.type === 'nav-state' && state && ev.slot === state.activeSlot) {
@@ -3377,42 +3350,14 @@ $('#tab-add').onclick = () => newTab();
 // Poll EVERY account/app webview (hidden/background included) so tab
 // names follow the conversation name everywhere, not only the
 // account currently on screen. Custom rename always wins.
-let tabPollTick = 0;
 setInterval(() => {
-  if (!state || document.hidden) return;
-  tabPollTick++;
-  // Active account every tick; background staggered 1-in-4 ticks
-  // (10s) instead of scanning every warm webview every 2.5s.
-  const bgSlice = tabPollTick % 4;
-  let bgIndex = 0;
-  for (const a of state.accounts || []) {
-    if (!a.created) continue;
-    const isActive = !activeApp && a.slot === state.activeSlot;
-    if (!isActive && (bgIndex++ % 4) !== bgSlice) continue;
-    for (const tab of tabsOf(a.slot).tabs) {
-      const wv = webviews.get(a.slot + ':' + tab.id);
-      if (wv) extractTabName(a.slot, tab, wv);
-    }
-  }
-  if (tabPollTick % 4 !== 0) return;
-  for (const app of state.apps || []) {
-    for (const acc of app.accounts || []) {
-      for (const tab of appTabsOf(app, acc).tabs) {
-        const wv = appWebviews.get(app.id + ':' + acc.id + ':' + tab.id);
-        if (wv && wv.executeJavaScript) {
-          wv.executeJavaScript(EXTRACT_NAME_JS).then((name) => {
-            const clean = TabTitle.chatName(name, app.name) || TabTitle.cleanName(name);
-            if (clean && clean !== tab.autoTitle) {
-              tab.autoTitle = clean;
-              if (activeApp && activeApp.appId === app.id) renderTabs();
-              persistAppTabs(app, acc);
-            }
-          }).catch(() => {});
-        }
-      }
-    }
-  }
-}, 2500);
+  if (!state || document.hidden || activeApp || !state.activeSlot) return;
+  const slot = state.activeSlot;
+  const ts = tabsOf(slot);
+  const tab = ts.tabs.find((t) => t.id === ts.activeId);
+  const wv = tab && webviews.get(slot + ':' + tab.id);
+  if (wv) { try { if (!wv.isLoading()) extractTabName(slot, tab, wv); } catch (_) {} }
+}, 10000);
 // Spellcheck permanently off in the shell UI too.
 (function noSpellcheck() {
   const kill = () => document.querySelectorAll('textarea, input, [contenteditable]')
@@ -3435,11 +3380,7 @@ snapQuery.addEventListener('change', applySnap);
 applySnap();
 window.api.getState().then((s) => {
   state = s; applyAppearance();
-  if (s.activeApp && s.activeApp.appId &&
-      (s.apps || []).some((a) => a.id === s.activeApp.appId)) {
-    activeApp = { appId: s.activeApp.appId,
-      accountId: s.activeApp.accountId };
-  }
+  activeApp = null;
   renderStrip(); syncWebviews();
   setTimeout(() => scanTokenUsage(0), 1800);
 });
@@ -3817,7 +3758,7 @@ window.api.getState().then((s) => {
 /* ---- 1.8.5: two-column left sidebar ----
  * Column 1: app rail (Muse, Gmail, Facebook, Zalo, ChatGPT, custom
  * apps, add app). Column 2: accounts of the selected app. */
-(function twoColumnSidebar() {
+(function twoColumnSidebar() { return; // Muse-only: no left auxiliary sidebar
   const sidebar = $('#sidebar');
   if (!sidebar || $('#app-rail')) return;
   const rail = document.createElement('div');

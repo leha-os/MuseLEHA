@@ -20,7 +20,7 @@ export PATH="$JAVA_HOME/bin:$PATH"
 ANDROID_SDK="${ANDROID_SDK:-$HOME/Android/Sdk}"
 BT="$ANDROID_SDK/build-tools/35.0.0"
 PLATFORM="$ANDROID_SDK/platforms/android-34/android.jar"
-VERSION_NAME="1.8.16"
+VERSION_NAME="1.9.0"
 APK_OUT="$DELIVERY_DIR/MuseLEHA-$VERSION_NAME.apk"
 
 mkdir -p "$SIGNING_DIR" "$BUILD_DIR" "$DELIVERY_DIR"

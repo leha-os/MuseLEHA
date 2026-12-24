@@ -32,9 +32,10 @@ function run(cmd, args, opts) {
   execFileSync(cmd, args, { cwd: ROOT, stdio: 'inherit', ...opts });
 }
 
-function builderArgs(args) {
-  const cli = path.join(ROOT, 'node_modules', 'electron-builder', 'out', 'cli', 'cli.js');
-  return [cli, ...args];
+function runBuilder(args, env) {
+  run(process.execPath,
+    [path.join(ROOT, 'node_modules', 'electron-builder', 'out', 'cli', 'cli.js'), ...args],
+    { env });
 }
 
 function brandExe(exePath) {
@@ -80,10 +81,10 @@ function main() {
   const env = { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: 'false' };
   delete env.ELECTRON_BUILDER_ALLOW_UNRESOLVED_DEPENDENCIES;
   if (process.platform === 'win32') {
-    run(process.execPath, builderArgs(['--win', 'nsis', 'zip', '--x64', '--publish', 'never']), { env });
+    runBuilder(['--win', 'nsis', 'zip', '--x64', '--publish', 'never'], env);
   } else {
-    run(process.execPath, builderArgs(['--win', 'zip', '--x64', '--publish', 'never',
-      '-c.win.signAndEditExecutable=false']), { env });
+    runBuilder(['--win', 'zip', '--x64', '--publish', 'never',
+      '-c.win.signAndEditExecutable=false'], env);
     brandExe(path.join(UNPACKED, 'MuseLEHA.exe'));
     // Portable zip with a top-level folder, rebuilt after branding.
     const folder = `MuseLEHA-${VERSION}-win64`;

@@ -83,7 +83,7 @@ public abstract class AccountActivity extends Activity {
     private FrameLayout contentBox;
     private FrameLayout popupBox;
     private WebView popupView;
-    private int loadRetries;
+    private boolean loadErrorShown;
     private LinearLayout panelBox;
     // 0 none, 1 jobs, 2 downloads, 3 log, 4 settings
     private int panelIndex = 0;
@@ -310,7 +310,7 @@ public abstract class AccountActivity extends Activity {
         item.setGravity(Gravity.CENTER_HORIZONTAL);
         item.setPadding(Ui.dp(this, 4), Ui.dp(this, 2), Ui.dp(this, 4), 0);
         item.setMinimumWidth(Ui.dp(this, compactWindow ? 50 : 56));
-        item.setClipToOutline(true);
+        item.setClipToOutline(false); item.setClipChildren(false); item.setClipToPadding(false);
         item.setBackground(Ui.boundedRipple(this,
                 Ui.accentSoft(this), 14));
         item.setClickable(true);
@@ -318,7 +318,7 @@ public abstract class AccountActivity extends Activity {
         item.setContentDescription("Thêm tài khoản");
 
         FrameLayout frame = new FrameLayout(this);
-        int frameSize = Ui.dp(this, compactWindow ? 36 : 40);
+        int frameSize = Ui.dp(this, compactWindow ? 42 : 46); frame.setClipChildren(false); frame.setClipToPadding(false);
         frame.setLayoutParams(new LinearLayout.LayoutParams(frameSize, frameSize));
         View ring = new View(this);
         ring.setBackground(Ui.ring(this, Ui.accent(this), 2));
@@ -454,22 +454,56 @@ public abstract class AccountActivity extends Activity {
                 return;
             }
             webView.evaluateJavascript(TokenUsage.SCRIPT, value -> {
-                int pct = -1;
-                try {
-                    Object v = new org.json.JSONTokener(value).nextValue();
-                    pct = v instanceof Number ? ((Number) v).intValue() : -1;
-                } catch (Exception ignored) {}
+                int pct = parseJsInt(value);
                 if (pct >= 0 && pct <= 100) {
-                    boolean changed = pct
-                            != Store.loadState(this, slot()).tokenPercent;
-                    Store.saveToken(this, slot(), pct);
-                    if (changed) rebuildStrip();
+                    saveTokenPct(pct);
+                    if (done != null) done.accept(pct);
+                    return;
                 }
-                if (done != null) done.accept(pct);
+                // Background fetch of the Usage counter (1.9.1): no
+                // Settings open, no navigation, no reload. Poll the
+                // async result for up to ~30s (chunk discovery on
+                // first run), then give up quietly.
+                if (webView == null) { if (done != null) done.accept(-1); return; }
+                webView.evaluateJavascript(TokenUsage.FETCH_START_SCRIPT,
+                        v -> pollFetchToken(20, done));
             });
         } catch (Exception e) {
             if (done != null) done.accept(-1);
         }
+    }
+
+
+    private int parseJsInt(String value) {
+        try {
+            Object v = new org.json.JSONTokener(value).nextValue();
+            return v instanceof Number ? ((Number) v).intValue() : -1;
+        } catch (Exception ignored) { return -1; }
+    }
+
+    private void saveTokenPct(int pct) {
+        boolean changed = pct != Store.loadState(this, slot()).tokenPercent;
+        Store.saveToken(this, slot(), pct);
+        if (changed) rebuildStrip();
+    }
+
+    private void pollFetchToken(int triesLeft,
+                                java.util.function.IntConsumer done) {
+        if (webView == null) { if (done != null) done.accept(-1); return; }
+        webView.postDelayed(() -> {
+            if (webView == null) { if (done != null) done.accept(-1); return; }
+            webView.evaluateJavascript(TokenUsage.FETCH_POLL_SCRIPT, value -> {
+                int pct = parseJsInt(value);
+                if (pct >= 0 && pct <= 100) {
+                    saveTokenPct(pct);
+                    if (done != null) done.accept(pct);
+                } else if (pct == -2 && triesLeft > 1) {
+                    pollFetchToken(triesLeft - 1, done);
+                } else if (done != null) {
+                    done.accept(-1);
+                }
+            });
+        }, 1500);
     }
 
     /**
@@ -539,7 +573,7 @@ public abstract class AccountActivity extends Activity {
         item.setGravity(Gravity.CENTER_HORIZONTAL);
         item.setPadding(Ui.dp(this, 4), Ui.dp(this, 2), Ui.dp(this, 4), 0);
         item.setMinimumWidth(Ui.dp(this, compactWindow ? 50 : 56));
-        item.setClipToOutline(true);
+        item.setClipToOutline(false); item.setClipChildren(false); item.setClipToPadding(false);
         item.setBackground(Ui.boundedRipple(this,
                 active ? Ui.accentSoft(this) : android.graphics.Color.TRANSPARENT, 14));
         item.setClickable(true);
@@ -551,7 +585,7 @@ public abstract class AccountActivity extends Activity {
                 + ". Giữ lâu rồi kéo để sắp xếp");
 
         FrameLayout frame = new FrameLayout(this);
-        int frameSize = Ui.dp(this, compactWindow ? 36 : 40);
+        int frameSize = Ui.dp(this, compactWindow ? 42 : 46); frame.setClipChildren(false); frame.setClipToPadding(false);
         frame.setLayoutParams(new LinearLayout.LayoutParams(frameSize, frameSize));
         if (active) {
             View ring = new View(this);
@@ -590,14 +624,14 @@ public abstract class AccountActivity extends Activity {
             frame.addView(ring);
             TextView badge = new TextView(this);
             badge.setText(TokenUsage.label(pct));
-            badge.setTextSize(8f);
+            badge.setTextSize(9f); badge.setMinWidth(Ui.dp(this,28));
             badge.setTypeface(Ui.font(this, true));
             badge.setTextColor(android.graphics.Color.WHITE);
             badge.setGravity(Gravity.CENTER);
             badge.setPadding(Ui.dp(this, 3), 0, Ui.dp(this, 3), 0);
             badge.setBackground(Ui.pill(this, TokenUsage.levelColor(pct)));
             FrameLayout.LayoutParams bLp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 14),
+                    ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 16),
                     Gravity.BOTTOM | Gravity.END);
             // Inside the frame: negative margins were clipped away.
             bLp.setMargins(0, 0, 0, 0);
@@ -624,21 +658,6 @@ public abstract class AccountActivity extends Activity {
         name.setMaxWidth(Ui.dp(this, 64));
         name.setPadding(0, Ui.dp(this, 2), 0, Ui.dp(this, 2));
         item.addView(name);
-        { String chat = aState.title;
-            if (chat != null && !chat.trim().isEmpty()) {
-                TextView ct = new TextView(this);
-                ct.setText(chat.trim());
-                ct.setTextSize(8.5f);
-                ct.setTypeface(Ui.font(this, false));
-                ct.setTextColor(Ui.muted(this));
-                ct.setSingleLine(true);
-                ct.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                ct.setGravity(Gravity.CENTER);
-                ct.setMaxWidth(Ui.dp(this, 76));
-                item.addView(ct);
-            }
-        }
-
         item.setOnClickListener(v -> {
             if (suppressStripClick || a.slot == slot()) return;
             v.animate().scaleX(0.92f).scaleY(0.92f).setDuration(70)
@@ -1637,33 +1656,36 @@ public abstract class AccountActivity extends Activity {
                 super.onReceivedError(view, request, error);
                 if (request == null || !request.isForMainFrame()) return;
                 if (view != webView && view != popupView) return;
-                // Retry transient failures, then offer reload/home
-                // instead of leaving a blank page (1.8.9).
-                if (loadRetries < 3) {
-                    loadRetries++;
-                    view.postDelayed(() -> {
-                        try {
-                            String u = view.getUrl();
-                            if (u == null || "about:blank".equals(u)) {
-                                view.loadUrl(Store.homeUrlForSlot(
-                                        AccountActivity.this, slot()));
-                            } else view.reload();
-                        } catch (Exception ignored) {}
-                    }, 800L * loadRetries);
-                } else {
+                // No automatic reload/retry: the page never reloads by
+                // itself in front of the user (same rule as Desktop
+                // 1.8.17). Offer a manual reload/home choice once per
+                // failed load; the top-bar Tải lại button also works.
+                setReloading(false);
+                if (loadErrorShown) return;
+                loadErrorShown = true;
+                try {
                     new android.app.AlertDialog.Builder(AccountActivity.this)
                             .setTitle("Trang chưa tải được")
-                            .setMessage("Kiểm tra mạng rồi tải lại. "
+                            .setMessage("Kiểm tra mạng rồi bấm Tải lại. "
                                     + "Tài khoản và phiên đăng nhập vẫn được giữ nguyên.")
                             .setPositiveButton("Tải lại", (d, w) -> {
-                                loadRetries = 0; view.reload();
+                                loadErrorShown = false;
+                                String u = view.getUrl();
+                                if (u == null || "about:blank".equals(u)) {
+                                    view.loadUrl(Store.homeUrlForSlot(
+                                            AccountActivity.this, slot()));
+                                } else view.reload();
                             })
                             .setNegativeButton("Trang chủ", (d, w) -> {
-                                loadRetries = 0;
+                                loadErrorShown = false;
                                 view.loadUrl(Store.homeUrlForSlot(
                                         AccountActivity.this, slot()));
                             })
+                            .setNeutralButton("Để sau", null)
                             .show();
+                } catch (Exception ignored) {
+                    // Activity not in foreground: leave the page as-is;
+                    // manual Tải lại on return, never an auto reload.
                 }
             }
 
@@ -1671,10 +1693,12 @@ public abstract class AccountActivity extends Activity {
             public boolean onRenderProcessGone(WebView view,
                     android.webkit.RenderProcessGoneDetail detail) {
                 // Renderer crash: recreate this view in place with
-                // the same profile/cookies, never a dead blank page.
+                // the same profile/cookies, but do NOT auto-load —
+                // manual Tải lại only (Desktop 1.8.17 rule), so a
+                // crashing page cannot reload-loop in front of the
+                // user. The blank view + dialog names the choice;
+                // top-bar Tải lại loads home when the URL is blank.
                 try {
-                    String url = Store.homeUrlForSlot(
-                            AccountActivity.this, slot());
                     if (view == popupView) {
                         closePopup();
                     } else if (view == webView && contentBox != null) {
@@ -1686,8 +1710,28 @@ public abstract class AccountActivity extends Activity {
                                         ViewGroup.LayoutParams.MATCH_PARENT,
                                         ViewGroup.LayoutParams.MATCH_PARENT));
                         setupWebView(webView);
-                        loadRetries = 0;
-                        webView.loadUrl(url);
+                        loadErrorShown = true;
+                        setReloading(false);
+                        updateBackState();
+                        try {
+                            new android.app.AlertDialog.Builder(
+                                    AccountActivity.this)
+                                    .setTitle("Trang đã dừng")
+                                    .setMessage("Trang vừa bị dừng để bảo vệ "
+                                            + "ứng dụng. Phiên đăng nhập vẫn "
+                                            + "được giữ nguyên — bấm Tải lại "
+                                            + "khi sẵn sàng.")
+                                    .setPositiveButton("Tải lại", (d, w) -> {
+                                        loadErrorShown = false;
+                                        webView.loadUrl(Store.homeUrlForSlot(
+                                                AccountActivity.this, slot()));
+                                    })
+                                    .setNegativeButton("Để sau", null)
+                                    .show();
+                        } catch (Exception ignored) {
+                            // Not foreground: blank view waits for the
+                            // manual top-bar Tải lại, no auto load.
+                        }
                     }
                 } catch (Exception ignored) {}
                 return true;
@@ -1703,7 +1747,7 @@ public abstract class AccountActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 if (view == webView || view == popupView) { setReloading(false); updateBackState(); }
-                loadRetries = 0;
+                loadErrorShown = false;
                 scrubPageIdentity(view);
                 long nowMs = System.currentTimeMillis();
                 if (nowMs - lastCookieFlushAt > 30000) {
@@ -2129,15 +2173,17 @@ public abstract class AccountActivity extends Activity {
             try { popupView.destroy(); } catch (Exception ignored) {}
             popupView = null;
         }
-        // Cookies from the popup landed in this account profile;
-        // refresh a main page still sitting on a sign-in screen.
+        // Cookies from the popup landed in this account profile.
+        // No automatic reload of a main page still sitting on a
+        // sign-in screen (Desktop 1.8.17 rule): name the manual
+        // top-bar Tải lại instead of reloading by itself.
         try {
             String u = webView == null ? null : webView.getUrl();
             if (u != null && (u.contains("accounts.google.com")
                     || u.contains("/login") || u.contains("/signin"))) {
-                webView.postDelayed(() -> {
-                    try { webView.reload(); } catch (Exception ignored) {}
-                }, 600);
+                Toast.makeText(this,
+                        "Đã đóng cửa sổ đăng nhập — bấm Tải lại để vào",
+                        Toast.LENGTH_SHORT).show();
             }
         } catch (Exception ignored) {}
     }
@@ -2270,9 +2316,8 @@ public abstract class AccountActivity extends Activity {
         trang.addView(Ui.menuRow(this, R.drawable.ic_home, "Trang chủ",
                 null, v -> go.accept(
                         () -> webView.loadUrl(Store.appHome(Store.loadAccount(this, slot()).app)))));
-        trang.addView(Ui.divider(this));
-        trang.addView(Ui.menuRow(this, R.drawable.ic_refresh, "Tải lại",
-                null, v -> go.accept(() -> webView.reload())));
+        // No "Tải lại" row here: the pinned top-bar reload button is
+        // the single manual reload entry (compact, deduplicated).
         trang.addView(Ui.divider(this));
         trang.addView(Ui.menuRow(this, R.drawable.ic_copy, "Sao chép liên kết",
                 null, v -> go.accept(() -> {
@@ -2306,7 +2351,7 @@ public abstract class AccountActivity extends Activity {
         trang.addView(Ui.menuRow(this, R.drawable.ic_pip,
                 "Cửa sổ nổi (PiP)", null, v -> go.accept(this::enterPip)));
         trang.addView(Ui.divider(this));
-        trang.addView(Ui.row(this, R.drawable.ic_pip,
+        trang.addView(Ui.row(this, R.drawable.ic_eye,
                 "Tự nổi khi rời app", null,
                 Ui.toggle(this, Store.settingBool(this, "pipAuto", false),
                         v -> Store.putSetting(this, "pipAuto", v)), null));
@@ -2371,7 +2416,7 @@ public abstract class AccountActivity extends Activity {
 
         content.addView(Ui.groupTitle(this, R.drawable.ic_folder, "Dữ liệu"));
         LinearLayout data = menuCard();
-        data.addView(Ui.menuRow(this, R.drawable.ic_download, "Tải về",
+        data.addView(Ui.menuRow(this, R.drawable.ic_folder, "Tải về",
                 null, v -> go.accept(() -> showPanel(2))));
         data.addView(Ui.divider(this));
         data.addView(Ui.menuRow(this, R.drawable.ic_send,
@@ -2431,12 +2476,12 @@ public abstract class AccountActivity extends Activity {
                             Toast.LENGTH_SHORT).show();
                 }), null));
         manage.addView(Ui.divider(this));
-        manage.addView(Ui.menuRow(this, R.drawable.ic_list,
+        manage.addView(Ui.menuRow(this, R.drawable.ic_clock,
                 "Nhật ký hiệu năng", "Thời gian mở · chuyển acc",
                 v -> go.accept(this::perfLogDialog)));
         manage.addView(Ui.divider(this));
         manage.addView(Ui.menuRow(this, R.drawable.ic_info, "Giới thiệu",
-                "1.8.16", v -> go.accept(() -> openMain("about", slot()))));
+                "1.9.0", v -> go.accept(() -> openMain("about", slot()))));
         content.addView(manage);
 
         compactMenuGrid(content);

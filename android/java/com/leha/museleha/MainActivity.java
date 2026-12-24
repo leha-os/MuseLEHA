@@ -406,7 +406,7 @@ public class MainActivity extends Activity {
         content.addView(Ui.groupTitle(this, R.drawable.ic_info, "Ứng dụng"));
         LinearLayout app = Ui.card(this);
         app.addView(Ui.row(this, R.drawable.ic_info, "Giới thiệu", null,
-                Ui.valueChevron(this, "1.8.16"), v -> showAbout()));
+                Ui.valueChevron(this, "1.9.0"), v -> showAbout()));
         content.addView(app);
 
         scroll.addView(content);
@@ -584,7 +584,7 @@ public class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER_HORIZONTAL);
         box.addView(Ui.logo(this, 56));
-        TextView name = Ui.label(this, "MuseLEHA 1.8.16", 17,
+        TextView name = Ui.label(this, "MuseLEHA 1.9.0", 17,
                 Ui.text(this), true);
         name.setGravity(Gravity.CENTER);
         name.setPadding(0, Ui.dp(this, 10), 0, 0);
