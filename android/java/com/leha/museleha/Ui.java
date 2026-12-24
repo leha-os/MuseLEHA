@@ -512,17 +512,14 @@ public final class Ui {
         android.widget.FrameLayout frame = new android.widget.FrameLayout(ctx);
         frame.setLayoutParams(new LinearLayout.LayoutParams(px, px));
         View bg = new View(ctx);
-        bg.setBackground(circle(surface(ctx)));
+        GradientDrawable bd = rounded(surface(ctx), px * 0.22f);
+        bd.setStroke(dp(ctx, 2), account.color);
+        bg.setBackground(bd);
         frame.addView(bg, new android.widget.FrameLayout.LayoutParams(px, px));
-        ImageView mark = logo(ctx, Math.max(12, sizeDp - 12));
+        ImageView mark = logo(ctx, Math.max(12, sizeDp - 8));
         mark.setLayoutParams(new android.widget.FrameLayout.LayoutParams(
-                dp(ctx, Math.max(12, sizeDp - 12)),
-                dp(ctx, Math.max(12, sizeDp - 12)), Gravity.CENTER));
+                dp(ctx, Math.max(12, sizeDp - 8)), dp(ctx, Math.max(12, sizeDp - 8)), Gravity.CENTER));
         frame.addView(mark);
-        View ringView = new View(ctx);
-        ringView.setBackground(ring(ctx, account.color, 2));
-        frame.addView(ringView,
-                new android.widget.FrameLayout.LayoutParams(px, px));
         frame.setContentDescription(account.displayName());
         return frame;
     }

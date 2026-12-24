@@ -47,12 +47,16 @@ const MIME_EXT = {
 };
 const KNOWN_EXT = new Set(Object.values(MIME_EXT).filter(Boolean).concat([
   'jpeg', 'htm', 'odt', 'ods', 'odp', 'tar', 'gz', 'epub', 'mp3', 'wav', 'mov', 'mkv',
+  'msi', 'dmg', 'pkg', 'deb', 'rpm', 'iso', 'bz2', 'xz',
 ]));
 // Extensions that are really domain TLDs: "muse.ai" is a host, not a file.
 const TLD_LIKE = new Set(['ai', 'com', 'net', 'org', 'io', 'co', 'vn', 'app', 'dev',
   'cloud', 'site', 'online', 'info', 'me', 'tv', 'gg', 'xyz', 'top', 'pro', 'biz']);
 const GENERIC = new Set(['', 'download', 'downloads', 'file', 'files', 'index',
-  'untitled', 'document', 'attachment', 'blob', 'data', 'output', 'result']);
+  'untitled', 'document', 'attachment', 'blob', 'data', 'output', 'result',
+  // Drive / viewer path segments are never the original filename
+  // (…/file/d/<id>/view must not become "view.apk").
+  'view', 'open', 'uc', 'edit', 'preview', 'viewer']);
 
 function safeDecode(s) {
   try { return decodeURIComponent(String(s || '').replace(/\+/g, ' ')); }
@@ -139,7 +143,19 @@ function resolveFilename(opts) {
   const mime = String(o.mime || '').split(';')[0].trim().toLowerCase();
   const mimeExt = MIME_EXT[mime] || '';
   const cdName = parseContentDisposition(o.contentDisposition);
-  const candidates = [cdName, o.suggested, urlFileName(o.url), o.electronName];
+  // Original filename first: Content-Disposition, then a suggested
+  // name that carries a real extension (download attr / link text),
+  // then Electron's name when it carries one (Drive sends the real
+  // name there / in CD even when the page suggested "view"), then
+  // the remaining fallbacks.
+  const hasKnownExt = (n) => {
+    const { ext } = splitExt(sanitize(n || ''));
+    return !!ext && KNOWN_EXT.has(ext);
+  };
+  const candidates = [cdName,
+    hasKnownExt(o.suggested) ? o.suggested : '',
+    hasKnownExt(o.electronName) ? o.electronName : '',
+    o.suggested, urlFileName(o.url), o.electronName];
 
   let expectedExt = '';
   for (const c of candidates) {

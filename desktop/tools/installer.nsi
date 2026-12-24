@@ -41,6 +41,10 @@ VIAddVersionKey "FileDescription" "MuseLEHA Desktop Setup"
 !insertmacro MUI_LANGUAGE "Vietnamese"
 
 Section "MuseLEHA" SecMain
+  ; Close any running/tray copy first: locked files + a stale tray
+  ; process made upgrades appear to keep the old reloading build.
+  nsExec::ExecToLog 'taskkill /IM MuseLEHA.exe /F'
+  Sleep 800
   SetOutPath "$INSTDIR"
   File /r "${SRC_DIR}\*.*"
   WriteUninstaller "$INSTDIR\Uninstall MuseLEHA.exe"

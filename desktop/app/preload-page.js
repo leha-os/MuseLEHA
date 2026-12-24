@@ -138,4 +138,7 @@ try {
 // counter the page itself loads. This only observes usage-like JSON
 // responses on muse.ai and keeps the percent number on window for
 // the shell's scanner; it makes no requests of its own.
-try { webFrame.executeJavaScript(TokenUsage.OBSERVER); } catch (_) {}
+// 1.9.4: token observer REMOVED. Wrapping fetch/XHR and cloning
+// /api/ responses (incl. streaming chat) interfered with the page
+// and looked like constant reloading. Token % is read only on the
+// explicit manual refresh (FETCH_SCRIPT), never in background.

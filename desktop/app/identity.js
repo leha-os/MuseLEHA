@@ -21,7 +21,7 @@
 // in-app on the opener's session so cookies land in the right
 // partition and window.opener postMessage keeps working.
 const AUTH_SUFFIXES = [
-  'muse.ai', 'meta.com', 'facebook.com', 'instagram.com',
+  'muse.ai', 'meta.ai', 'meta.com', 'facebook.com', 'instagram.com',
   'google.com', 'googleapis.com', 'gstatic.com', 'youtube.com',
   'apple.com', 'microsoft.com', 'microsoftonline.com', 'live.com',
   'openai.com', 'chatgpt.com', 'anthropic.com', 'claude.ai',

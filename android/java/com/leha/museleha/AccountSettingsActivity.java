@@ -535,13 +535,14 @@ public class AccountSettingsActivity extends Activity {
     private String approveLabel(int mode) {
         switch (mode) {
             case 0: return "Tắt";
-            case 2: return "Tất cả";
+            case 2: return "Tất cả (trừ thanh toán/không hoàn tác)";
             default: return "Trừ thanh toán";
         }
     }
 
     private void approveDialog(final Store.Account account) {
-        String[] labels = {"Tắt", "Trừ thanh toán", "Tất cả"};
+        String[] labels = {"Tắt", "Trừ thanh toán",
+                "Tất cả (trừ thanh toán/không hoàn tác)"};
         int[] icons = {R.drawable.ic_x, R.drawable.ic_shield,
                 R.drawable.ic_check_circle};
         Ui.choiceSheet(this, R.drawable.ic_check_circle, "Tự duyệt ngầm",

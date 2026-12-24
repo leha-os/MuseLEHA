@@ -3,7 +3,16 @@
 /**
  * Builds the script injected into Muse pages (auto-download, auto-approve,
  * scheduled send). Config is injected as JSON; re-injection only updates it.
+ *
+ * Download clicks and auto-approve decisions use the exact same
+ * pure functions as the main process (embedded by source below):
+ * file/Drive links download in the background on the account
+ * session with no popup/modal/navigation, and silent auto-approve
+ * hides the dialog the moment it appears, then clicks at once.
+ * Payment prompts are never hidden (see approve-policy.js).
  */
+const { classifyDownloadUrl } = require('./download-links');
+const { approveDecision } = require('./approve-policy');
 function buildPageScript(config) {
   return `
 (function () {
@@ -23,7 +32,45 @@ function buildPageScript(config) {
   function bridge(type, data) {
     try { window.__muselehaBridge && window.__muselehaBridge.send(type, data); } catch (e) {}
   }
+  var classifyDownloadUrl = ${classifyDownloadUrl.toString()};
+  var approveDecision = ${approveDecision.toString()};
   document.addEventListener('mousedown', function () { bridge('page-click', {}); }, true);
+  /* Manual file-link click: Drive file / APK / document links
+   * download in the background (main process, account session,
+   * original filename, brief chip). The click must not navigate
+   * the chat away, open a Drive preview popup, or hand the URL to
+   * the system browser. Folder/editor/page links pass through. */
+  function linkFilenameHint(a) {
+    var dl = a.getAttribute('download');
+    if (dl) return dl;
+    var texts = [a.getAttribute('title') || '', a.innerText || '',
+      a.getAttribute('aria-label') || ''];
+    for (var i = 0; i < texts.length; i++) {
+      var m = /[^\\s<>\"']+\\.(apk|exe|msi|zip|rar|7z|pdf|docx?|xlsx?|pptx?|csv|txt|md|json|xml|epub|dmg|pkg|iso)/i
+        .exec(texts[i]);
+      if (m) return m[0];
+    }
+    return '';
+  }
+  function interceptDownloadClick(ev) {
+    if (!ev.isTrusted) return;
+    if (ev.type === 'auxclick' && ev.button !== 1) return;
+    var a = ev.target && ev.target.closest
+      ? ev.target.closest('a[href]') : null;
+    if (!a || !/^https?:/i.test(a.href)) return;
+    var hit = classifyDownloadUrl(a.href);
+    if (!hit && !a.hasAttribute('download')) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    bridge('manual-download', {
+      url: hit ? hit.downloadUrl : a.href,
+      originalUrl: a.href,
+      driveId: hit ? hit.driveId : '',
+      filename: linkFilenameHint(a),
+    });
+  }
+  document.addEventListener('click', interceptDownloadClick, true);
+  document.addEventListener('auxclick', interceptDownloadClick, true);
   function extOf(url) {
     try {
       var p = new URL(url, location.href).pathname.toLowerCase();
@@ -43,6 +90,10 @@ function buildPageScript(config) {
     anchors.forEach(function (a) {
       var url = a.href;
       if (!url || !/^https?:/i.test(url)) return;
+      // Drive file links download on click only (see interceptor
+      // above); merely mentioning one must not auto-download it.
+      var classified = classifyDownloadUrl(url);
+      if (classified && classified.kind === 'drive') return;
       var ext = extOf(url);
       var isDownload = a.hasAttribute('download') || /\\/download(\\/|\\?|$)/i.test(url) || !!ext;
       if (!isDownload) return;
@@ -51,58 +102,182 @@ function buildPageScript(config) {
       if (seenUrls.has(url)) return;
       seenUrls.add(url);
       if (!baselineDone && ad.onlyNew) { bridge('seen-url', { url: url }); return; }
-      var filename = a.getAttribute('download') || '';
+      var filename = linkFilenameHint(a);
       if (!filename) {
-        try { filename = decodeURIComponent(new URL(url).pathname.split('/').pop() || 'file'); } catch (e) { filename = 'file'; }
+        // Path segment only when it really is a filename (with an
+        // extension) — never "view"/"download"/an opaque id.
+        try {
+          var seg = decodeURIComponent(new URL(url).pathname.split('/').pop() || '');
+          if (/\\.[A-Za-z0-9]{2,5}$/.test(seg)) filename = seg;
+        } catch (e) {}
       }
       bridge('auto-download', { url: url, filename: filename });
     });
     baselineDone = true;
   }
-  var STRONG = ['approve','allow','accept','đồng ý','duyệt','chấp nhận','cho phép','đồng ý cho phép','allow once','approve once'];
-  var WEAK = ['confirm','tiếp tục','ok','xác nhận','continue','yes','có'];
-  var PAYMENT = ['thanh toán','mua hàng','mua ngay','checkout','purchase','payment','pay now','đặt hàng','order total','tổng tiền','₫','vnd','usd','$'];
   function norm(s) { return (s || '').trim().toLowerCase().replace(/\\s+/g, ' '); }
   function hash(s) { var h = 0; for (var i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0; return '' + h; }
+  /* Visibility that works for position:fixed dialogs: offsetParent
+   * is null for fixed elements in Chrome, so the old check skipped
+   * exactly the approval windows it was meant to handle. */
+  function isVisible(el) {
+    if (!el || !el.isConnected) return false;
+    var r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return false;
+    var cs = getComputedStyle(el);
+    return cs.display !== 'none' && cs.visibility !== 'hidden' &&
+      Number(cs.opacity || 1) > 0;
+  }
+  function dialogContainer(btn) {
+    var c = btn.closest('[role="dialog"],[role="alertdialog"],[aria-modal="true"]');
+    if (c) {
+      // Prefer a full-viewport fixed overlay ancestor (backdrop +
+      // dialog) so hiding removes the whole covering layer.
+      var el = c;
+      for (var i = 0; i < 4 && el.parentElement; i++) {
+        el = el.parentElement;
+        var r = el.getBoundingClientRect();
+        if (getComputedStyle(el).position === 'fixed' &&
+            r.width >= innerWidth * 0.8 && r.height >= innerHeight * 0.8) {
+          return el;
+        }
+      }
+      return c;
+    }
+    // No semantic dialog: a fixed, viewport-covering ancestor with
+    // modal-ish naming still counts as the approval window.
+    var node = btn;
+    for (var j = 0; j < 8 && node.parentElement; j++) {
+      node = node.parentElement;
+      var name = String(node.className || '') + ' ' + (node.id || '');
+      if (!/(modal|dialog|overlay|popup|sheet)/i.test(name)) continue;
+      var nr = node.getBoundingClientRect();
+      if (nr.width >= 200 && nr.height >= 80 &&
+          getComputedStyle(node).position === 'fixed') return node;
+    }
+    return null;
+  }
+  function hideDialog(el) {
+    var prev = {
+      visibility: el.style.getPropertyValue('visibility'),
+      opacity: el.style.getPropertyValue('opacity'),
+      pointerEvents: el.style.getPropertyValue('pointer-events'),
+    };
+    el.style.setProperty('visibility', 'hidden', 'important');
+    el.style.setProperty('opacity', '0', 'important');
+    el.style.setProperty('pointer-events', 'none', 'important');
+    el.setAttribute('data-museleha-silent-hidden', '1');
+    return prev;
+  }
+  function restoreDialog(el, prev) {
+    if (!el.isConnected) return; // click closed it: nothing to undo
+    el.removeAttribute('data-museleha-silent-hidden');
+    [['visibility', prev.visibility], ['opacity', prev.opacity],
+     ['pointer-events', prev.pointerEvents]].forEach(function (pair) {
+      if (pair[1]) el.style.setProperty(pair[0], pair[1]);
+      else el.style.removeProperty(pair[0]);
+    });
+  }
+  var approveScanning = false;
   function scanApprove() {
     var mode = cfg().autoApprove || 'off';
-    if (mode === 'off') return;
-    var btns = document.querySelectorAll('button, [role="button"]');
-    btns.forEach(function (btn) {
-      if (btn.disabled || btn.offsetParent === null) return;
-      var label = norm(btn.innerText || btn.getAttribute('aria-label') || '');
-      if (!label || label.length > 40) return;
-      var strong = STRONG.includes(label);
-      var weak = WEAK.includes(label);
-      if (!strong && !weak) return;
-      var container = btn.closest('[role="dialog"],[role="alertdialog"]');
-      var ctxEl = container;
-      if (!ctxEl) {
-        ctxEl = btn;
-        for (var i = 0; i < 6 && ctxEl.parentElement; i++) ctxEl = ctxEl.parentElement;
-      }
-      var ctx = norm(ctxEl.innerText || '');
-      if (weak && !container && !/(cho phép|quyền|permission|approve|duyệt|tiếp tục\\?|xác nhận)/.test(ctx)) return;
-      var key = hash(label + '|' + ctx.slice(0, 300));
-      if (approvedHashes.has(key)) return;
-      approvedHashes.add(key);
-      var isPayment = PAYMENT.some(function (k) { return ctx.includes(k); });
-      if (isPayment && mode === 'except-payment') {
-        bridge('auto-approve', { label: label, snippet: ctx.slice(0, 200), action: 'skipped-payment' });
-        return;
-      }
-      setTimeout(function () {
+    if (mode === 'off' || approveScanning) return;
+    approveScanning = true;
+    try {
+      var silent = cfg().autoApproveSilent === true;
+      var btns = document.querySelectorAll('button, [role="button"]');
+      btns.forEach(function (btn) {
+        if (btn.disabled || !isVisible(btn)) return;
+        if (btn.closest('[data-museleha-silent-hidden]')) return;
+        var label = norm(btn.innerText || btn.getAttribute('aria-label') || '');
+        if (!label || label.length > 48) return;
+        var container = dialogContainer(btn);
+        var ctxEl = container;
+        if (!ctxEl) {
+          ctxEl = btn;
+          for (var i = 0; i < 6 && ctxEl.parentElement; i++) {
+            ctxEl = ctxEl.parentElement;
+            if ((ctxEl.innerText || '').length > 600) break;
+          }
+        }
+        var ctx = norm(ctxEl.innerText || '');
+        var decision = approveDecision({
+          label: label, context: ctx, mode: mode, silent: silent,
+          hasDialog: !!container,
+        });
+        if (decision.action === 'ignore') return;
+        var key = hash(mode + '|' + silent + '|' + label + '|' + ctx.slice(0, 300));
+        if (approvedHashes.has(key)) return;
+        approvedHashes.add(key);
+        if (decision.action === 'skip-payment') {
+          // Payment prompt: never hidden, never clicked here.
+          bridge('auto-approve', { label: label, snippet: ctx.slice(0, 200),
+            action: 'skipped-payment', silent: silent });
+          return;
+        }
+        // Hide first (synchronously, before the next paint), then
+        // click immediately. No artificial delay with the dialog
+        // covering the screen.
+        var prev = null;
+        if (decision.hide && container) prev = hideDialog(container);
         try { btn.click(); } catch (e) {}
-        bridge('auto-approve', { label: label, snippet: ctx.slice(0, 200), action: 'clicked' });
-      }, 600);
-    });
+        bridge('auto-approve', { label: label, snippet: ctx.slice(0, 200),
+          action: 'clicked', silent: silent, hidden: !!prev });
+        if (prev) {
+          // If the click did not close it, bring it back so the
+          // user is never stuck with an invisible modal.
+          setTimeout(function () { restoreDialog(container, prev); }, 1500);
+        }
+      });
+    } finally { approveScanning = false; }
   }
   var timer = null;
   function scan() {
     clearTimeout(timer);
-    timer = setTimeout(function () { scanDownloads(); scanApprove(); reportChatName(); }, 700);
+    timer = setTimeout(scanDownloads, 700);
   }
-  new MutationObserver(scan).observe(document.documentElement, { childList: true, subtree: true });
+  /* Approval dialogs are handled in the MutationObserver microtask
+   * itself — before paint — so a silent approval may never be
+   * seen at all. Downloads/chat-name keep the debounced scan.
+   * 1.9.4: streaming chat mutates the DOM constantly; a full
+   * approve scan (every button + ancestor innerText) per mutation
+   * batch froze/flickered the page like reloading. Now: immediate
+   * scan only when an added node looks like a dialog, otherwise
+   * throttled to 2/sec, and no work at all when both features off. */
+  var lastApproveScan = 0;
+  var approveTimer = null;
+  function mutationLooksLikeDialog(muts) {
+    for (var i = 0; i < muts.length; i++) {
+      var added = muts[i].addedNodes || [];
+      for (var j = 0; j < added.length; j++) {
+        var n = added[j];
+        if (!n || n.nodeType !== 1) continue;
+        if (n.matches && n.matches('[role="dialog"],[role="alertdialog"],[aria-modal="true"]')) return true;
+        if (n.querySelector && n.querySelector('[role="dialog"],[role="alertdialog"],[aria-modal="true"]')) return true;
+      }
+    }
+    return false;
+  }
+  new MutationObserver(function (muts) {
+    var approveOn = (cfg().autoApprove || 'off') !== 'off';
+    var downloadOn = !!(cfg().autoDownload && cfg().autoDownload.on);
+    if (!approveOn && !downloadOn) return;
+    if (approveOn) {
+      var now = Date.now();
+      if (mutationLooksLikeDialog(muts) || now - lastApproveScan >= 500) {
+        lastApproveScan = now;
+        scanApprove();
+      } else if (!approveTimer) {
+        approveTimer = setTimeout(function () {
+          approveTimer = null;
+          lastApproveScan = Date.now();
+          scanApprove();
+        }, 500);
+      }
+    }
+    if (downloadOn) scan();
+  }).observe(document.documentElement, { childList: true, subtree: true });
+  scanApprove();
   scan();
 
   /* ---- Chat/thread name for the desktop tab strip ----
@@ -190,7 +365,7 @@ function buildPageScript(config) {
     try { name = extractChatName(); } catch (e) {}
     return { name: name, url: location.href, threadId: threadIdFromUrl() };
   };
-  setInterval(reportChatName, 15000);
+  reportChatName();
   // Spellcheck permanently off: no red underlines in any composer.
   function killSpellcheck() {
     document.querySelectorAll('textarea, input, [contenteditable]').forEach(function (el) {
@@ -213,10 +388,10 @@ function buildPageScript(config) {
       var end = el.selectionEnd == null ? start : el.selectionEnd;
       var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
       Object.getOwnPropertyDescriptor(proto, 'value').set.call(el,
-        el.value.slice(0, start) + '\n' + el.value.slice(end));
+        el.value.slice(0, start) + '\\n' + el.value.slice(end));
       try { el.setSelectionRange(start + 1, start + 1); } catch (e) {}
       el.dispatchEvent(new Event('input', { bubbles: true }));
-    } else if (!document.execCommand('insertText', false, '\n')) {
+    } else if (!document.execCommand('insertText', false, '\\n')) {
       document.execCommand('insertParagraph', false, null);
     }
   }

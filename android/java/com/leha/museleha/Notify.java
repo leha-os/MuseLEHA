@@ -16,6 +16,11 @@ public final class Notify {
     public static final String CH_KEEPALIVE = "keepalive";
     public static final String CH_TEAM = "team";
 
+    /** Extras carried by a download-error notification tap: the account
+     *  activity (correct per-account process/cookies) retries the file. */
+    public static final String EXTRA_RETRY_URL = "retryDownloadUrl";
+    public static final String EXTRA_RETRY_NAME = "retryDownloadName";
+
     private Notify() {}
 
     public static void ensureChannels(Context ctx) {
@@ -109,6 +114,39 @@ public final class Notify {
                 .setContentTitle(title)
                 .setContentText(text)
                 .setStyle(new Notification.BigTextStyle().bigText(text))
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build();
+        try { nm.notify(id, n); } catch (Exception ignored) {}
+    }
+
+    /** Download failed; replaces the ongoing progress notification (same
+     *  id) so no stuck spinner remains. Tapping retries in the account. */
+    public static void showDownloadError(Context ctx, int id, int slot,
+            String title, String text, String retryUrl, String retryName) {
+        ensureChannels(ctx);
+        NotificationManager nm = (NotificationManager)
+                ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        PendingIntent open = openAccountIntent(ctx, slot);
+        if (retryUrl != null) {
+            Intent i = new Intent(ctx, Store.activityClass(slot));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            i.putExtra(EXTRA_RETRY_URL, retryUrl);
+            i.putExtra(EXTRA_RETRY_NAME, retryName);
+            try {
+                open = PendingIntent.getActivity(ctx, 7000 + id, i,
+                        PendingIntent.FLAG_UPDATE_CURRENT
+                                | PendingIntent.FLAG_IMMUTABLE);
+            } catch (Exception ignored) {}
+        }
+        Notification n = new Notification.Builder(ctx, CH_DOWNLOAD)
+                .setSmallIcon(android.R.drawable.stat_notify_error)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text
+                        + (retryUrl != null ? " — chạm để thử lại." : "")))
                 .setContentIntent(open)
                 .setAutoCancel(true)
                 .build();

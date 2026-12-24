@@ -385,7 +385,7 @@ public abstract class AccountService extends Service {
                         () -> verifySent(job, occurrence, manual, attempt, check + 1), 2500);
             } else if (attempt < 2) {
                 // Composer still has text: reload target once and retry.
-                webView.reload();
+                // No auto reload; retry send on existing page.
                 handler.postDelayed(() -> trySend(job, occurrence, manual, attempt + 10), 5000);
             } else {
                 completeJob(job, occurrence, manual, false,
@@ -587,7 +587,7 @@ public abstract class AccountService extends Service {
                 handler.postDelayed(() -> verifyTeamSent(spec, workflowId, stepKey,
                         occurrence, attempt, check + 1), 2500);
             } else if (attempt < 2) {
-                webView.reload();
+                // No auto reload; retry send on existing page.
                 handler.postDelayed(() -> tryTeamSend(spec, workflowId, stepKey,
                         occurrence, attempt + 10), 5000);
             } else {

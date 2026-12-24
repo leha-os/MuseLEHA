@@ -5,15 +5,24 @@ import android.os.Handler;
 import android.os.Looper;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
-import android.widget.Toast;
 
 
 /**
  * In-page automation for one account: auto-download of files Muse sends and
- * auto-approve of prompts Muse shows. A small JS MutationObserver is injected
+ * auto-approve of prompts Muse shows. A JS MutationObserver is injected
  * once per page; the native bridge only exposes download/approveLog/
  * paymentPrompt. Settings are re-read natively on every bridge call, so
- * changing them takes effect without reload. Payment guard is keyword-based.
+ * changing them takes effect without reload.
+ *
+ * Silent auto-approve (per account, default OFF): the observer reacts
+ * synchronously to the mutation that adds/reveals a dialog — before the
+ * next paint in the common case — hides the dialog plus its backdrop,
+ * then clicks approve. The old path debounced scans by up to 1.6s
+ * (smooth mode) and only watched childList, so the approval window sat
+ * on screen, and dialogs revealed by a class/style change were missed
+ * until the 4–12s safety interval. Payment/purchase and irreversible
+ * prompts are never hidden or clicked (ApprovePolicy). Status is a
+ * small brief chip in the account UI, not a notification/toast.
  */
 public final class AutoEngine {
     private AutoEngine() {}
@@ -44,6 +53,24 @@ public final class AutoEngine {
 
         public void setPageUrl(String url) { this.pageUrl = url; }
 
+        /** Small brief status chip in the account UI (auto-approve /
+         *  payment-needs-user), supplied by AccountActivity. */
+        public interface ApproveUi {
+            void onAutoApproved(String snippet);
+            void onNeedsUser(String snippet);
+        }
+
+        private volatile ApproveUi approveUi;
+        public void setApproveUi(ApproveUi ui) { this.approveUi = ui; }
+
+        /** Re-stream a blob:/data: payload in its page after an error. */
+        private volatile java.util.function.BiConsumer<String, String>
+                blobRetryHandler;
+        public void setBlobRetryHandler(
+                java.util.function.BiConsumer<String, String> h) {
+            this.blobRetryHandler = h;
+        }
+
         private volatile java.util.function.Consumer<String> titleUi;
         public void setTitleUi(java.util.function.Consumer<String> cb) {
             this.titleUi = cb;
@@ -68,31 +95,39 @@ public final class AutoEngine {
             java.io.OutputStream out;
             String name;
             String mime;
+            String url;
             long total;
         }
 
         /** Manual tap on a file/attachment: ALWAYS downloads, even when
          *  auto-download is off for this account (1.7.3). */
         @JavascriptInterface
-        public void manualDownload(final String url, final String filename) {
+        public void manualDownload(final String url, final String filename,
+                                   final String referer) {
             if (url == null) return;
+            final String ref = referer != null && referer.startsWith("http")
+                    ? referer : pageUrl;
             main.post(() -> {
                 Downloader.markSeenIfNew(ctx, slot, url);
                 String saved = Downloader.enqueueManual(ctx, slot, url,
-                        filename, null, userAgent, null, pageUrl, downloadUi);
+                        filename, null, userAgent, null, ref, downloadUi);
                 if (saved != null) {
                     AutoLog.add(ctx, slot, "download", "Tải tệp: " + saved);
                     if (downloadUi != null) downloadUi.onProgress(saved, 0, -1);
                 } else if (downloadUi != null) {
-                    downloadUi.onError(filename, "Liên kết tệp không hợp lệ", null);
+                    downloadUi.onError(filename != null ? filename : url,
+                            "Liên kết tệp không hợp lệ",
+                            () -> manualDownload(url, filename, ref));
                 }
             });
         }
 
         @JavascriptInterface
-        public void blobStart(String id, String name, String mime) {
+        public void blobStart(String id, String name, String mime,
+                              String url) {
             try {
                 BlobSession s = new BlobSession();
+                s.url = url;
                 s.tmp = java.io.File.createTempFile("blob-", ".part",
                         ctx.getCacheDir());
                 s.out = new java.io.FileOutputStream(s.tmp);
@@ -104,7 +139,8 @@ public final class AutoEngine {
                     main.post(() -> downloadUi.onProgress(expected, 0, -1));
                 }
             } catch (Exception e) {
-                blobError(id, "Không tạo được tệp tạm: " + e.getMessage());
+                blobError(id, "Không tạo được tệp tạm: " + e.getMessage(),
+                        url, name);
             }
         }
 
@@ -126,7 +162,8 @@ public final class AutoEngine {
                     main.post(() -> downloadUi.onProgress(expected, done, -1));
                 }
             } catch (Exception e) {
-                blobError(id, "Ghi tệp lỗi: " + e.getMessage());
+                blobError(id, "Ghi tệp lỗi: " + e.getMessage(),
+                        s.url, s.name);
             }
         }
 
@@ -145,19 +182,30 @@ public final class AutoEngine {
         }
 
         @JavascriptInterface
-        public void blobError(String id, String message) {
+        public void blobError(String id, String message, String url,
+                              String name) {
             BlobSession s;
             synchronized (blobs) { s = blobs.remove(id); }
             if (s != null) {
                 try { s.out.close(); } catch (Exception ignored) {}
                 if (s.tmp != null) s.tmp.delete();
             }
-            String name = s != null && s.name != null ? s.name : "tep-tai-ve";
+            final String fileName = name != null && !name.isEmpty() ? name
+                    : s != null && s.name != null ? s.name : "tep-tai-ve";
+            final String retryUrl = url != null ? url
+                    : s != null ? s.url : null;
             AutoLog.add(ctx, slot, "download",
-                    "Tải thất bại: " + name + " (" + message + ")");
+                    "Tải thất bại: " + fileName + " (" + message + ")");
+            Store.Account account = Store.loadAccount(ctx, slot);
+            Notify.showDownloadError(ctx, 2000 + slot, slot,
+                    "Tải tệp thất bại · " + account.displayName(),
+                    fileName + " — " + message, null, null);
             if (downloadUi != null) {
-                main.post(() -> downloadUi.onError(name,
-                        message + ". Bấm lại vào tệp để thử lại.", null));
+                java.util.function.BiConsumer<String, String> handler =
+                        blobRetryHandler;
+                Runnable retry = retryUrl != null && handler != null
+                        ? () -> handler.accept(retryUrl, fileName) : null;
+                main.post(() -> downloadUi.onError(fileName, message, retry));
             }
         }
 
@@ -188,10 +236,19 @@ public final class AutoEngine {
         public void approveLog(String promptText) {
             Store.Account account = Store.loadAccount(ctx, slot);
             String snippet = snippet(promptText);
+            if (!ApprovePolicy.mayAutoApprove(account.approveMode,
+                    account.silentApprove, promptText)) {
+                // The page script should never get here (setting off, or
+                // payment/irreversible); record it, show nothing silent.
+                AutoLog.add(ctx, slot, "approve",
+                        "Tự duyệt bị chặn bởi cài đặt · "
+                                + account.displayName() + ": " + snippet);
+                return;
+            }
             AutoLog.add(ctx, slot, "approve", "Đã tự duyệt · "
                     + account.displayName() + " · " + clock() + ": " + snippet);
-            Notify.show(ctx, Notify.CH_APPROVE, 3000 + slot, slot,
-                    "MuseLEHA đã tự duyệt · " + account.displayName(), snippet);
+            ApproveUi ui = approveUi;
+            if (ui != null) main.post(() -> ui.onAutoApproved(snippet));
         }
 
         @JavascriptInterface
@@ -199,16 +256,16 @@ public final class AutoEngine {
             Store.Account account = Store.loadAccount(ctx, slot);
             String snippet = snippet(promptText);
             AutoLog.add(ctx, slot, "payment", "KHÔNG tự duyệt (thanh toán/"
-                    + "mua hàng) · " + account.displayName() + " · "
+                    + "mua hàng/không hoàn tác) · " + account.displayName()
+                    + " · "
                     + clock() + ": " + snippet);
             Notify.show(ctx, Notify.CH_APPROVE, 3100 + slot, slot,
                     "Cần bạn tự duyệt · " + account.displayName(),
-                    "Muse hỏi việc có dấu hiệu thanh toán/mua hàng nên MuseLEHA "
-                            + "không tự duyệt: " + snippet);
-            main.post(() -> Toast.makeText(ctx,
-                    "MuseLEHA: " + account.displayName()
-                            + " có yêu cầu thanh toán/mua hàng, cần bạn tự duyệt",
-                    Toast.LENGTH_LONG).show());
+                    "Việc này có dấu hiệu thanh toán/mua hàng hoặc không "
+                            + "thể hoàn tác nên MuseLEHA không tự duyệt: "
+                            + snippet);
+            ApproveUi ui = approveUi;
+            if (ui != null) main.post(() -> ui.onNeedsUser(snippet));
         }
 
         private String clock() {
@@ -325,7 +382,7 @@ public final class AutoEngine {
             + "if(!name)name=clean(document.title);"
             + "var key=location.href+'|'+name;if(key===last)return;last=key;"
             + "try{MuseLEHA.chatTitle(name);}catch(e){}}"
-            + "report();try{new MutationObserver(report).observe(document.querySelector('title')||document.head,{childList:true,characterData:true,subtree:true});}catch(e){}setInterval(function(){if(document.visibilityState!=='hidden')report();},20000);"
+            + "report();try{new MutationObserver(report).observe(document.querySelector('title')||document.head,{childList:true,characterData:true,subtree:true});}catch(e){}"
             + "})();";
     }
 
@@ -344,19 +401,20 @@ public final class AutoEngine {
                 + "var CFG=" + config + ";"
                 + "if(window.__museleha){window.__museleha.cfg=CFG;"
                 + "  if(window.__museleha.scanApprove)window.__museleha.scanApprove();return;}"
-                + "var S={cfg:CFG,seenDl:{},seenPrompt:{},baselineDone:!CFG.onlyNew,timer:null,active:true};"
+                + "var S={cfg:CFG,seenDl:{},seenPrompt:{},baselineDone:!CFG.onlyNew,timer:null,active:true,lastScan:0};"
                 + "window.__museleha=S;"
                 + "var EXTS=['pdf','docx','doc','xlsx','xls','pptx','ppt','txt','md','csv','zip','rar','7z','apk','json','xml','png','jpeg','jpg','gif','webp','svg','bmp','heic','mp4','mov','webm','mkv','avi','m4v','mp3','wav','m4a','ogg','flac','aac'];"
                 + "function isFileLink(a){"
                 + "  var href=a.href||''; if(!/^https?:/i.test(href))return false;"
-                + "  if(a.hasAttribute('download'))return true;"
+                + "  if(a.hasAttribute&&a.hasAttribute('download'))return true;"
                 + "  var path=href.split('?')[0].split('#')[0].toLowerCase();"
                 + "  for(var i=0;i<EXTS.length;i++){if(path.endsWith('.'+EXTS[i]))return true;}"
                 + "  if(/\\/(download|downloads|files|file|attachments|attachment|export)\\b/.test(path))return true;"
                 + "  return false;}"
                 + "function nameFromText(t){if(!t)return '';"
                 + "  var re=new RegExp('[^\\\\s\\\\\\\\/]+\\\\.('+EXTS.join('|')+')','i');"
-                + "  var m=(''+t).match(re); return m?m[0].trim():'';}"
+                + "  var m=(''+t).replace(/https?:\\/\\/\\S+/gi,' ').match(re);"
+                + "  return m?m[0].trim():'';}"
                 + "function fileNameOf(a){"
                 + "  var d=a.getAttribute('download'); if(d&&nameFromText(d))return d;"
                 + "  var cand=[a.getAttribute('aria-label'),a.title,a.textContent];"
@@ -377,10 +435,15 @@ public final class AutoEngine {
                 + "    if(!S.baselineDone)continue;"
                 + "    try{MuseLEHA.download(url,fileNameOf(a));}catch(e){}"
                 + "  }}"
-                + "var STRONG=/^(approve|allow|accept|confirm|authorise|authorize|đồng ý|duyệt|chấp nhận|cho phép|xác nhận)(\\s+(once|always|all|this time|access|request|một lần|luôn|tất cả|lần này|truy cập|yêu cầu|tiếp tục|gửi))*(\\s*[.!])?$/;"
-                + "var WEAK=/^(continue|yes|ok|okay|tiếp tục|được|rồi)(\\s+(tiếp tục|now|ngay))?(\\s*[.!])?$/;"
-                + "var DENY=/^(reject|deny|decline|cancel|dismiss|no|từ chối|huỷ|hủy|không|đóng|bỏ qua)/;"
+                // Strong approve wording anywhere in a short label
+                // ("Yes, allow", "Cho phép Muse chạy lệnh", shortcut
+                // suffixes); weak wording only inside a real prompt.
+                + "var STRONG=/(approve|allow|accept|authorise|authorize|grant|confirm|đồng ý|cho phép|chấp nhận|xác nhận|duyệt)/;"
+                + "var WEAK=/^(continue|yes|ok|okay|proceed|run|execute|tiếp tục|được|rồi|chạy)(\\s+(tiếp tục|now|ngay|it))?(\\s*[.!])?$/;"
+                + "var DENY=/^(reject|deny|decline|cancel|dismiss|block|no|từ chối|huỷ|hủy|không|đóng|bỏ qua)/;"
                 + "var PAY=/thanh toán|mua hàng|mua ngay|trả phí|trả tiền|gia hạn|đăng ký gói|nâng cấp gói|phí dịch vụ|payment|purchase|checkout|pay now|buy now|price|pricing|subscription|billing|invoice|card number|credit card|thẻ tín dụng|số thẻ|\\$\\s?\\d|\\d[\\d\\.,]*\\s?(₫|vnd|usd|đ\\b)/i;"
+                + "var IRREV=/irreversible|cannot be undone|can't be undone|permanently delete|delete permanently|delete forever|erase all|wipe (all|the)|format (the )?(disk|drive)|không thể hoàn tác|không thể khôi phục|xóa vĩnh viễn|xoá vĩnh viễn|xóa toàn bộ dữ liệu|xoá toàn bộ dữ liệu/i;"
+                + "var CTX=/(Muse|tool|công cụ|permission|quyền|request|yêu cầu|muốn|wants|allow|cho phép|approve|duyệt|run|chạy lệnh|execute)/i;"
                 + "function norm(t){return (''+(t||'')).replace(/\\s+/g,' ').trim().toLowerCase();}"
                 + "function labelOf(b){var c=[b.innerText,b.textContent,b.value,"
                 + "  b.getAttribute&&b.getAttribute('aria-label'),b.title,"
@@ -394,7 +457,7 @@ public final class AutoEngine {
                 + "  var cls=(' '+(el.className||'')+' ').toLowerCase();"
                 + "  return / (modal|dialog|popup|popover|sheet|overlay)[\\s_-]/.test(cls);}"
                 + "function promptRoot(btn){var el=btn;"
-                + "  for(var i=0;i<8&&el;i++){if(isDialogEl(el))return el;el=el.parentElement;}"
+                + "  for(var i=0;i<10&&el;i++){if(isDialogEl(el))return el;el=el.parentElement;}"
                 + "  el=btn.parentElement;"
                 + "  for(var j=0;j<4&&el;j++){"
                 + "    var t=norm(el.innerText||el.textContent);"
@@ -403,60 +466,139 @@ public final class AutoEngine {
                 + "  return btn.parentElement||btn;}"
                 + "function promptTextOf(btn){var root=promptRoot(btn);"
                 + "  return norm(root.innerText||root.textContent).slice(0,400);}"
+                + "function buttonsIn(root){"
+                + "  return root.querySelectorAll?root.querySelectorAll('button,[role=\"button\"],input[type=\"button\"],input[type=\"submit\"],a[role=\"button\"]'):[];}"
                 + "function hasDenySibling(root){"
-                + "  var btns=root.querySelectorAll?root.querySelectorAll('button,[role=\"button\"]'):[];"
+                + "  var btns=buttonsIn(root);"
                 + "  for(var i=0;i<btns.length;i++){if(DENY.test(labelOf(btns[i])))return true;}"
                 + "  return false;}"
                 + "function hash(s){var h=0;for(var i=0;i<s.length;i++){h=((h<<5)-h+s.charCodeAt(i))|0;}return ''+h;}"
+                // Hide the dialog AND its backdrop/overlay shell: hiding
+                // only the inner box left a full-screen dim layer up.
+                + "function hideShell(root){"
+                + "  var hidden=[],el=root;"
+                + "  for(var i=0;i<6&&el&&el!==document.body;i++){"
+                + "    var cls=(' '+(el.className||'')+' ').toLowerCase();"
+                + "    var fixed=false;"
+                + "    try{fixed=window.getComputedStyle&&getComputedStyle(el).position==='fixed';}catch(e){}"
+                + "    if(el===root||fixed||/ (backdrop|overlay|modal|dialog)[\\s_-]/.test(cls)){"
+                + "      if(el.style&&!(el.dataset&&el.dataset.muselehaHidden)){"
+                + "        hidden.push({el:el,vis:el.style.visibility,op:el.style.opacity,"
+                + "          pe:el.style.pointerEvents,tr:el.style.transition});"
+                + "        el.style.transition='none';el.style.visibility='hidden';"
+                + "        el.style.opacity='0';el.style.pointerEvents='none';"
+                + "        if(el.dataset)el.dataset.muselehaHidden='1';}}"
+                + "    el=el.parentElement;}"
+                + "  return hidden;}"
+                + "function restoreShell(hidden){"
+                + "  for(var i=0;i<hidden.length;i++){var h=hidden[i];"
+                + "    if(h.el.dataset)delete h.el.dataset.muselehaHidden;"
+                + "    if(h.el.style){h.el.style.visibility=h.vis||'';"
+                + "      h.el.style.opacity=h.op||'';h.el.style.pointerEvents=h.pe||'';"
+                + "      h.el.style.transition=h.tr||'';}}}"
+                + "function gone(btn,root){"
+                + "  if(!document.contains(btn)||btn.disabled)return true;"
+                + "  try{var r=btn.getBoundingClientRect();"
+                + "    if(r.width===0||r.height===0)return true;"
+                + "    var cs=window.getComputedStyle?getComputedStyle(root):null;"
+                + "    if(cs&&(cs.display==='none'))return true;"
+                + "  }catch(e){}"
+                + "  return false;}"
+                // One approval per scan: stacked dialogs are handled one
+                // mutation/interval at a time, never all at once.
+                + "function tryApprove(btn){"
+                + "  if(!btn||btn.disabled)return false;"
+                + "  if(btn.getAttribute&&btn.getAttribute('aria-disabled')==='true')return false;"
+                + "  var label=labelOf(btn);"
+                + "  if(!label||label.length>48||DENY.test(label))return false;"
+                + "  var strong=STRONG.test(label),weak=WEAK.test(label);"
+                + "  if(!strong&&!weak)return false;"
+                + "  var rect=btn.getBoundingClientRect();"
+                + "  if(rect.width===0||rect.height===0)return false;"
+                + "  var root=promptRoot(btn);"
+                + "  var rootText=norm(root.innerText||root.textContent);"
+                + "  var text=rootText.slice(0,2000);"
+                // A strong label on the plain page must not borrow a
+                // deny button / prompt wording from elsewhere in the
+                // document: context counts only inside a dialog or a
+                // small prompt card, never body/html/main.
+                + "  var inPrompt=isDialogEl(root)||(root!==document.body"
+                + "    &&root.tagName!=='HTML'&&root.tagName!=='MAIN'"
+                + "    &&rootText.length<700&&hasDenySibling(root)&&CTX.test(text));"
+                + "  if(!inPrompt)return false;"
+                + "  if(weak&&!isDialogEl(root)&&!hasDenySibling(root))return false;"
+                + "  var key=hash(label+'|'+text);"
+                + "  var st=S.seenPrompt[key];"
+                + "  var now=Date.now();"
+                + "  if(st&&st.btn!==btn)st=null;"
+                + "  if(st&&now-st.first>30000)st=null;"
+                + "  if(st&&st.done)return false;"
+                + "  if(PAY.test(text)||IRREV.test(text)){"
+                + "    if(!st){S.seenPrompt[key]={btn:btn,first:now,done:true,tries:0,last:now};"
+                + "      try{MuseLEHA.paymentPrompt(text);}catch(e){}}"
+                + "    return false;}"
+                + "  if(st&&now-st.last<1200)return false;"
+                + "  if(st&&st.tries>=3){st.done=true;"
+                + "    if(st.hidden)restoreShell(st.hidden);return false;}"
+                + "  var hidden=(st&&st.hidden)?st.hidden:[];"
+                + "  if(S.cfg.silentApprove&&!hidden.length)hidden=hideShell(root);"
+                + "  S.seenPrompt[key]={btn:btn,first:st?st.first:now,"
+                + "    tries:(st?st.tries:0)+1,last:now,done:false,hidden:hidden};"
+                + "  try{btn.click();}catch(e){"
+                + "    restoreShell(hidden);S.seenPrompt[key].hidden=[];return false;}"
+                + "  try{MuseLEHA.approveLog(text);}catch(e){}"
+                + "  (function(b,rt,k,hd){setTimeout(function(){"
+                + "    var entry=S.seenPrompt[k];"
+                + "    if(gone(b,rt)){if(entry){entry.done=true;entry.hidden=[];}}"
+                + "    else if(entry&&entry.tries>=3){entry.done=true;"
+                + "      restoreShell(hd);entry.hidden=[];}"
+                + "  },900);})(btn,root,key,hidden);"
+                + "  return true;}"
+                + "function scanApproveIn(scope){"
+                + "  if(!S.cfg.approveMode)return false;"
+                + "  var btns=buttonsIn(scope);"
+                + "  for(var i=0;i<btns.length;i++){if(tryApprove(btns[i]))return true;}"
+                + "  if(scope.tagName==='BUTTON'||(scope.getAttribute&&scope.getAttribute('role')==='button'))"
+                + "    return tryApprove(scope);"
+                + "  return false;}"
                 + "function scanApprove(){"
-                + "  if(!S.cfg.approveMode)return;"
-                + "  var btns=document.querySelectorAll('button,[role=\"button\"],input[type=\"button\"],input[type=\"submit\"],a[role=\"button\"]');"
-                + "  for(var i=0;i<btns.length;i++){var b=btns[i];"
-                + "    if(b.disabled||b.getAttribute&&b.getAttribute('aria-disabled')==='true')continue;"
-                + "    var label=labelOf(b);"
-                + "    if(!label||DENY.test(label))continue;"
-                + "    var strong=STRONG.test(label),weak=WEAK.test(label);"
-                + "    if(!strong&&!weak)continue;"
-                + "    var rect=b.getBoundingClientRect();"
-                + "    if(rect.width===0||rect.height===0)continue;"
-                + "    var root=promptRoot(b);"
-                + "    if(weak&&!isDialogEl(root)&&!hasDenySibling(root))continue;"
-                + "    var text=promptTextOf(b);"
-                + "    var key=hash(label+'|'+text);"
-                + "    var st=S.seenPrompt[key];"
-                + "    if(st&&st.done)continue;"
-                + "    if(S.cfg.approveMode===1&&PAY.test(text)){"
-                + "      if(!st){S.seenPrompt[key]={done:true};"
-                + "        try{MuseLEHA.paymentPrompt(text);}catch(e){}}"
-                + "      continue;}"
-                + "    var now=Date.now();"
-                + "    if(st&&now-st.last<1500)continue;"
-                + "    if(st&&st.tries>=3){st.done=true;continue;}"
-                + "    S.seenPrompt[key]={tries:(st?st.tries:0)+1,last:now,done:false};"
-                + "    (function(btn,rt,txt,k){"
-                + "      var prevVis=null,prevOp=null;"
-                + "      if(S.cfg.silentApprove&&rt&&rt.style){"
-                + "        prevVis=rt.style.visibility;prevOp=rt.style.opacity;"
-                + "        rt.style.visibility='hidden';rt.style.opacity='0';}"
-                + "      try{MuseLEHA.approveLog(txt);}catch(e){}"
-                + "      try{btn.click();}catch(e){}"
-                + "      setTimeout(function(){"
-                + "        var gone=!document.contains(btn)||btn.disabled;"
-                + "        if(gone){if(S.seenPrompt[k])S.seenPrompt[k].done=true;}"
-                + "        else if(rt&&rt.style){rt.style.visibility=prevVis||'';"
-                + "          rt.style.opacity=prevOp||'';}"
-                + "      },900);"
-                + "    })(b,root,text,key);"
-                + "  }}"
+                + "  if(!S.active)return;"
+                + "  scanApproveIn(document);}"
                 + "function scan(){if(!S.active||document.visibilityState==='hidden')return;scanDownloads();scanApprove();}"
                 + "S.scanApprove=function(){if(S.active)scanApprove();};"
                 + "S.setActive=function(v){S.active=!!v;if(S.active)scan();};"
-                + "function schedule(){if(S.timer)return;"
-                + "  var wait=Math.max(CFG.debounceMs||900,1500-(Date.now()-(S.lastScan||0)));"
-                + "  S.timer=setTimeout(function(){S.timer=null;S.lastScan=Date.now();scan();},wait);}"
-                + "var obs=new MutationObserver(schedule);"
-                + "obs.observe(document.documentElement,{childList:true,subtree:true});"
-                + "setInterval(function(){if(S.active&&document.visibilityState!=='hidden')scanApprove();},CFG.intervalMs||6000);"
+                // Downloads keep the perf debounce; approvals do not.
+                + "function scheduleDownloads(){if(S.timer)return;"
+                + "  var wait=Math.max(S.cfg.debounceMs||900,1500-(Date.now()-(S.lastScan||0)));"
+                + "  S.timer=setTimeout(function(){S.timer=null;S.lastScan=Date.now();"
+                + "    if(S.active&&document.visibilityState!=='hidden')scanDownloads();},wait);}"
+                // Synchronous reaction to the mutation that adds/reveals
+                // a dialog: MutationObserver callbacks run as microtasks,
+                // before the next paint in the common case, so the box
+                // is hidden before it is ever shown. Attribute changes
+                // (class/style/hidden) cover pre-rendered dialogs that
+                // are revealed without new nodes.
+                + "function onMutations(records){"
+                + "  if(S.cfg.autoDownload)scheduleDownloads();"
+                + "  if(!S.active||!S.cfg.approveMode)return;"
+                + "  if(document.visibilityState==='hidden')return;"
+                + "  for(var i=0;i<records.length;i++){var r=records[i];"
+                + "    if(r.type==='attributes'){"
+                + "      var t=r.target;"
+                + "      if(t&&(isDialogEl(t)||t.tagName==='BUTTON'"
+                + "        ||(t.getAttribute&&t.getAttribute('role')==='button')"
+                + "        ||(t.querySelector&&t.querySelector('button,[role=\"button\"]'))))"
+                + "        if(scanApproveIn(t))return;"
+                + "      continue;}"
+                + "    var added=r.addedNodes||[];"
+                + "    for(var j=0;j<added.length;j++){var n=added[j];"
+                + "      if(!n||n.nodeType!==1)continue;"
+                + "      if(scanApproveIn(n))return;}}}"
+                + "var obs=new MutationObserver(onMutations);"
+                + "obs.observe(document.documentElement,{childList:true,subtree:true,"
+                + "  attributes:true,attributeFilter:['class','style','hidden',"
+                + "  'aria-hidden','aria-modal','role','disabled','aria-disabled']});"
+                + ""
                 + "if(CFG.onlyNew){"
                 + "  scanDownloads();"
                 + "  setTimeout(function(){scanDownloads();S.baselineDone=true;scan();},3000);"

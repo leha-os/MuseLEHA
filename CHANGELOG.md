@@ -6,6 +6,36 @@ versioning for the Android app (`android/version.properties`).
 
 <!-- CHANGELOG:INSERT -->
 
+## [1.9.4] - 2026-12-24
+
+Android (versionCode 31, install-over) + Desktop, shared version.
+Deep reload fix for Desktop: removed the token fetch/XHR observer
+that cloned /api/ responses (including streaming chat), throttled
+the auto-approve DOM scan during streaming, skipped identical
+state pushes and tab-strip rebuilds, kept meta.ai navigation
+in-app, raised the warm-account floor to 15, and the installer
+now closes a running/tray copy before upgrading. Added
+nav-diagnostics.log in userData recording every main-frame
+navigation with its trigger (manual/page/crash/job/team/blocked).
+
+## [1.9.3] - 2026-12-24
+
+Android (versionCode 30, install-over) + Desktop, shared version.
+Removed automatic reload/polling loops, single token badge,
+Desktop account bar on the left, rounded logo corners, restored
+the in-app Team Muse frame.
+
+
+## [1.9.2] - 2026-12-24
+
+Android (versionCode 29, install-over) + Desktop, shared version.
+Drive/file link taps now download in the background with the original
+filename and no covering sheet/modal (Android opens the system installer
+for APKs; Desktop saves installers without auto-running them). Silent
+auto-approve, only when explicitly enabled per account (default off),
+hides the approval dialog/backdrop before clicking and shows a brief
+status chip; payment and irreversible prompts stay visible.
+
 ## [1.9.1] - 2026-12-24
 
 Android (versionCode 28, install-over) + Desktop, shared version.

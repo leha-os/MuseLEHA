@@ -20,11 +20,15 @@ public final class DriveLinks {
 
     private static final Pattern FILE_ID = Pattern.compile(
             "(?:drive\\.google\\.com/(?:file/d/|open\\?[^#]*\\bid=|uc\\?[^#]*\\bid=)"
-            + "|docs\\.google\\.com/[^/]+/d/)([A-Za-z0-9_-]{10,})");
+            + "|docs\\.google\\.com/[^/]+/d/"
+            + "|drive\\.usercontent\\.google\\.com/download\\?[^#]*\\bid=)"
+            + "([A-Za-z0-9_-]{10,})");
     private static final Pattern FORM = Pattern.compile(
             "(?is)<form[^>]+action=[\"']([^\"']+)[\"'][^>]*>(.*?)</form>");
     private static final Pattern INPUT = Pattern.compile(
-            "(?is)<input[^>]+name=[\"']([^\"']+)[\"'][^>]*>");
+            "(?is)\\bname=[\"']([^\"']+)[\"']");
+    private static final Pattern INPUT_TAG = Pattern.compile(
+            "(?is)<input\\b[^>]*>");
     private static final Pattern VALUE = Pattern.compile(
             "(?is)value=[\"']([^\"']*)[\"']");
     private static final Pattern HREF = Pattern.compile(
@@ -51,6 +55,11 @@ public final class DriveLinks {
         if (id == null) { if (url != null) out.add(url); return out; }
         out.add("https://drive.usercontent.google.com/download?id=" + id
                 + "&export=download&confirm=t");
+        // A second Google account signed into the same profile can make
+        // the bare endpoint bounce to a login page; authuser=0 pins the
+        // first account, which is the one the chat link was opened with.
+        out.add("https://drive.usercontent.google.com/download?id=" + id
+                + "&export=download&confirm=t&authuser=0");
         out.add("https://drive.google.com/uc?export=download&confirm=t&id=" + id);
         out.add("https://docs.google.com/uc?export=download&confirm=t&id=" + id);
         if (!out.contains(url)) out.add(url);
@@ -66,11 +75,17 @@ public final class DriveLinks {
     /** View/share/uc URL -> direct download URL; other URLs unchanged. */
     public static String directDownloadUrl(String url) {
         if (url == null) return null;
-        if (url.contains("drive.usercontent.google.com")) return url;
+        if (url.contains("drive.usercontent.google.com")
+                && (url.contains("confirm=") || url.contains("uuid="))) {
+            return url;
+        }
         Matcher m = FILE_ID.matcher(url);
         if (m.find()) {
-            return "https://drive.usercontent.google.com/download?id="
+            String out = "https://drive.usercontent.google.com/download?id="
                     + m.group(1) + "&export=download&confirm=t";
+            Matcher au = Pattern.compile("[?&]authuser=(\\d+)").matcher(url);
+            if (au.find()) out += "&authuser=" + au.group(1);
+            return out;
         }
         return url;
     }
@@ -92,12 +107,15 @@ public final class DriveLinks {
                 continue;
             }
             StringBuilder qs = new StringBuilder();
-            Matcher in = INPUT.matcher(body);
+            Matcher in = INPUT_TAG.matcher(body);
             while (in.find()) {
-                Matcher v = VALUE.matcher(in.group(0));
+                String tag = in.group(0);
+                Matcher n = INPUT.matcher(tag);
+                if (!n.find()) continue;
+                Matcher v = VALUE.matcher(tag);
                 String val = v.find() ? v.group(1) : "";
                 if (qs.length() > 0) qs.append('&');
-                qs.append(enc(in.group(1))).append('=').append(enc(val));
+                qs.append(enc(n.group(1))).append('=').append(enc(val));
             }
             String abs = absolutize(action, baseUrl);
             if (qs.length() == 0) return abs;
@@ -105,6 +123,21 @@ public final class DriveLinks {
         }
         Matcher h = HREF.matcher(page);
         if (h.find()) return absolutize(h.group(1).trim(), baseUrl);
+        // JSON-embedded downloadUrl / script redirect (escaped slashes
+        // and \u0026 separators) used by newer Drive interstitials.
+        String unescaped = page.replace("\\/", "/")
+                .replace("\\u0026", "&").replace("\\u003d", "=");
+        Matcher json = Pattern.compile(
+            "(?is)\"(?:downloadUrl|download_url)\"\\s*:\\s*\""
+            + "(https:[^\"]*(?:usercontent|export=download)[^\"]*)\"")
+            .matcher(unescaped);
+        if (json.find()) return absolutize(json.group(1).trim(), baseUrl);
+        Matcher loc = Pattern.compile(
+            "(?is)(?:window\\.location(?:\\.href)?\\s*=|location\\.replace\\()"
+            + "\\s*[\"']([^\"']*(?:drive\\.usercontent\\.google\\.com"
+            + "|/uc\\?[^\"']*export=download)[^\"']*)[\"']")
+            .matcher(unescaped);
+        if (loc.find()) return absolutize(loc.group(1).trim(), baseUrl);
         Matcher meta = Pattern.compile(
             "(?is)<meta[^>]+http-equiv=[\"']refresh[\"'][^>]+content=[\"'][^;]*;\\s*url=([^\"']+)[\"']")
             .matcher(page);
@@ -118,6 +151,28 @@ public final class DriveLinks {
             }
         }
         return null;
+    }
+
+    /**
+     * A chat-card suggestion is only trusted for a Drive file when it
+     * carries a real file extension; link text that is just the URL or
+     * the "/view" path segment must not rename the download (the
+     * Content-Disposition original name wins instead).
+     */
+    public static String suggestedName(String url, String suggested) {
+        if (suggested == null) return null;
+        String s = suggested.trim();
+        if (s.isEmpty() || s.contains("://")) return null;
+        if (isDriveFileUrl(url)
+                && !s.matches("(?i).+\\.[a-z0-9]{1,10}$")) return null;
+        return s;
+    }
+
+    /** True when a redirect/HTML hop landed on a Google sign-in page. */
+    public static boolean isLoginUrl(String url) {
+        return url != null && (url.contains("accounts.google.com")
+                || url.contains("/ServiceLogin")
+                || url.contains("accounts.youtube.com"));
     }
 
     public static boolean looksLikeInterstitial(String html) {

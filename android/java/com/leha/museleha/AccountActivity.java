@@ -78,6 +78,15 @@ public abstract class AccountActivity extends Activity {
     private String pendingDraft = "";
     private LinearLayout downloadChip;
     private TextView downloadRetry;
+    private LinearLayout statusChip;
+    private TextView statusText;
+    private final Runnable hideStatusChip = () -> {
+        if (statusChip != null) statusChip.setVisibility(View.GONE);
+    };
+    private final Runnable hideDownloadChip = () -> hideDownloadProgress();
+    private long lastInjectAt;
+    private String lastInjectUrl;
+    private String lastInjectConfig;
     private ProgressBar downloadBar;
     private TextView downloadText;
     private FrameLayout contentBox;
@@ -99,8 +108,7 @@ public abstract class AccountActivity extends Activity {
     private boolean tokenResumed;
     private final Runnable tokenRunnable = new Runnable() {
         @Override public void run() {
-            scanTokenUsage();
-            if (tokenResumed && webView != null) webView.postDelayed(this, 180000);
+            // Manual token refresh only.
         }
     };
     private View dragItem;
@@ -177,6 +185,19 @@ public abstract class AccountActivity extends Activity {
                     this::goBackInstant);
         }
         updateBackState();
+        handleRetryDownloadIntent(getIntent());
+    }
+
+    /** Download-error notification tap: retry in this account process
+     *  (correct cookies), as a background download with chip. */
+    private void handleRetryDownloadIntent(Intent intent) {
+        if (intent == null) return;
+        String url = intent.getStringExtra(Notify.EXTRA_RETRY_URL);
+        if (url == null || url.isEmpty()) return;
+        intent.removeExtra(Notify.EXTRA_RETRY_URL);
+        String name = intent.getStringExtra(Notify.EXTRA_RETRY_NAME);
+        intent.removeExtra(Notify.EXTRA_RETRY_NAME);
+        startManualDownload(webView, url, name, null, null);
     }
 
     /**
@@ -587,11 +608,6 @@ public abstract class AccountActivity extends Activity {
         FrameLayout frame = new FrameLayout(this);
         int frameSize = Ui.dp(this, compactWindow ? 42 : 46); frame.setClipChildren(false); frame.setClipToPadding(false);
         frame.setLayoutParams(new LinearLayout.LayoutParams(frameSize, frameSize));
-        if (active) {
-            View ring = new View(this);
-            ring.setBackground(Ui.ring(this, Ui.accent(this), 2));
-            frame.addView(ring, new FrameLayout.LayoutParams(frameSize, frameSize));
-        }
         int avSize = compactWindow ? 29 : 33;
         View avatar = Ui.avatarView(this, a, avSize, 16);
         FrameLayout.LayoutParams avLp = new FrameLayout.LayoutParams(
@@ -613,15 +629,6 @@ public abstract class AccountActivity extends Activity {
         { // Token remaining: option1 badge + option2 progress ring,
           // overlaid on avatar corner/edge, zero extra layout space.
             int pct = aState.tokenPercent;
-            android.widget.ProgressBar ring = new android.widget.ProgressBar(
-                    this, null, android.R.attr.progressBarStyleHorizontal);
-            ring.setMax(100);
-            ring.setProgress(pct < 0 ? 0 : pct);
-            ring.setProgressDrawable(Ui.tokenRing(this,
-                    TokenUsage.levelColor(pct)));
-            ring.setLayoutParams(new FrameLayout.LayoutParams(
-                    frameSize, frameSize));
-            frame.addView(ring);
             TextView badge = new TextView(this);
             badge.setText(TokenUsage.label(pct));
             badge.setTextSize(9f); badge.setMinWidth(Ui.dp(this,28));
@@ -1583,6 +1590,45 @@ public abstract class AccountActivity extends Activity {
         startActivity(i);
     }
 
+    /**
+     * Inject page scripts as early as possible, not only onPageFinished:
+     * a Drive link tapped (or an approval dialog shown) while the SPA is
+     * still loading previously had no intercept/observer at all. Scripts
+     * are idempotent in-page; native throttling avoids re-parsing the
+     * bundle on every progress tick / SPA history update.
+     */
+    private void injectPageScripts(WebView view, boolean force) {
+        if (view == null || bridge == null) return;
+        String url = view.getUrl();
+        if (url == null || !(url.startsWith("http://")
+                || url.startsWith("https://"))) return;
+        Store.Account account = Store.loadAccount(this, slot());
+        String config = account.autoDownload + "|" + account.approveMode
+                + "|" + account.silentApprove + "|" + account.dlOnlyNew;
+        long now = System.currentTimeMillis();
+        if (!force && url.equals(lastInjectUrl)
+                && config.equals(lastInjectConfig)) {
+            return;
+        }
+        lastInjectUrl = url;
+        lastInjectConfig = config;
+        lastInjectAt = now;
+        AutoEngine.attachAndInject(view, bridge, slot());
+    }
+
+    /** Settings changed in another activity (auto-approve/download
+     *  toggles): push the new config into the live page on return, so
+     *  enabling silent approve takes effect without a reload. */
+    private void refreshPageScriptsIfConfigChanged() {
+        if (webView == null || bridge == null) return;
+        Store.Account account = Store.loadAccount(this, slot());
+        String config = account.autoDownload + "|" + account.approveMode
+                + "|" + account.silentApprove + "|" + account.dlOnlyNew;
+        if (!config.equals(lastInjectConfig)) {
+            injectPageScripts(webView, true);
+        }
+    }
+
     private void setupWebView(final WebView view) {
         WebSettings s = view.getSettings();
         s.setJavaScriptEnabled(true);
@@ -1619,9 +1665,26 @@ public abstract class AccountActivity extends Activity {
             s.setUserAgentString(ua);
         }
 
-        bridge = new AutoEngine.Bridge(this, slot());
+        // One bridge per account activity, shared by the main view and
+        // any popup: recreating it for a popup overwrote the field and
+        // the page URL/referer the main page downloads relied on.
+        if (bridge == null) {
+            bridge = new AutoEngine.Bridge(this, slot());
+            bridge.setDownloadUi(downloadListenerUi());
+            bridge.setApproveUi(new AutoEngine.Bridge.ApproveUi() {
+                @Override public void onAutoApproved(String snippet) {
+                    showStatusChip("Đã tự duyệt", 1800);
+                }
+                @Override public void onNeedsUser(String snippet) {
+                    showStatusChip("Cần bạn tự duyệt · thanh toán/"
+                            + "không hoàn tác", 6000);
+                }
+            });
+            bridge.setBlobRetryHandler((url, name) ->
+                    streamBlobInPage(popupView != null ? popupView : webView,
+                            url, name));
+        }
         bridge.setUserAgent(s.getUserAgentString());
-        bridge.setDownloadUi(downloadListenerUi());
         bridge.setTitleUi(name -> {
             if (name != null && !name.isEmpty() && stripBox != null) {
                 // Debounce: title can flap during SPA navigation;
@@ -1643,6 +1706,19 @@ public abstract class AccountActivity extends Activity {
                 super.onPageStarted(view, url, favicon);
                 if (view == webView || view == popupView) { setReloading(true); updateBackState(); }
                 scrubPageIdentity(view);
+                // A _blank Drive/file link opens this popup with a
+                // transport load that never passes shouldOverrideUrlLoading,
+                // so the Drive preview used to sit there and its own
+                // download button failed. Intercept here instead:
+                // background download, popup closed, chip only.
+                if (view == popupView && url != null
+                        && (DriveLinks.isDriveFileUrl(url)
+                            || FileNames.isDownloadUrl(url))) {
+                    view.stopLoading();
+                    startManualDownload(webView, url, null, null, null);
+                    closePopup();
+                    return;
+                }
             }
 
             @Override
@@ -1754,14 +1830,11 @@ public abstract class AccountActivity extends Activity {
                     lastCookieFlushAt = nowMs;
                     CookieManager.getInstance().flush();
                 }
-                if (bridge != null) {
-                    AutoEngine.attachAndInject(view, bridge, slot());
-                }
+                injectPageScripts(view, true);
                 if (view == webView) {
                     Store.saveState(AccountActivity.this, slot(), url,
                             view.getTitle(), 0);
                     restoreDraftOnce(view);
-                    view.postDelayed(() -> scanTokenUsage(), 10000);
                     if (url != null && url.startsWith("http")) {
                         updateTaskDescription();
                     }
@@ -1774,6 +1847,7 @@ public abstract class AccountActivity extends Activity {
                 if (url != null && url.startsWith("http") && view == webView) {
                     Store.saveState(AccountActivity.this, slot(), url, null, 0);
                 }
+                // SPA route: scripts persist; never re-inject/poll.
                 updateBackState();
             }
 
@@ -1817,7 +1891,7 @@ public abstract class AccountActivity extends Activity {
                 popupView = child;
                 setupWebView(child);
                 child.setDownloadListener((url, ua, cd, mime, len) ->
-                        startManualDownload(url, null, mime, cd));
+                        startManualDownload(child, url, null, mime, cd));
                 popupBox = new FrameLayout(AccountActivity.this);
                 popupBox.setBackgroundColor(Ui.bg(AccountActivity.this));
                 LinearLayout popupRoot = new LinearLayout(AccountActivity.this);
@@ -1862,6 +1936,25 @@ public abstract class AccountActivity extends Activity {
             @Override
             public void onCloseWindow(WebView window) {
                 if (window == popupView) closePopup();
+            }
+
+            @Override
+            public boolean onJsConfirm(WebView view, String url,
+                    String message, android.webkit.JsResult result) {
+                Store.Account account = Store.loadAccount(
+                        AccountActivity.this, slot());
+                if (ApprovePolicy.mayAutoApprove(account.approveMode,
+                        account.silentApprove, message)) {
+                    AutoLog.add(AccountActivity.this, slot(), "approve",
+                            "Đã tự duyệt hộp thoại: "
+                                    + Scheduler.snippet(message));
+                    showStatusChip("Đã tự duyệt", 1800);
+                    result.confirm();
+                    return true;
+                }
+                // Payment/irreversible, or auto-approve off: the dialog
+                // stays visible for the user (default handling).
+                return super.onJsConfirm(view, url, message, result);
             }
 
             @Override
@@ -1944,7 +2037,7 @@ public abstract class AccountActivity extends Activity {
                 streamBlobInPage(view, url, null);
                 return;
             }
-            startManualDownload(url, null, mimeType, contentDisposition);
+            startManualDownload(view, url, null, mimeType, contentDisposition);
         });
     }
 
@@ -2002,18 +2095,26 @@ public abstract class AccountActivity extends Activity {
         }
     }
 
-    /** Manual download with progress dialog; always runs (auto toggle
-     *  only governs automatic downloads). */
+    /** Manual download in the background with a small chip (never a
+     *  modal/sheet); always runs — the auto toggle only governs
+     *  automatic downloads. Source view supplies referer/UA and is the
+     *  page a blob:/data: payload lives in. */
     private void startManualDownload(String url, String suggested,
             String mime, String contentDisposition) {
+        startManualDownload(webView, url, suggested, mime, contentDisposition);
+    }
+
+    private void startManualDownload(WebView source, String url,
+            String suggested, String mime, String contentDisposition) {
         if (url == null) return;
+        WebView src = source != null ? source : webView;
         if (url.startsWith("blob:") || url.startsWith("data:")) {
-            streamBlobInPage(webView, url, suggested);
+            streamBlobInPage(src, url, suggested);
             return;
         }
-        String referer = webView != null ? webView.getUrl() : null;
-        String ua = webView != null
-                ? webView.getSettings().getUserAgentString() : null;
+        String referer = src != null ? src.getUrl() : null;
+        String ua = src != null
+                ? src.getSettings().getUserAgentString() : null;
         Downloader.markSeenIfNew(this, slot(), url);
         String saved = Downloader.enqueueManual(this, slot(), url, suggested,
                 mime, ua, contentDisposition, referer, downloadListenerUi());
@@ -2021,8 +2122,10 @@ public abstract class AccountActivity extends Activity {
             AutoLog.add(this, slot(), "download", "Tải tệp: " + saved);
             showDownloadProgress(saved, 0, -1);
         } else {
-            Toast.makeText(this, "Không tải được tệp này",
-                    Toast.LENGTH_LONG).show();
+            showDownloadChip("Không tải được tệp này — liên kết không hợp lệ",
+                    -1, "Thử lại",
+                    () -> startManualDownload(src, url, suggested, mime,
+                            contentDisposition));
         }
     }
 
@@ -2039,9 +2142,11 @@ public abstract class AccountActivity extends Activity {
                 view.evaluateJavascript(DownloadScript.script(), v2 ->
                         view.evaluateJavascript(script, v3 -> {
                             if (v3 == null || !v3.contains("ok")) {
-                                Toast.makeText(AccountActivity.this,
-                                        "Không tải được tệp này, bấm lại giúp tôi",
-                                        Toast.LENGTH_LONG).show();
+                                showDownloadChip(
+                                        (name != null ? name : "Tệp")
+                                                + " — tải thất bại",
+                                        -1, "Thử lại",
+                                        () -> streamBlobInPage(view, url, name));
                             }
                         }));
             }
@@ -2058,17 +2163,28 @@ public abstract class AccountActivity extends Activity {
 
             @Override
             public void onDone(String name, Uri uri, String mime) {
-                hideDownloadProgress();
-                Toast.makeText(AccountActivity.this,
-                        "Đã tải: " + name, Toast.LENGTH_LONG).show();
-                openDownloaded(uri, mime);
+                boolean apk = mime != null
+                        && mime.contains("package-archive");
+                if (apk) {
+                    hideDownloadProgress();
+                    openDownloaded(uri, mime);
+                } else {
+                    // No chooser sheet: brief done chip; the download
+                    // notification opens the file on tap.
+                    showDownloadChip("Đã tải: " + name, 100, null, null);
+                    if (downloadChip != null) {
+                        downloadChip.removeCallbacks(hideDownloadChip);
+                        downloadChip.postDelayed(hideDownloadChip, 4000);
+                    }
+                }
             }
 
             @Override
             public void onError(String name, String message, Runnable retry) {
-                showDownloadChip(name + " — tải thất bại", -1, retry);
-                Toast.makeText(AccountActivity.this,
-                        "Tải thất bại: " + name, Toast.LENGTH_LONG).show();
+                showDownloadChip(name + " — tải thất bại"
+                        + (message != null && !message.isEmpty()
+                                ? " · " + message : ""),
+                        -1, retry != null ? "Thử lại" : null, retry);
             }
         };
     }
@@ -2077,12 +2193,13 @@ public abstract class AccountActivity extends Activity {
         int pct = total > 0 ? (int) Math.min(100, done * 100 / total) : -1;
         String label = name + (pct >= 0 ? " · " + pct + "%"
                 : done > 0 ? " · " + (done / 1024) + " KB" : " · đang tải…");
-        showDownloadChip(label, pct, null);
+        showDownloadChip(label, pct, null, null);
     }
 
     /** Non-blocking bottom progress chip: page stays usable, download
      *  continues in background with a system notification. */
-    private void showDownloadChip(String label, int pct, Runnable retry) {
+    private void showDownloadChip(String label, int pct, String actionLabel,
+                                  Runnable retry) {
         if (isFinishing() || isDestroyed() || contentBox == null) return;
         if (downloadChip == null) {
             downloadChip = new LinearLayout(this);
@@ -2116,6 +2233,12 @@ public abstract class AccountActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 5));
             lp.topMargin = Ui.dp(this, 8);
             downloadChip.addView(downloadBar, lp);
+        }
+        if (downloadChip.getParent() != contentBox) {
+            if (downloadChip.getParent() instanceof ViewGroup) {
+                ((ViewGroup) downloadChip.getParent())
+                        .removeView(downloadChip);
+            }
             FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -2131,7 +2254,11 @@ public abstract class AccountActivity extends Activity {
             downloadBar.setIndeterminate(pct < 0);
             if (pct >= 0) downloadBar.setProgress(pct);
         }
+        if (downloadChip != null) {
+            downloadChip.removeCallbacks(hideDownloadChip);
+        }
         if (downloadRetry != null) {
+            if (actionLabel != null) downloadRetry.setText(actionLabel);
             downloadRetry.setVisibility(retry != null ? View.VISIBLE : View.GONE);
             downloadRetry.setOnClickListener(retry == null ? null : v -> {
                 showDownloadProgress(label, 0, -1);
@@ -2144,21 +2271,76 @@ public abstract class AccountActivity extends Activity {
         if (downloadChip != null) downloadChip.setVisibility(View.GONE);
     }
 
+    /** Small brief status chip (auto-approve / needs-user): never a
+     *  modal, sheet, toast or notification for a silent approval. */
+    private void showStatusChip(String label, long showMs) {
+        if (isFinishing() || isDestroyed() || contentBox == null) return;
+        if (statusChip == null) {
+            statusChip = new LinearLayout(this);
+            statusChip.setOrientation(LinearLayout.HORIZONTAL);
+            statusChip.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            int pad = Ui.dp(this, 12);
+            statusChip.setPadding(pad, Ui.dp(this, 8), pad, Ui.dp(this, 8));
+            statusChip.setBackground(Ui.rounded(Ui.cardColor(this),
+                    Ui.dp(this, 16)));
+            statusChip.setElevation(Ui.dp(this, 6));
+            statusText = Ui.label(this, label, 13, Ui.text(this), true);
+            statusText.setMaxLines(1);
+            statusText.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            statusChip.addView(statusText);
+        }
+        if (statusChip.getParent() != contentBox) {
+            if (statusChip.getParent() instanceof ViewGroup) {
+                ((ViewGroup) statusChip.getParent()).removeView(statusChip);
+            }
+            FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    android.view.Gravity.BOTTOM
+                            | android.view.Gravity.CENTER_HORIZONTAL);
+            int m = Ui.dp(this, 12);
+            flp.setMargins(m, 0, m, Ui.dp(this, 76));
+            contentBox.addView(statusChip, flp);
+        }
+        statusText.setText(label);
+        statusChip.setVisibility(View.VISIBLE);
+        statusChip.bringToFront();
+        statusChip.removeCallbacks(hideStatusChip);
+        statusChip.postDelayed(hideStatusChip, showMs);
+    }
+
     private void openDownloaded(Uri uri, String mime) {
         if (uri == null) return;
+        boolean apk = mime != null && mime.contains("package-archive");
+        if (!apk) return; // done chip + notification cover other files
+        // Without the unknown-sources grant the installer refuses the
+        // APK; surface that as a chip action, not a dead end.
+        if (Build.VERSION.SDK_INT >= 26
+                && !getPackageManager().canRequestPackageInstalls()) {
+            showDownloadChip("Đã tải APK — cần cho phép cài đặt ứng dụng",
+                    100, "Cài đặt", () -> {
+                        try {
+                            Intent settings = new Intent(
+                                    android.provider.Settings
+                                            .ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:" + getPackageName()));
+                            settings.addFlags(
+                                    Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(settings);
+                        } catch (Exception ignored) {}
+                        openDownloaded(uri, mime);
+                    });
+            return;
+        }
         try {
             Intent view = new Intent(Intent.ACTION_VIEW);
-            view.setDataAndType(uri, mime != null ? mime : "*/*");
+            view.setDataAndType(uri, mime);
             view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                     | Intent.FLAG_ACTIVITY_NEW_TASK);
-            if (mime != null && mime.contains("package-archive")) {
-                startActivity(view); // system installer
-            } else {
-                startActivity(Intent.createChooser(view, "Mở tệp đã tải"));
-            }
+            startActivity(view); // system installer
         } catch (Exception e) {
-            Toast.makeText(this, "Đã tải xong, mở trong Tải về / Downloads",
-                    Toast.LENGTH_LONG).show();
+            showDownloadChip("Đã tải xong — mở trong Tải về / Downloads",
+                    100, "Thử lại", () -> openDownloaded(uri, mime));
         }
     }
 
@@ -2253,14 +2435,16 @@ public abstract class AccountActivity extends Activity {
                     suggested = title.replaceAll(
                             "(?i)\\s*[-–|]\\s*Google Drive.*$", "").trim();
                 }
-                startManualDownload(urlStr, suggested, null, null);
+                startManualDownload(view, urlStr, suggested, null, null);
+                if (view == popupView) closePopup();
                 return true;
             }
         }
         if (("http".equals(scheme) || "https".equals(scheme))
                 && FileNames.isDownloadUrl(urlStr)
                 && !urlStr.equals(view.getUrl())) {
-            startManualDownload(urlStr, null, null, null);
+            startManualDownload(view, urlStr, null, null, null);
+            if (view == popupView) closePopup();
             return true;
         }
         switch (scheme) {
@@ -2633,6 +2817,7 @@ public abstract class AccountActivity extends Activity {
         // Warm task brought to front: keep the live page exactly as left.
         super.onNewIntent(intent);
         setIntent(intent);
+        handleRetryDownloadIntent(intent);
     }
 
     @Override
@@ -2645,6 +2830,7 @@ public abstract class AccountActivity extends Activity {
         if (webView != null) {
             try { webView.onResume(); } catch (Exception ignored) {}
             AutoEngine.setPageActive(webView, true);
+            refreshPageScriptsIfConfigChanged();
         }
         // Rebuild the strip only when account data actually changed.
         long key = Store.accountsMtime(this) * 31 + slot()
@@ -2663,8 +2849,7 @@ public abstract class AccountActivity extends Activity {
             }, "museleha-state").start();
         }
         updateBackState();
-        tokenResumed = true;
-        if (webView != null) { webView.removeCallbacks(tokenRunnable); webView.postDelayed(tokenRunnable, 2500); }
+        tokenResumed = false; if (webView != null) webView.removeCallbacks(tokenRunnable);
         Perf.log(getFilesDir(), "resume acc" + slot(),
                 System.currentTimeMillis() - t0);
     }

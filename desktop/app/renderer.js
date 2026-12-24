@@ -109,12 +109,7 @@ async function scanTokenUsage(onlySlot, force) {
   } finally { tokenScanBusy = false; }
   return found;
 }
-const tokenScanTimers = new Map();
-function scheduleTokenScan(slot, delay) {
-  clearTimeout(tokenScanTimers.get(slot));
-  tokenScanTimers.set(slot, setTimeout(() => scanTokenUsage(slot), delay || 1500));
-}
-setInterval(() => { if (!document.hidden && state && state.activeSlot) scanTokenUsage(state.activeSlot); }, 300000);
+// Token: manual refresh only; no automatic polling/navigation.
 /* Manual refresh / open-Usage fallback for one account. */
 async function refreshTokenUsage(slot, openUsage) {
   const a = accBySlot(slot);
@@ -195,14 +190,17 @@ async function refreshTokenUsage(slot, openUsage) {
 })();
 
 const lastToast={msg:'',at:0};
-function toast(msg, isError) {
+function toast(msg, isError, opts) {
   if(/chưa tiêm được script|Ứng dụng chưa mở/.test(String(msg))) return;
-  const now=Date.now(); if(msg===lastToast.msg && now-lastToast.at<30000) return; lastToast.msg=msg; lastToast.at=now;
+  const o = opts || {};
+  const now=Date.now();
+  if(!o.force && msg===lastToast.msg && now-lastToast.at<30000) return;
+  lastToast.msg=msg; lastToast.at=now;
   const el = document.createElement('div');
-  el.className = 'toast' + (isError ? ' error' : '');
+  el.className = 'toast' + (isError ? ' error' : '') + (o.chip ? ' chip' : '');
   el.textContent = msg;
   $('#toasts').appendChild(el);
-  setTimeout(() => el.remove(), isError ? 8000 : 4500);
+  setTimeout(() => el.remove(), o.ms || (isError ? 8000 : 4500));
 }
 /* ---- 1.8.9: webview load/restore recovery ----
  * Blank main page with accounts in the left bars came from
@@ -253,6 +251,7 @@ function currentWebview() {
   return webviews.get(state.activeSlot + ':' + ts.activeId) || null;
 }
 function reloadActivePage(force) {
+  try { window.api.nav('reload-log'); } catch (_) {}
   hideWebviewError();
   // Snapshot account/tab: reload must preserve all three. If any
   // state push during reload lost the active account, restore it
@@ -446,7 +445,7 @@ function ensureTabWebview(slot, tab) {
     if (isActive()) $('#url-text').textContent = e.url || 'muse.ai';
   });
   wv.addEventListener('did-navigate-in-page', (e) => {
-    if (e.isMainFrame) { onNavigate(e.url); setTimeout(() => extractTabName(slot, tab, wv), 400); }
+    if (e.isMainFrame) onNavigate(e.url);
   });
   wv.addEventListener('page-title-updated', (e) => {
     // Generic titles ("Chat — Muse 3") never become the tab name;
@@ -465,8 +464,10 @@ function ensureTabWebview(slot, tab) {
       if (slot === (state && state.activeSlot)) renderTabs();
     }
   });
-  wv.addEventListener('did-start-loading', () => {
-    if (isActive()) $('#progress-bar').style.width = '70%';
+  wv.addEventListener('did-start-navigation', (e) => {
+    if (e.isMainFrame && !e.isSameDocument && isActive()) {
+      $('#progress-bar').style.width = '70%';
+    }
   });
   wv.addEventListener('did-stop-loading', () => {
     if (isActive()) $('#progress-bar').style.width = '0';
@@ -476,13 +477,7 @@ function ensureTabWebview(slot, tab) {
     // Pinch / trackpad zoom gesture inside the guest page.
     if (isActive()) zoomStep(e.zoomDirection === 'in' ? 1 : -1);
   });
-  wv.addEventListener('dom-ready', () => { applyZoom(slot); extractTabName(slot, tab, wv); });
-  wv.addEventListener('did-finish-load', () => {
-    extractTabName(slot, tab, wv);
-    // Usage counter loads with the signed-in page; give it a moment,
-    // then read the badge value (observer cache or Settings dialog).
-    scheduleTokenScan(slot, 10000);
-  });
+  wv.addEventListener('dom-ready', () => applyZoom(slot));
   $('#webviews').appendChild(wv);
   webviews.set(key, wv);
   return wv;
@@ -535,11 +530,22 @@ function ensureWebview(slot) {
 }
 let renamingTab = false;
 let lastActiveTabKey = '';
+let tabsSignature = '';
 function renderTabs() {
   if (renamingTab && document.querySelector('.tab-rename')) return;
   if (activeApp) return renderAppTabs();
   const bar = $('#tabs');
   if (!bar || !state) return;
+  // Skip rebuild when nothing visible changed: state pushes are
+  // frequent and tab-strip rebuilds read as flicker/reloading.
+  if (!activeApp && state.activeSlot) {
+    const ts0 = tabsOf(state.activeSlot);
+    const sig = state.activeSlot + '|' + ts0.activeId + '|' +
+      ts0.tabs.map((t) => t.id + ':' + tabDisplayName(state.activeSlot, t) +
+        ':' + (t.favicon || '')).join('|');
+    if (sig === tabsSignature && bar.childElementCount) return;
+    tabsSignature = sig;
+  }
   if (state.activeSlot) inheritAutoTitles(state.activeSlot);
   const keepScroll = bar.scrollLeft; // rebuild must not jump left/right
   bar.innerHTML = '';
@@ -668,7 +674,6 @@ function activateTab(slot, tabId) {
   ts.activeId = tabId;
   const wv = ensureWebview(slot);
   const tab = ts.tabs.find((t) => t.id === tabId);
-  if (tab) setTimeout(() => extractTabName(slot, tab, wv), 300);
   syncWebviews();
   renderTabs();
   window.api.setActiveTab({ slot, tabId });
@@ -1305,11 +1310,10 @@ function renderStrip() {
     el.setAttribute('aria-label', a.name);
     const pct = (a.tokenPercent == null ? -1 : Number(a.tokenPercent));
     el.innerHTML = `${avatarHtml(a)}
-      <span class="acc-label">${esc(a.name)}</span>
-      <span class="acc-token ${TokenUsage.level(pct)}" title="${esc(tokenTitle(a))}">${TokenUsage.label(pct)}</span>`;
+      <span class="acc-label">${esc(a.name)}</span>`;
     el.onclick = () => {
       activeApp = null;
-      if (!a.active) { window.api.openAccount(a.slot); setTimeout(() => scanTokenUsage(a.slot), 1200); }
+      if (!a.active) window.api.openAccount(a.slot);
       else { renderStrip(); syncWebviews(); }
     };
     el.oncontextmenu = (e) => { e.preventDefault(); accountMenu(e.clientX, e.clientY, a); };
@@ -1476,7 +1480,7 @@ function accountSettingsModal(slot) {
     <div class="group">
       <div class="group-title">Tự duyệt khi Muse hỏi</div>
       <div class="segmented">${seg('off', 'Tắt')}${seg('except-payment', 'Trừ thanh toán')}${seg('all', 'Tất cả')}</div>
-      <div class="row-item"><span class="grow">Duyệt ngầm<span class="sub" style="display:block">Ẩn hộp duyệt, không che màn hình</span></span>${switchHtml('aa-silent', a.settings.autoApproveSilent !== false)}</div>
+      <div class="row-item"><span class="grow">Duyệt ngầm<span class="sub" style="display:block">Ẩn hộp duyệt, không che màn hình</span></span>${switchHtml('aa-silent', a.settings.autoApproveSilent === true)}</div>
       <div class="row-item clickable" id="as-aa-logs"><span class="grow">Lịch sử tự duyệt</span><span class="chev">›</span></div>
     </div>
     <div class="group">
@@ -2580,7 +2584,7 @@ function panelSettings(body, acc) {
       <div class="group-title">Tài khoản đang mở</div>
       <div class="row-item clickable" id="ps-acc">${icon('settings')}<span class="grow">${esc(acc ? acc.name : 'Chưa có tài khoản')}</span><span class="chev">›</span></div>
       <div class="row-item"><span class="grow">Duyệt ngầm<span class="sub" style="display:block">Ẩn hộp duyệt, không che màn hình</span></span>
-        ${switchHtml('ps-silent', acc && acc.settings.autoApproveSilent !== false)}</div>
+        ${switchHtml('ps-silent', acc && acc.settings.autoApproveSilent === true)}</div>
       ${acc ? `<div class="row-item clickable danger-row" id="ps-delete">${icon('trash')}<span class="grow">Xoá tài khoản này</span><span class="chev">›</span></div>` : ''}
     </div>
     <div class="group">
@@ -3334,8 +3338,16 @@ window.api.onEvent((ev) => {
   } else if (ev.type === 'loading' && state && ev.slot === state.activeSlot) {
     $('#progress-bar').style.width = ev.loading ? '70%' : '0';
   } else if (ev.type === 'download') {
-    if (ev.state === 'completed') toast('Đã tải: ' + ev.filename);
+    if (ev.state === 'started') {
+      toast('Đang tải: ' + ev.filename, false, { chip: true, ms: 2500, force: true });
+    } else if (ev.state === 'completed') toast('Đã tải: ' + ev.filename);
     else if (ev.state === 'interrupted' || ev.state === 'cancelled') toast('Tải file ' + ev.state + ': ' + ev.filename, true);
+  } else if (ev.type === 'auto-approve') {
+    if (ev.action === 'clicked') {
+      toast('Đã tự duyệt', false, { chip: true, ms: 1800, force: true });
+    } else if (ev.action === 'skipped-payment') {
+      toast('Cần bạn duyệt (liên quan thanh toán)', true, { force: true });
+    }
   } else if (ev.type === 'find-open') {
     findBar.classList.remove('hidden'); reportBounds();
     $('#find-input').focus();
@@ -3347,17 +3359,7 @@ window.api.onEvent((ev) => {
   }
 });
 $('#tab-add').onclick = () => newTab();
-// Poll EVERY account/app webview (hidden/background included) so tab
-// names follow the conversation name everywhere, not only the
-// account currently on screen. Custom rename always wins.
-setInterval(() => {
-  if (!state || document.hidden || activeApp || !state.activeSlot) return;
-  const slot = state.activeSlot;
-  const ts = tabsOf(slot);
-  const tab = ts.tabs.find((t) => t.id === ts.activeId);
-  const wv = tab && webviews.get(slot + ':' + tab.id);
-  if (wv) { try { if (!wv.isLoading()) extractTabName(slot, tab, wv); } catch (_) {} }
-}, 10000);
+// Tab names: page-title events only; no polling.
 // Spellcheck permanently off in the shell UI too.
 (function noSpellcheck() {
   const kill = () => document.querySelectorAll('textarea, input, [contenteditable]')
@@ -3382,7 +3384,6 @@ window.api.getState().then((s) => {
   state = s; applyAppearance();
   activeApp = null;
   renderStrip(); syncWebviews();
-  setTimeout(() => scanTokenUsage(0), 1800);
 });
 
 /* ---- 1.8.5: custom Master UI dropdowns (zero native <select>) ----

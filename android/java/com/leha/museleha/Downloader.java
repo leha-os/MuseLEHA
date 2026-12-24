@@ -45,6 +45,16 @@ public final class Downloader {
 
     private static final ExecutorService POOL = Executors.newFixedThreadPool(2);
 
+    /** One in-flight download per slot+URL: a double tap (or pointerup
+     *  plus click) must not start the same file twice. Removed when the
+     *  download finishes or finally fails, so retry still works. */
+    private static final Set<String> IN_FLIGHT =
+            java.util.Collections.synchronizedSet(new HashSet<>());
+
+    private static boolean claimInFlight(int slot, String url) {
+        return IN_FLIGHT.add(slot + "|" + url);
+    }
+
     private Downloader() {}
 
     public static int typeGroupOf(String fileNameOrUrl) {
@@ -93,9 +103,11 @@ public final class Downloader {
         }
         final Context app = ctx.getApplicationContext();
         final Store.Account account = Store.loadAccount(app, slot);
+        final String suggested = DriveLinks.suggestedName(url, suggestedName);
         final String expected = FileNames.resolve(contentDisposition, url,
-                suggestedName, mimeType);
-        POOL.execute(() -> download(app, slot, account, url, suggestedName,
+                suggested, mimeType);
+        if (!claimInFlight(slot, url)) return expected;
+        POOL.execute(() -> download(app, slot, account, url, suggested,
                 mimeType, userAgent, contentDisposition, expected));
         return expected;
     }
@@ -119,9 +131,16 @@ public final class Downloader {
         }
         final Context app = ctx.getApplicationContext();
         final Store.Account account = Store.loadAccount(app, slot);
+        final String suggested = DriveLinks.suggestedName(url, suggestedName);
         final String expected = FileNames.resolve(contentDisposition, url,
-                suggestedName, mimeType);
-        POOL.execute(() -> download(app, slot, account, url, suggestedName,
+                suggested, mimeType);
+        if (!claimInFlight(slot, url)) {
+            if (listener != null) {
+                MAIN.post(() -> listener.onProgress(expected, 0, -1));
+            }
+            return expected;
+        }
+        POOL.execute(() -> download(app, slot, account, url, suggested,
                 mimeType, userAgent, contentDisposition, expected,
                 referer, listener));
         return expected;
@@ -179,12 +198,21 @@ public final class Downloader {
 
     private static void finishError(Context ctx, int slot, Store.Account account,
             String expected, Exception e, Runnable retry, Listener listener) {
+        finishError(ctx, slot, account, expected, e, retry, listener,
+                null, null);
+    }
+
+    private static void finishError(Context ctx, int slot, Store.Account account,
+            String expected, Exception e, Runnable retry, Listener listener,
+            String retryUrl, String retryName) {
         String msg = e.getMessage() == null ? e.toString() : e.getMessage();
         AutoLog.add(ctx, slot, "download",
                 "Tải thất bại: " + expected + " (" + msg + ")");
-        Notify.show(ctx, Notify.CH_DOWNLOAD, 2100 + slot, slot,
+        // Same id as the progress/done notification: replaces the ongoing
+        // spinner instead of leaving it stuck beside a second notice.
+        Notify.showDownloadError(ctx, 2000 + slot, slot,
                 "Tải tệp thất bại · " + account.displayName(),
-                expected + " — " + msg);
+                expected + " — " + msg, retryUrl, retryName);
         if (listener != null) {
             MAIN.post(() -> listener.onError(expected, msg, retry));
         }
@@ -258,28 +286,44 @@ public final class Downloader {
         java.util.List<String> candidates = DriveLinks.isDriveFileUrl(url)
                 ? DriveLinks.alternateUrls(url)
                 : java.util.Collections.singletonList(url);
-        int maxAttempts = Math.max(3, candidates.size());
-        for (int attempt = 1; ; attempt++) {
-            String candidate = candidates.get(
-                    Math.min(attempt - 1, candidates.size() - 1));
-            try {
-                downloadOnce(ctx, slot, account, candidate, suggested, mimeType,
-                        userAgent, contentDisposition, expected, referer,
-                        listener);
-                return;
-            } catch (Retryable e) {
-                if (attempt >= maxAttempts) {
-                    Runnable retry = () -> POOL.execute(() -> download(ctx,
-                            slot, account, url, suggested, mimeType,
-                            userAgent, contentDisposition, expected, referer,
-                            listener));
-                    finishError(ctx, slot, account, expected, e, retry,
-                            listener);
+        // Every Drive endpoint once, then one full second round for a
+        // transient network/5xx failure; a single URL gets 3 attempts.
+        // Background only — the user is never blocked by a modal, and
+        // final failure surfaces as chip + notification with retry.
+        int maxAttempts = candidates.size() > 1
+                ? candidates.size() * 2 : 3;
+        try {
+            for (int attempt = 1; ; attempt++) {
+                String candidate = candidates.get(
+                        (attempt - 1) % candidates.size());
+                try {
+                    downloadOnce(ctx, slot, account, candidate, suggested,
+                            mimeType, userAgent, contentDisposition, expected,
+                            referer, listener);
                     return;
+                } catch (Retryable e) {
+                    if (attempt >= maxAttempts) {
+                        Runnable retry = () -> {
+                            if (claimInFlight(slot, url)) {
+                                POOL.execute(() -> download(ctx, slot, account,
+                                        url, suggested, mimeType, userAgent,
+                                        contentDisposition, expected, referer,
+                                        listener));
+                            }
+                        };
+                        IN_FLIGHT.remove(slot + "|" + url);
+                        finishError(ctx, slot, account, expected, e, retry,
+                                listener, url, suggested);
+                        return;
+                    }
+                    long wait = attempt % candidates.size() != 0 ? 350
+                            : attempt <= candidates.size() ? 2000 : 6000;
+                    try { Thread.sleep(wait); }
+                    catch (InterruptedException ie) { return; }
                 }
-                try { Thread.sleep(candidates.size() > 1 && attempt < candidates.size() ? 350 : attempt == 1 ? 2000 : 6000); }
-                catch (InterruptedException ie) { return; }
             }
+        } finally {
+            IN_FLIGHT.remove(slot + "|" + url);
         }
     }
 
@@ -351,8 +395,15 @@ public final class Downloader {
                         html = bos.toString("UTF-8");
                     }
                     String next = DriveLinks.confirmUrlFromHtml(html, current);
+                    boolean login = DriveLinks.isLoginUrl(current)
+                            || html.contains("accounts.google.com/ServiceLogin");
                     conn.disconnect(); conn = null;
                     if (next == null || next.equals(current)) {
+                        if (login && DriveLinks.isDriveUrl(url)) {
+                            throw new Retryable("Google Drive yêu cầu "
+                                    + "đăng nhập cho tệp này, đang thử "
+                                    + "đường tải khác");
+                        }
                         // HTML is never the file (login/confirm/error):
                         // fail this endpoint so the caller tries the
                         // next Drive endpoint / retries in background.
@@ -393,10 +444,10 @@ public final class Downloader {
             long total = 0;
             long contentLength = conn.getContentLengthLong();
             if (listener != null) {
-                MAIN.post(() -> listener.onProgress(expected, 0, contentLength));
+                MAIN.post(() -> listener.onProgress(hinted, 0, contentLength));
             }
             Notify.showProgress(ctx, 2000 + slot, slot,
-                    "Đang tải · " + account.displayName(), expected, 0, contentLength);
+                    "Đang tải · " + account.displayName(), hinted, 0, contentLength);
             long lastNotify = 0;
             byte[] head = new byte[64];
             int headLen = 0;
@@ -418,11 +469,11 @@ public final class Downloader {
                         final long doneNow = total;
                         if (listener != null) {
                             MAIN.post(() -> listener.onProgress(
-                                    expected, doneNow, contentLength));
+                                    hinted, doneNow, contentLength));
                         }
                         Notify.showProgress(ctx, 2000 + slot, slot,
                                 "Đang tải · " + account.displayName(),
-                                expected, doneNow, contentLength);
+                                hinted, doneNow, contentLength);
                     }
                 }
                 o.flush();

@@ -15,6 +15,8 @@ const backup = require('./backup');
 const schedule = require('./schedule');
 const { resolveFilename, dedupeName } = require('./filename');
 const { buildPageScript } = require('./page-script');
+const { classifyDownloadUrl, driveIdOf } = require('./download-links');
+const approvePolicy = require('./approve-policy');
 const TabTitle = require('./tab-title');
 const connectors = require('./connectors');
 const workflows = require('./workflows');
@@ -23,6 +25,7 @@ const appsCatalog = require('./apps');
 const identity = require('./identity');
 const stateRecovery = require('./state-recovery');
 const teamModel = require('./team-model');
+const navLog = require('./nav-log');
 const crypto = require('crypto');
 
 const HOME_URL = 'https://muse.ai/';
@@ -70,8 +73,8 @@ function defaultAccount(slot) {
     lastUrl: '', lastOpened: 0, tabs: [], activeTabId: '', tabNames: {}, drafts: {},
     settings: {
       autoDownload: { on: true, types: ['documents', 'images', 'videos', 'audio'], onlyNew: true },
-      autoApprove: 'except-payment',
-      autoApproveSilent: true,
+      autoApprove: 'off',
+      autoApproveSilent: false,
       keepAlive: false,
       zoom: 100,
     },
@@ -180,8 +183,13 @@ function loadConfig() {
               .map(([k, v]) => [String(k).slice(0, 300), String(v).slice(0, 120)]))
           : {},
         settings: { autoDownload: { ...d.settings.autoDownload, ...((a.settings || {}).autoDownload || {}) },
-          autoApprove: ((a.settings || {}).autoApprove) || d.settings.autoApprove,
-          autoApproveSilent: (a.settings || {}).autoApproveSilent !== false,
+          // Opt-in only: an explicitly stored mode/silent=true is
+          // kept; unset or unknown values default OFF (never the
+          // old implicit except-payment + silent-on).
+          autoApprove: approvePolicy.normalizeAutoApproveMode(
+            (a.settings || {}).autoApprove),
+          autoApproveSilent: approvePolicy.normalizeAutoApproveSilent(
+            (a.settings || {}).autoApproveSilent),
           keepAlive: !!((a.settings || {}).keepAlive),
           zoom: Math.min(200, Math.max(50, Number((a.settings || {}).zoom) || 100)) } };
     });
@@ -248,6 +256,21 @@ function notify(title, body, slot) {
 function sendUi(ev) {
   if (win && !win.isDestroyed()) win.webContents.send('ui-event', ev);
 }
+/* 1.9.4 navigation diagnostics: append-only log in userData so a
+ * reload report names its trigger (manual / page / crash / job /
+ * team / blocked-external). Rotates at ~1MB. Never throws. */
+function logNav(event, fields) {
+  try {
+    const file = path.join(app.getPath('userData'), 'nav-diagnostics.log');
+    try {
+      if (fs.statSync(file).size > 1024 * 1024) {
+        fs.renameSync(file, file + '.old');
+      }
+    } catch (_) {}
+    fs.appendFileSync(file, navLog.formatNavLine(
+      new Date().toISOString(), event, fields));
+  } catch (_) {}
+}
 function publicState() {
   // Invariant: accounts exist => activeSlot is a created account.
   // A reload-triggered state push must never blank the main page
@@ -299,7 +322,17 @@ function publicState() {
     lastBackup: config.lastBackup || null,
   };
 }
-function pushState() { sendUi({ type: 'state', state: publicState() }); }
+let lastStateJson = '';
+function pushState() {
+  // Skip identical state pushes: every push re-renders the shell
+  // chrome and re-syncs webviews, which read as flicker/reloading.
+  const state = publicState();
+  let json = '';
+  try { json = JSON.stringify(state); } catch (_) {}
+  if (json && json === lastStateJson) return;
+  lastStateJson = json;
+  sendUi({ type: 'state', state });
+}
 
 // 1.8.5, hardened in 1.8.8: present as plain desktop Chrome.
 // Google sign-in rejects embedded shells whose UA or client hints
@@ -385,6 +418,13 @@ function installPopupHandler(wc) {
     try { wc.setUserAgent(cleanUA()); } catch (_) {}
   }
   wc.setWindowOpenHandler(({ url, features }) => {
+    // File/Drive link (target=_blank / window.open): background
+    // download on this session, original filename, no preview
+    // popup/modal and no hand-off to the system browser.
+    if (classifyDownloadUrl(url)) {
+      startBackgroundDownload(wc, url, '');
+      return { action: 'deny' };
+    }
     const decision = identity.popupDecision(url, wc.getURL());
     if (decision === 'popup') {
       const parent = BrowserWindow.fromWebContents(wc) || win;
@@ -443,6 +483,8 @@ function installPopupHandler(wc) {
   wc.on('context-menu', (_e, params) => {
     if (wc.__muselehaMain) return; // shell UI keeps its own menus
     const items = [];
+    if (params.linkURL && classifyDownloadUrl(params.linkURL)) items.push(
+      { label: 'Tải file về máy', click: () => startBackgroundDownload(wc, params.linkURL, '') });
     if (params.linkURL) items.push(
       { label: 'Open link in browser', click: () => shell.openExternal(params.linkURL) },
       { label: 'Copy link', click: () => require('electron').clipboard.writeText(params.linkURL) },
@@ -484,7 +526,7 @@ function setupVaultSession() {
   if (configuredSessions.has('vault')) return ses;
   configuredSessions.add('vault');
   configureSessionIdentity(ses);
-  ses.on('will-download', (_e, item) => handleDownload(0, item));
+  ses.on('will-download', (_e, item, wc) => handleDownload(0, item, '', wc));
   return ses;
 }
 const configuredSessions = new Set();
@@ -493,21 +535,56 @@ function setupSession(slot) {
   if (configuredSessions.has(slot)) return ses;
   configuredSessions.add(slot);
   configureSessionIdentity(ses); // incl. Google/WebAuthn permissions
-  ses.on('will-download', (_e, item) => handleDownload(slot, item));
+  ses.on('will-download', (_e, item, wc) => handleDownload(slot, item, '', wc));
   return ses;
 }
 function uniquePath(dir, filename) {
   const name = dedupeName(filename, (n) => fs.existsSync(path.join(dir, n)));
   return path.join(dir, name);
 }
-const pendingDownloadNames = new Map(); // url -> suggested filename from page
-function handleDownload(slot, item, label) {
+const pendingDownloadNames = new Map(); // url|drive:<id> -> suggested filename
+const driveConfirmRetried = new Set(); // drive ids already retried once
+/**
+ * Start a background download on the given webContents' session
+ * (account partition/cookies preserved). Drive links are rewritten
+ * to the direct-download endpoint; the filename hint is keyed by
+ * URL and Drive id so redirects cannot lose the original name.
+ * No modal, no navigation, no system-browser hand-off, and the
+ * finished file is only saved — APK/EXE installers are never
+ * auto-opened or run.
+ */
+function startBackgroundDownload(wc, rawUrl, filenameHint) {
+  if (!wc || wc.isDestroyed()) return false;
+  const hit = classifyDownloadUrl(rawUrl);
+  const url = hit ? hit.downloadUrl : String(rawUrl || '');
+  if (!/^https?:/i.test(url)) return false;
+  if (filenameHint) {
+    pendingDownloadNames.set(url, filenameHint);
+    if (hit && hit.driveId) {
+      pendingDownloadNames.set('drive:' + hit.driveId, filenameHint);
+    }
+  }
+  try { wc.downloadURL(url); return true; } catch (_) { return false; }
+}
+function handleDownload(slot, item, label, wc) {
   const acc = slot ? account(slot) : { name: label || 'Ket noi' };
   const dir = path.join(app.getPath('downloads'), 'MuseLEHA', (acc.name || 'Tai khoan ' + slot).replace(/[\\/:*?"<>|]/g, '_'));
   fs.mkdirSync(dir, { recursive: true });
   const url = item.getURL();
-  const suggested = pendingDownloadNames.get(url) || '';
-  pendingDownloadNames.delete(url);
+  // Redirects (Drive view -> usercontent) change the item URL, so
+  // look the hint up across the whole URL chain and by Drive id.
+  let chain = [url];
+  try { chain = item.getURLChain() || chain; } catch (_) {}
+  let suggested = '';
+  for (const u of chain) {
+    if (!suggested) suggested = pendingDownloadNames.get(u) || '';
+    pendingDownloadNames.delete(u);
+    const did = driveIdOf(u);
+    if (did) {
+      if (!suggested) suggested = pendingDownloadNames.get('drive:' + did) || '';
+      pendingDownloadNames.delete('drive:' + did);
+    }
+  }
   let contentDisposition = '';
   try { contentDisposition = item.getContentDisposition() || ''; } catch (_) {}
   const resolved = resolveFilename({
@@ -515,8 +592,19 @@ function handleDownload(slot, item, label) {
     electronName: item.getFilename(), url, mime: item.getMimeType(),
   });
   if (resolved.htmlErrorPage) {
-    // Server returned an HTML login/error page instead of the file:
-    // never save it under the file's name.
+    // Drive large-file interstitial: retry once with confirm=t
+    // before giving up. Any other HTML (login/permission page) is
+    // never saved under the file's name.
+    const driveId = driveIdOf(url) ||
+      chain.map((u) => driveIdOf(u)).find(Boolean) || '';
+    if (driveId && wc && !wc.isDestroyed() &&
+        !/[?&]confirm=/.test(url) && !driveConfirmRetried.has(driveId)) {
+      driveConfirmRetried.add(driveId);
+      try { item.cancel(); } catch (_) {}
+      startBackgroundDownload(wc,
+        'https://drive.google.com/file/d/' + driveId + '/view', suggested);
+      return;
+    }
     try { item.cancel(); } catch (_) {}
     sendUi({ type: 'download', slot, filename: resolved.filename, state: 'interrupted', received: 0, total: 0 });
     addLog('downloads', { slot, account: acc.name, filename: resolved.filename, path: '',
@@ -591,15 +679,16 @@ function injectAutomation(slot, targetWc, force) {
   const now = Date.now();
   const prev = injectState.get(wc.id) || { at: 0, url: '' };
   let url = ''; try { url = wc.getURL(); } catch (_) {}
-  if (!force && url === prev.url && now - prev.at < 30000) return;
+  if (!force && url && url === prev.url) return; // once per document URL
   injectState.set(wc.id, { at: now, url });
+  logNav('inject', { slot, wc: wc.id, force: !!force, url: navLog.sanitizeUrl(url) });
   const a = account(slot);
   const draft = draftFor(slot, wc);
   const script = buildPageScript({
     slot,
     autoDownload: a.settings.autoDownload,
     autoApprove: a.settings.autoApprove,
-    autoApproveSilent: a.settings.autoApproveSilent !== false,
+    autoApproveSilent: a.settings.autoApproveSilent === true,
     enterToSend: config.settings.enterToSend !== false,
     draft,
     seenUrls: (config.seenDownloads[slot] || []).slice(-500),
@@ -749,7 +838,7 @@ function draftScript(draft) {
     }, true);
     // SPA navigation / late composer mount: keep checking for a draft
     // belonging to the current path (restore is once-per-draft guarded).
-    setInterval(function () { tryRestore(); checkPendingSend(); }, 1000);
+    // No polling: restore once on inject; send-clear via click/input.
   }
   tryRestore();
   return 'draft-ready';
@@ -778,7 +867,7 @@ function setupAppSession(appId, accountId, label) {
   if (!configuredAppSessions.has(partition)) {
     configuredAppSessions.add(partition);
     configureSessionIdentity(ses); // incl. Google/WebAuthn permissions
-    ses.on('will-download', (_e, item) => handleDownload(0, item, label || 'Ung dung'));
+    ses.on('will-download', (_e, item, wc) => handleDownload(0, item, label || 'Ung dung', wc));
   }
   return ses;
 }
@@ -789,6 +878,12 @@ function attachAppWebContents(msg, wc) {
   if (wc.__muselehaAppAttached) return;
   wc.__muselehaAppAttached = true;
   installPopupHandler(wc); // sign-in popups in-app, same partition
+  wc.on('will-navigate', (e, url) => {
+    if (classifyDownloadUrl(url)) {
+      e.preventDefault();
+      startBackgroundDownload(wc, url, '');
+    }
+  });
   wc.on('before-input-event', (e, input) => {
     if (input.type !== 'keyDown') return;
     const mod = input.control || input.meta;
@@ -813,25 +908,33 @@ function attachWebContents(slot, wc) {
   wc.__muselehaAttached = true;
   installPopupHandler(wc); // sign-in popups in-app, same partition
   wc.on('will-navigate', (e, url) => {
+    if (classifyDownloadUrl(url)) {
+      e.preventDefault();
+      logNav('will-navigate-download', { slot, url: navLog.sanitizeUrl(url) });
+      startBackgroundDownload(wc, url, '');
+      return;
+    }
     let host = '';
     try { host = new URL(url).hostname; } catch (_) {}
     if (/^https:/i.test(url) && !AUTH_HOST.test(host)) {
       e.preventDefault();
+      logNav('will-navigate-external', { slot, url: navLog.sanitizeUrl(url) });
       shell.openExternal(url);
     }
   });
+  wc.on('did-start-navigation', (e) => {
+    if (e.isMainFrame) logNav('nav-start', { slot, wc: wc.id,
+      sameDoc: !!e.isSameDocument, redirect: !!e.isRedirect,
+      url: navLog.sanitizeUrl(e.url) });
+  });
+  wc.on('did-fail-load', (e, code, desc, url, isMainFrame) => {
+    if (isMainFrame) logNav('nav-fail', { slot, code,
+      url: navLog.sanitizeUrl(url) });
+  });
   wc.on('dom-ready', () => injectAutomation(slot, wc));
-  wc.on('did-finish-load', () => injectAutomation(slot, wc));
   wc.on('render-process-gone', (_e, details) => {
-    if (details.reason === 'clean-exit' || wc.isDestroyed()) return;
-    const now = Date.now();
-    if (wc.__muselehaCrashAt && now - wc.__muselehaCrashAt < 120000) return;
-    wc.__muselehaCrashAt = now;
-    setTimeout(() => {
-      if (wc.isDestroyed()) return;
-      const a2 = account(slot);
-      wc.loadURL(a2.lastUrl && /muse\.ai/i.test(a2.lastUrl) ? a2.lastUrl : HOME_URL).catch(() => {});
-    }, 1500);
+    logNav('render-gone', { slot, reason: details && details.reason });
+    /* manual reload only; never auto-load */
   });
   wc.on('did-navigate', (_e, url) => {
     const a = account(slot);
@@ -863,12 +966,13 @@ function attachWebContents(slot, wc) {
   });
 }
 function destroyView(slot) {
+  logNav('destroy-view', { slot });
   views.delete(slot);
   for (const k of [...tabWc.keys()]) if (k.startsWith(slot + ':')) tabWc.delete(k);
   sendUi({ type: 'destroy-webview', slot });
 }
 function enforceWarmLimit() {
-  const limit = Math.max(config.settings.warmLimit || 10, 10);
+  const limit = Math.max(config.settings.warmLimit || 15, 15);
   while (views.size > limit) {
     let oldest = null;
     for (const [slot, rec] of views) {
@@ -896,6 +1000,7 @@ function openAccount(slot) {
   saveConfig();
   // Renderer creates/shows the <webview> for the active slot from
   // state; an existing element is only unhidden, never reloaded.
+  logNav('open-account', { slot, warm: !!rec });
   pushState();
   sendUi({ type: 'ensure-webview', slot });
   enforceWarmLimit();
@@ -924,6 +1029,7 @@ async function waitLoaded(wc, timeoutMs) {
   await sleep(1200);
 }
 async function runJob(job, occurrence, isCatchUp) {
+  logNav('job-run', { slot: job.slot, catchUp: !!isCatchUp });
   const slot = job.slot;
   const occId = schedule.occurrenceId(job, occurrence);
   if (config.runState[occId]) return;
@@ -1725,7 +1831,10 @@ function registerIpc() {
     }
     if (patch.settings) {
       if (patch.settings.autoDownload) a.settings.autoDownload = { ...a.settings.autoDownload, ...patch.settings.autoDownload };
-      if (patch.settings.autoApprove) a.settings.autoApprove = patch.settings.autoApprove;
+      if (patch.settings.autoApprove) {
+        a.settings.autoApprove =
+          approvePolicy.normalizeAutoApproveMode(patch.settings.autoApprove);
+      }
       if (patch.settings.autoApproveSilent !== undefined) a.settings.autoApproveSilent = !!patch.settings.autoApproveSilent;
       if (patch.settings.keepAlive !== undefined) a.settings.keepAlive = !!patch.settings.keepAlive;
       if (patch.settings.zoom !== undefined) {
@@ -1805,10 +1914,11 @@ function registerIpc() {
       return { ok: false };
     }
     const wc = rec.wc;
+    if (action === 'reload-log') { logNav('manual-reload', { slot: activeSlot, via: 'renderer' }); return { ok: true }; }
     if (action === 'back' && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
     else if (action === 'forward' && wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
-    else if (action === 'reload') wc.reload();
-    else if (action === 'home') wc.loadURL(HOME_URL).catch(() => {});
+    else if (action === 'reload') { logNav('manual-reload', { slot: activeSlot, via: 'ipc-nav' }); wc.reload(); }
+    else if (action === 'home') { logNav('manual-home', { slot: activeSlot }); wc.loadURL(HOME_URL).catch(() => {}); }
     else if (action === 'copy-link') require('electron').clipboard.writeText(wc.getURL());
     else if (action === 'open-browser') shell.openExternal(wc.getURL());
     else if (action === 'zoom-in') wc.setZoomLevel(Math.min(3, wc.getZoomLevel() + 0.5));
@@ -2541,16 +2651,28 @@ function registerIpc() {
       clearDraft(ev.slot, tabIdByWcId(e.sender.id),
         (ev.data && ev.data.path) || '/', (ev.data && ev.data.text) || '');
     }
+    else if (ev.type === 'manual-download') {
+      // User clicked a Drive/file link: background download on
+      // this account's session, original filename, no modal.
+      startBackgroundDownload(e.sender,
+        ev.data.originalUrl || ev.data.url, ev.data.filename || '');
+    }
     else if (ev.type === 'auto-download') {
       markSeen(ev.slot, ev.data.url);
-      if (ev.data.filename) pendingDownloadNames.set(ev.data.url, ev.data.filename);
-      if (!e.sender.isDestroyed()) e.sender.downloadURL(ev.data.url);
+      startBackgroundDownload(e.sender, ev.data.url, ev.data.filename || '');
     } else if (ev.type === 'auto-approve') {
       addLog('approve', { slot: ev.slot, account: a.name, label: ev.data.label,
         snippet: ev.data.snippet, action: ev.data.action });
       if (ev.data.action === 'skipped-payment') {
+        // Payment prompt was left fully visible for the user.
+        sendUi({ type: 'auto-approve', slot: ev.slot,
+          action: 'skipped-payment', label: ev.data.label });
         notify('MuseLEHA — cần bạn duyệt (liên quan thanh toán)',
-          `${a.name || 'Tài khoản ' + ev.slot}: ${ev.data.snippet.slice(0, 100)}`, ev.slot);
+          `${a.name || 'Tài khoản ' + ev.slot}: ${(ev.data.snippet || '').slice(0, 100)}`, ev.slot);
+      } else if (ev.data.action === 'clicked' && ev.data.silent) {
+        // Brief status chip only — the dialog itself was hidden.
+        sendUi({ type: 'auto-approve', slot: ev.slot,
+          action: 'clicked', label: ev.data.label });
       }
     }
   });
@@ -2640,7 +2762,10 @@ function createWindow(startHidden) {
 }
 app.whenReady().then(() => {
   configureSessionIdentity(session.defaultSession);
+  session.defaultSession.on('will-download',
+    (_e, item, wc) => handleDownload(0, item, 'MuseLEHA', wc));
   loadConfig(); // restores activeSlot before the first state push
+  logNav('app-start', { version: require('./package.json').version });
   migratePartitions();
   registerIpc();
   const startHidden = process.argv.includes('--hidden') || config.settings.startMinimized && process.argv.includes('--hidden');

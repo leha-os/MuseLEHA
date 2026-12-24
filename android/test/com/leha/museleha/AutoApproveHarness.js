@@ -25,6 +25,7 @@ class El {
     this.disabled = false; this.clicks = 0; this._text = text || '';
     this.title = this.attrs.title || ''; this.value = this.attrs.value || '';
     this.href = this.attrs.href || ''; this.onClick = null; this.removed = false;
+    this.dataset = {}; this.nodeType = 1;
   }
   get innerText() {
     return [this._text].concat(this.children.map(c => c.innerText)).join(' ').trim();
@@ -35,6 +36,7 @@ class El {
   append(c) { c.parentElement = this; this.children.push(c); return c; }
   getBoundingClientRect() { return { width: 80, height: 32 }; }
   click() { this.clicks++; if (this.onClick) this.onClick(this); }
+  querySelector(sel) { const a = this.querySelectorAll(sel); return a.length ? a[0] : null; }
   querySelectorAll(sel) {
     const out = [];
     const walk = el => { for (const c of el.children) { if (matches(c, sel)) out.push(c); walk(c); } };
@@ -50,13 +52,14 @@ function matches(el, sel) {
   return false;
 }
 
-function runScenario(build, advanceMs) {
+let observerCb = null;
+function runScenario(build, advanceMs, opts) {
   const root = new El('HTML');
   const body = root.append(new El('BODY'));
   const logs = { approve: [], payment: [], download: [] };
   global.window = {};
   global.document = {
-    documentElement: root, body,
+    documentElement: root, body, visibilityState: 'visible',
     querySelectorAll: sel => root.querySelectorAll(sel),
     contains: el => { let e = el; while (e) { if (e === root) return !el.removed; e = e.parentElement; } return false; },
   };
@@ -65,13 +68,21 @@ function runScenario(build, advanceMs) {
     paymentPrompt: t => logs.payment.push(t),
     download: (u, n) => logs.download.push(u),
   };
-  global.MutationObserver = class { observe() {} };
+  global.MutationObserver = class {
+    constructor(cb) { observerCb = cb; }
+    observe() {}
+  };
+  global.getComputedStyle = el => ({
+    position: (el.attrs && el.attrs.position) || 'static',
+    display: el.removed ? 'none' : 'block',
+  });
   const timers = [];
   const realSetTimeout = setTimeout;
   global.setTimeout = (fn, ms) => { timers.push(fn); return timers.length; };
   const intervals = [];
   global.setInterval = fn => { intervals.push(fn); return intervals.length; };
   const api = build(body);
+  if (opts && opts.defer) { /* dialog added after eval via api */ }
   // Virtual clock: approve retries are throttled to one per 1500ms of
   // real time, so advance Date.now per timer round or the retry
   // scenario can only ever click once.
@@ -88,7 +99,7 @@ function runScenario(build, advanceMs) {
   }
   Date.now = realNow;
   global.setTimeout = realSetTimeout;
-  return { logs, api, body };
+  return { logs, api, body, observer: () => observerCb, root };
 }
 function dialog(body, text, buttons) {
   const d = body.append(new El('DIV', text, { role: 'dialog' }));
@@ -171,6 +182,97 @@ function dialog(body, text, buttons) {
   });
   eq('price-elsewhere-not-blocking', 1, ref.btns[0].clicks);
   eq('no-payment-log', 0, logs.payment.length);
+}
+// 7. Irreversible prompt: never click, never hide, logged once.
+{
+  let ref;
+  const { logs } = runScenario(body => {
+    ref = dialog(body, 'Xóa vĩnh viễn dữ liệu, không thể hoàn tác?',
+      [['Huỷ'], ['Đồng ý']]);
+    return ref;
+  });
+  eq('irreversible-not-clicked', 0, ref.btns[1].clicks);
+  eq('irreversible-stays-visible', undefined, ref.d.style.visibility);
+  eq('irreversible-logged-once', 1, logs.payment.length);
+}
+// 8. Expanded labels + inline prompt card (no role=dialog, deny sibling
+//    + prompt context) are approved; strong label in plain page is not.
+{
+  let inline, plain;
+  runScenario(body => {
+    const card = body.append(new El('DIV', 'Muse muốn chạy lệnh này?'));
+    const deny = card.append(new El('BUTTON', 'Từ chối'));
+    inline = card.append(new El('BUTTON', 'Yes, allow'));
+    inline.onClick = () => { inline.removed = true; card.children = card.children.filter(c => c !== inline); };
+    plain = body.append(new El('BUTTON', 'Allow notifications'));
+  });
+  eq('inline-card-approved', 1, inline.clicks);
+  eq('plain-page-allow-ignored', 0, plain.clicks);
+}
+// 9. Backdrop/overlay shell is hidden with the dialog, before click.
+{
+  let ref, backdrop;
+  runScenario(body => {
+    backdrop = body.append(new El('DIV', '', { class: 'modal-backdrop', position: 'fixed' }));
+    const d = backdrop.append(new El('DIV', 'Muse muốn gửi file?', { role: 'dialog' }));
+    const deny = d.append(new El('BUTTON', 'Huỷ'));
+    const ok = d.append(new El('BUTTON', 'Cho phép'));
+    ref = { d, ok };
+    ok.onClick = () => {
+      ref.backdropAtClick = backdrop.style.visibility;
+      ref.dialogAtClick = d.style.visibility;
+      ok.removed = true;
+    };
+    return ref;
+  });
+  eq('backdrop-hidden-before-click', 'hidden', ref.backdropAtClick);
+  eq('dialog-hidden-before-click', 'hidden', ref.dialogAtClick);
+  eq('backdrop-approved', 1, ref.ok.clicks);
+}
+// 10. Identical prompt shown again as a NEW element is approved again
+//     (old seen-key blocked it forever, leaving the window up).
+{
+  let first, second;
+  const { observer, body } = runScenario(b => {
+    first = dialog(b, 'Muse muốn chạy lệnh này?', [['Từ chối'], ['Cho phép']]).btns[1];
+    return null;
+  });
+  eq('identical-first-approved', 1, first.clicks);
+  const d2 = body.append(new El('DIV', 'Muse muốn chạy lệnh này?', { role: 'dialog' }));
+  d2.append(new El('BUTTON', 'Từ chối'));
+  second = d2.append(new El('BUTTON', 'Cho phép'));
+  second.onClick = () => { second.removed = true; };
+  observer()([{ type: 'childList', addedNodes: [d2] }]);
+  eq('identical-second-approved', 1, second.clicks);
+}
+// 11. Mutation that adds a dialog is acted on synchronously in the
+//     observer callback (no debounce/interval wait), hidden pre-click.
+//     Attribute reveal of a pre-rendered dialog works the same way.
+{
+  let added, revealed;
+  const { observer, body } = runScenario(b => {
+    const d = b.append(new El('DIV', 'Muse muốn đọc file?', { role: 'dialog' }));
+    d.append(new El('BUTTON', 'Huỷ'));
+    revealed = d.append(new El('BUTTON', 'Đồng ý'));
+    revealed.onClick = () => { revealed.removed = true; };
+    return d;
+  });
+  // Revealed dialog was present at eval: already approved synchronously.
+  eq('present-at-inject-approved', 1, revealed.clicks);
+  const d2 = body.append(new El('DIV', 'Muse muốn ghi file?', { role: 'dialog' }));
+  d2.append(new El('BUTTON', 'Huỷ'));
+  added = d2.append(new El('BUTTON', 'Cho phép Muse ghi file'));
+  let hiddenAtClick;
+  added.onClick = () => { hiddenAtClick = d2.style.visibility; added.removed = true; };
+  observer()([{ type: 'childList', addedNodes: [d2] }]);
+  eq('mutation-approved-synchronously', 1, added.clicks);
+  eq('mutation-hidden-before-click', 'hidden', hiddenAtClick);
+  const d3 = body.append(new El('DIV', 'Muse muốn mở trình duyệt?', { role: 'dialog' }));
+  d3.append(new El('BUTTON', 'Huỷ'));
+  const attrBtn = d3.append(new El('BUTTON', 'Xác nhận'));
+  attrBtn.onClick = () => { attrBtn.removed = true; };
+  observer()([{ type: 'attributes', target: d3 }]);
+  eq('attribute-reveal-approved', 1, attrBtn.clicks);
 }
 console.log('AutoApproveHarness: ' + passed + '/' + passed + ' PASS');
 process.exit(0);
