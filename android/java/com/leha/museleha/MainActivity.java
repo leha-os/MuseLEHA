@@ -197,52 +197,48 @@ public class MainActivity extends Activity {
     }
 
     private View header(String title) {
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(Ui.dp(this, 8), Ui.dp(this, 8),
-                Ui.dp(this, 8), Ui.dp(this, 4));
-        bar.addView(Ui.iconButton(this, R.drawable.ic_arrow_left, "Quay lại",
-                Ui.text(this), v -> finish()));
-        bar.addView(Ui.logo(this, 32));
-        LinearLayout texts = new LinearLayout(this);
-        texts.setOrientation(LinearLayout.VERTICAL);
-        texts.setPadding(Ui.dp(this, 10), 0, 0, 0);
-        TextView t = Ui.label(this, title, 19, Ui.text(this), true);
-        t.setSingleLine(true);
-        texts.addView(t);
-        TextView sub = Ui.label(this, "MuseLEHA", 11,
-                Ui.muted(this), false);
-        sub.setSingleLine(true);
-        texts.addView(sub);
-        bar.addView(texts, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        bar.addView(Ui.iconButton(this,
-                Ui.night(this) ? R.drawable.ic_sun : R.drawable.ic_moon,
-                Ui.night(this) ? "Sáng" : "Tối", Ui.text(this), v -> {
-                    Ui.toggleTheme(this);
-                    recreate();
-                }));
-        return bar;
+        // Shared Ui.pageHeader tokens (settings = schedule = menu).
+        LinearLayout leading = new LinearLayout(this);
+        leading.setOrientation(LinearLayout.HORIZONTAL);
+        leading.setGravity(Gravity.CENTER_VERTICAL);
+        leading.addView(Ui.iconButton(this, R.drawable.ic_arrow_left,
+                "Quay lại", Ui.text(this), v -> finish()));
+        View logo = Ui.logo(this, 32);
+        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(
+                Ui.dp(this, 32), Ui.dp(this, 32));
+        logoLp.setMargins(Ui.dp(this, Ui.SPACE_XS), 0,
+                Ui.dp(this, Ui.SPACE_MD), 0);
+        logo.setLayoutParams(logoLp);
+        leading.addView(logo);
+        return Ui.pageHeader(this, leading, title, "MuseLEHA",
+                Ui.iconButton(this,
+                        Ui.night(this) ? R.drawable.ic_sun
+                                : R.drawable.ic_moon,
+                        Ui.night(this) ? "Sáng" : "Tối", Ui.text(this),
+                        v -> {
+                            Ui.toggleTheme(this);
+                            recreate();
+                        }));
     }
 
     private void themePicker() {
         String[] names = {"Hệ thống", "Sáng", "Tối", "Mono", "Warm", "Midnight"};
         String[] modes = {"system", "light", "dark", "mono", "warm", "midnight"};
-        new android.app.AlertDialog.Builder(this)
-                .setTitle("Kiểu giao diện")
-                .setItems(names, (d, i) -> {
+        int[] icons = new int[names.length];
+        java.util.Arrays.fill(icons, R.drawable.ic_palette);
+        int checked = java.util.Arrays.asList(modes)
+                .indexOf(Ui.themeMode(this));
+        Ui.choiceSheet(this, R.drawable.ic_palette, "Kiểu giao diện",
+                names, icons, checked, i -> {
                     Ui.setThemeMode(this, modes[i]);
                     recreate();
-                }).show();
+                });
     }
 
     private void showSettings() {
         showShell("Cài đặt chung");
         ScrollView scroll = new ScrollView(this);
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(0, 0, 0, Ui.dp(this, 24));
+        LinearLayout content = Ui.contentColumn(this);
 
         content.addView(Ui.groupTitle(this, Ui.night(this)
                 ? R.drawable.ic_sun : R.drawable.ic_moon, "Hiển thị"));
@@ -406,7 +402,7 @@ public class MainActivity extends Activity {
         content.addView(Ui.groupTitle(this, R.drawable.ic_info, "Ứng dụng"));
         LinearLayout app = Ui.card(this);
         app.addView(Ui.row(this, R.drawable.ic_info, "Giới thiệu", null,
-                Ui.valueChevron(this, "1.9.6"), v -> showAbout()));
+                Ui.valueChevron(this, "1.9.7"), v -> showAbout()));
         content.addView(app);
 
         scroll.addView(content);
@@ -584,7 +580,7 @@ public class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER_HORIZONTAL);
         box.addView(Ui.logo(this, 56));
-        TextView name = Ui.label(this, "MuseLEHA 1.9.6", 17,
+        TextView name = Ui.label(this, "MuseLEHA 1.9.7", 17,
                 Ui.text(this), true);
         name.setGravity(Gravity.CENTER);
         name.setPadding(0, Ui.dp(this, 10), 0, 0);

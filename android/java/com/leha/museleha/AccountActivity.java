@@ -107,9 +107,13 @@ public abstract class AccountActivity extends Activity {
     private boolean tokenResumed;
     private boolean tokenInFlight;
     private long tokenArmedUntil;
-    private int tokenFailures;
+    private long tokenLastAttemptAt;
     private String tokenDiag = "";
+    private java.util.function.BiConsumer<Integer, Integer> tokenDone;
     private final Runnable tokenRunnable = () -> scanTokenUsage(false, null);
+    private final Runnable tokenTimeout = () -> {
+        if (tokenInFlight) finishToken(-1, -1);
+    };
     private View dragItem;
     private float dragStartX;
     private float dragLastX;
@@ -408,134 +412,94 @@ public abstract class AccountActivity extends Activity {
         if (reloadIcon != null) reloadIcon.setRotation(0f);
     }
 
-    private void scanTokenUsage() { scanTokenUsage(false, null); }
+    // Light token auto read: ONE cached fetchSubscriptionAction
+    // attempt on open/switch (onResume) and page finish, throttled
+    // (fresh cache 5 min, attempts at most 1/min). No deep chunk
+    // scan, no polling, no retry/backoff, no navigation, no
+    // Settings opening, never a reload. A failed attempt keeps the
+    // cached badges and waits for the next open/switch.
+    private static final long TOKEN_FRESH_MS = 300000;
+    private static final long TOKEN_THROTTLE_MS = 60000;
 
-    /**
-     * Read remaining-token % from the page (Usage dialog signature,
-     * chrome, embedded payload) and cache it per account. The number
-     * only exists in Settings -> General -> Usage, so a plain chat
-     * page usually yields -1 and the cached value stays on the badge.
-     */
-    /**
-     * Automatic background token read (1.9.5): scheduled on account
-     * open/switch (onResume), page finish and bounded retry after a
-     * failure. Never navigates, reloads or opens Settings; the DOM
-     * scan runs first, then the subscription-action fetch, whose
-     * result arrives via the MuseLEHA.tokenPercent bridge (armed
-     * only while this fetch is in flight) with polling as fallback.
-     * A value younger than 5 minutes is reused as-is; failures back
-     * off 20s -> 60s -> 3min and then wait for the next open/switch,
-     * so there is no polling/reload loop.
-     */
+    private boolean tokenCacheFresh(Store.State st) {
+        return (st.tokenPercent >= 0
+                || st.tokenAdditionalPercent >= 0)
+                && st.tokenAt > 0
+                && System.currentTimeMillis() - st.tokenAt
+                        < TOKEN_FRESH_MS;
+    }
+
     private void scheduleTokenScan(long delayMs) {
-        if (webView == null) return;
-        Store.State st = Store.loadState(this, slot());
-        if (st.tokenPercent >= 0 && st.tokenAt > 0
-                && System.currentTimeMillis() - st.tokenAt < 300000) {
-            return;
-        }
+        if (webView == null || tokenInFlight) return;
+        if (tokenCacheFresh(Store.loadState(this, slot()))) return;
         webView.removeCallbacks(tokenRunnable);
         webView.postDelayed(tokenRunnable, delayMs);
     }
 
     private void scanTokenUsage(boolean force,
-                                java.util.function.IntConsumer done) {
-        if (webView == null) { if (done != null) done.accept(-1); return; }
-        if (tokenInFlight && !force) {
-            if (done != null) done.accept(-2);
+            java.util.function.BiConsumer<Integer, Integer> done) {
+        if (webView == null) {
+            if (done != null) done.accept(-1, -1);
             return;
         }
-        try {
-            Store.State st = Store.loadState(this, slot());
-            if (!force && st.tokenPercent >= 0 && st.tokenAt > 0
-                    && System.currentTimeMillis() - st.tokenAt < 300000) {
-                if (done != null) done.accept(st.tokenPercent);
-                return;
+        if (tokenInFlight) {
+            if (done != null) tokenDone = done;
+            return;
+        }
+        Store.State st = Store.loadState(this, slot());
+        long now = System.currentTimeMillis();
+        if (!force && (tokenCacheFresh(st)
+                || now - tokenLastAttemptAt < TOKEN_THROTTLE_MS)) {
+            if (done != null) {
+                done.accept(st.tokenPercent,
+                        st.tokenAdditionalPercent);
             }
-            tokenInFlight = true;
-            tokenArmedUntil = System.currentTimeMillis() + 120000;
-            boolean[] finished = {false};
-            java.util.function.IntConsumer finish = pct -> {
-                if (finished[0]) return;
-                finished[0] = true;
-                tokenInFlight = false;
-                if (pct >= 0) {
-                    tokenFailures = 0;
-                } else if (tokenResumed) {
-                    tokenFailures++;
-                    long[] backoff = {20000, 60000, 180000};
-                    if (tokenFailures <= backoff.length && webView != null) {
-                        webView.removeCallbacks(tokenRunnable);
-                        webView.postDelayed(tokenRunnable,
-                                backoff[tokenFailures - 1]);
-                    }
-                }
-                if (done != null) done.accept(pct);
-            };
-            webView.evaluateJavascript(TokenUsage.SCRIPT, value -> {
-                int pct = parseJsInt(value);
-                if (pct >= 0 && pct <= 100) {
-                    tokenDiag = "nguồn: Usage trên trang";
-                    saveTokenPct(pct);
-                    finish.accept(pct);
-                    return;
-                }
-                if (webView == null) { finish.accept(-1); return; }
-                webView.evaluateJavascript(TokenUsage.FETCH_START_SCRIPT,
-                        v -> pollFetchToken(56, finish));
-            });
+            return;
+        }
+        tokenInFlight = true;
+        tokenLastAttemptAt = now;
+        // Bridge result accepted only inside this armed window.
+        tokenArmedUntil = now + 15000;
+        tokenDone = done;
+        try {
+            webView.evaluateJavascript(
+                    TokenUsage.FETCH_START_SCRIPT, null);
+            // Single watchdog (not polling/retry): if the bridge
+            // never answers, clear in-flight so the next
+            // open/switch can try once more.
+            webView.removeCallbacks(tokenTimeout);
+            webView.postDelayed(tokenTimeout, 12000);
         } catch (Exception e) {
-            tokenInFlight = false;
-            if (done != null) done.accept(-1);
+            finishToken(-1, -1);
         }
     }
 
-
-    private int parseJsInt(String value) {
-        try {
-            Object v = new org.json.JSONTokener(value).nextValue();
-            return v instanceof Number ? ((Number) v).intValue() : -1;
-        } catch (Exception ignored) { return -1; }
+    /** Bridge/watchdog completion of the single attempt. */
+    private void finishToken(int weekly, int additional) {
+        if (!tokenInFlight) return;
+        tokenInFlight = false;
+        tokenArmedUntil = 0;
+        if (webView != null) webView.removeCallbacks(tokenTimeout);
+        if (weekly >= 0 || additional >= 0) {
+            saveTokenPair(weekly, additional);
+        }
+        java.util.function.BiConsumer<Integer, Integer> done = tokenDone;
+        tokenDone = null;
+        fetchTokenDiag(() -> {
+            if (done != null) done.accept(weekly, additional);
+        });
     }
 
-    private void saveTokenPct(int pct) {
-        boolean changed = pct != Store.loadState(this, slot()).tokenPercent;
-        Store.saveToken(this, slot(), pct);
+    private void saveTokenPair(int weekly, int additional) {
+        Store.State old = Store.loadState(this, slot());
+        boolean changed = (weekly >= 0 && weekly != old.tokenPercent)
+                || (additional >= 0
+                        && additional != old.tokenAdditionalPercent);
+        Store.saveToken(this, slot(), weekly, additional);
         if (changed) rebuildStrip();
     }
 
-    private void pollFetchToken(int triesLeft,
-                                java.util.function.IntConsumer done) {
-        if (webView == null) { if (done != null) done.accept(-1); return; }
-        webView.postDelayed(() -> {
-            if (webView == null) { if (done != null) done.accept(-1); return; }
-            webView.evaluateJavascript(TokenUsage.FETCH_POLL_SCRIPT, value -> {
-                int pct = parseJsInt(value);
-                if (pct < 0 && !tokenInFlight) {
-                    // Bridge already delivered the result.
-                    fetchTokenDiag(() -> {
-                        if (done != null) done.accept(
-                                Store.loadState(this, slot()).tokenPercent);
-                    });
-                    return;
-                }
-                if (pct >= 0 && pct <= 100) {
-                    saveTokenPct(pct);
-                    fetchTokenDiag(() -> {
-                        if (done != null) done.accept(pct);
-                    });
-                } else if (pct == -2 && triesLeft > 1) {
-                    pollFetchToken(triesLeft - 1, done);
-                } else {
-                    fetchTokenDiag(() -> {
-                        if (done != null) done.accept(-1);
-                    });
-                }
-            });
-        }, 1500);
-    }
-
-    /** Read last fetch diagnostics into tokenDiag (menu/toast). */
+    /** Read last attempt diagnostics into tokenDiag (menu/toast). */
     private void fetchTokenDiag(Runnable then) {
         if (webView == null) { then.run(); return; }
         webView.evaluateJavascript(TokenUsage.DIAG_SCRIPT, value -> {
@@ -544,31 +508,13 @@ public abstract class AccountActivity extends Activity {
                 if (v instanceof String && !((String) v).isEmpty()) {
                     org.json.JSONObject d =
                             new org.json.JSONObject((String) v);
-                    if (d.optBoolean("ok")) {
-                        tokenDiag = "nguồn: " + d.optString("source", "nền")
-                                + (d.optInt("scanned") > 0
-                                    ? " · quét " + d.optInt("scanned")
-                                        + " chunk" : "");
-                    } else {
-                        StringBuilder sb = new StringBuilder(
-                                d.optString("reason", "chưa đọc được"));
-                        if (d.optInt("scanned") > 0) {
-                            sb.append(" · quét ")
-                              .append(d.optInt("scanned")).append(" chunk");
-                        }
-                        org.json.JSONArray st = d.optJSONArray("statuses");
-                        if (st != null && st.length() > 0) {
-                            sb.append(" · HTTP ");
-                            for (int i = Math.max(0, st.length() - 4);
-                                 i < st.length(); i++) {
-                                if (i > Math.max(0, st.length() - 4)) {
-                                    sb.append(",");
-                                }
-                                sb.append(st.optInt(i));
-                            }
-                        }
-                        tokenDiag = sb.toString();
-                    }
+                    tokenDiag = d.optBoolean("ok")
+                            ? "nguồn: " + d.optString("source", "nền")
+                            : d.optString("reason", "chưa đọc được")
+                                    + (d.optInt("status") > 0
+                                            ? " · HTTP "
+                                                    + d.optInt("status")
+                                            : "");
                 }
             } catch (Exception ignored) {}
             then.run();
@@ -576,44 +522,22 @@ public abstract class AccountActivity extends Activity {
     }
 
     /**
-     * Manual token refresh: scan now; if the Usage meter is not on
-     * the page, open Settings -> General in this account's session
-     * (user-initiated) and poll briefly. Honest toast either way;
-     * the dialog is left open so the user can read Usage directly.
+     * Manual token refresh: same single light attempt, forced past
+     * the throttle. Never opens Settings or navigates; honest
+     * toast with the pair or the diagnostics reason.
      */
     private void refreshTokenUsage() {
-        tokenFailures = 0;
-        scanTokenUsage(true, pct -> {
-            if (pct >= 0) {
-                Toast.makeText(this, "Token còn lại " + pct + "%",
+        scanTokenUsage(true, (weekly, additional) -> {
+            if (weekly >= 0 || additional >= 0) {
+                Toast.makeText(this, "Token còn lại "
+                        + TokenUsage.pairLabel(weekly, additional),
                         Toast.LENGTH_SHORT).show();
-                return;
-            }
-            if (webView == null) return;
-            Toast.makeText(this, "Chưa đọc được nền"
-                    + (tokenDiag.isEmpty() ? "" : ": " + tokenDiag)
-                    + ". Đang mở Settings → General → Usage…",
-                    Toast.LENGTH_LONG).show();
-            webView.evaluateJavascript(TokenUsage.OPEN_USAGE_SCRIPT,
-                    value -> pollTokenUsage(6));
-        });
-    }
-
-    private void pollTokenUsage(int triesLeft) {
-        if (webView == null) return;
-        webView.postDelayed(() -> scanTokenUsage(true, pct -> {
-            if (pct >= 0) {
-                Toast.makeText(this, "Token còn lại " + pct + "%",
-                        Toast.LENGTH_LONG).show();
-            } else if (triesLeft > 1) {
-                pollTokenUsage(triesLeft - 1);
             } else {
                 Toast.makeText(this, "Chưa đọc được % token"
-                        + (tokenDiag.isEmpty() ? "" : ": " + tokenDiag)
-                        + ". Mở Settings → General → Usage để xem trực tiếp.",
+                        + (tokenDiag.isEmpty() ? "" : ": " + tokenDiag),
                         Toast.LENGTH_LONG).show();
             }
-        }), 1500);
+        });
     }
 
     /** Avatar strip: used accounts (+ current), active ringed with name. */
@@ -654,7 +578,8 @@ public abstract class AccountActivity extends Activity {
         item.setTag(a.slot);
         Store.State aState = Store.loadState(this, a.slot);
         item.setContentDescription(a.displayName() + ". Token còn lại "
-                + TokenUsage.label(aState.tokenPercent)
+                + TokenUsage.pairLabel(aState.tokenPercent,
+                        aState.tokenAdditionalPercent)
                 + ". Giữ lâu rồi kéo để sắp xếp");
 
         FrameLayout frame = new FrameLayout(this);
@@ -678,30 +603,32 @@ public abstract class AccountActivity extends Activity {
             dot.setLayoutParams(dotLp);
             frame.addView(dot);
         }
-        { // Token remaining: option1 badge + option2 progress ring,
-          // overlaid on avatar corner/edge, zero extra layout space.
-            int pct = aState.tokenPercent;
-            TextView badge = new TextView(this);
-            badge.setText(TokenUsage.label(pct));
-            badge.setTextSize(9f); badge.setMinWidth(Ui.dp(this,28));
-            badge.setTypeface(Ui.fontBold(this));
-            badge.setTextColor(android.graphics.Color.WHITE);
-            badge.setGravity(Gravity.CENTER);
-            badge.setPadding(Ui.dp(this, 3), 0, Ui.dp(this, 3), 0);
-            badge.setBackground(Ui.pill(this, TokenUsage.levelColor(pct)));
-            FrameLayout.LayoutParams bLp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 16),
-                    Gravity.BOTTOM | Gravity.END);
-            // Inside the frame: negative margins were clipped away.
-            bLp.setMargins(0, 0, 0, 0);
-            badge.setLayoutParams(bLp);
+        { // Two token badges overlaid on the avatar, zero extra
+          // layout space: weekly bottom-end always, additional
+          // ("+100%") top-end only when the data has that side.
+            TextView badge = Ui.tokenBadge(this,
+                    TokenUsage.label(aState.tokenPercent),
+                    aState.tokenPercent);
+            badge.setLayoutParams(new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 15),
+                    Gravity.BOTTOM | Gravity.END));
             frame.addView(badge);
+            if (aState.tokenAdditionalPercent >= 0) {
+                TextView addBadge = Ui.tokenBadge(this,
+                        "+" + TokenUsage.label(
+                                aState.tokenAdditionalPercent),
+                        aState.tokenAdditionalPercent);
+                addBadge.setLayoutParams(new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Ui.dp(this, 15), Gravity.TOP | Gravity.END));
+                frame.addView(addBadge);
+            }
         }
         if (a.pinned) {
             android.widget.ImageView star = Ui.icon(this,
                     R.drawable.ic_star, Ui.accent(this), 13);
             star.setLayoutParams(new FrameLayout.LayoutParams(
-                    Ui.dp(this, 13), Ui.dp(this, 13), Gravity.TOP | Gravity.END));
+                    Ui.dp(this, 13), Ui.dp(this, 13), Gravity.TOP | Gravity.START));
             frame.addView(star);
         }
         item.addView(frame);
@@ -966,9 +893,7 @@ public abstract class AccountActivity extends Activity {
         panelBox.removeAllViews();
         panelBox.addView(panelHeader(PANEL_LABELS[index]));
         ScrollView scroll = new ScrollView(this);
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(0, 0, 0, Ui.dp(this, 24));
+        LinearLayout content = Ui.contentColumn(this);
         scroll.addView(content);
         panelBox.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -984,28 +909,15 @@ public abstract class AccountActivity extends Activity {
     }
 
     private View panelHeader(String title) {
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(Ui.dp(this, 16), Ui.dp(this, 10),
-                Ui.dp(this, 8), Ui.dp(this, 2));
-        header.addView(Ui.iconTile(this, PANEL_ICONS[panelIndex],
-                Ui.accent(this), Ui.accentSoft(this)));
-        LinearLayout texts = new LinearLayout(this);
-        texts.setOrientation(LinearLayout.VERTICAL);
-        TextView t = Ui.label(this, title, 18, Ui.text(this), true);
-        t.setSingleLine(true);
-        texts.addView(t);
-        TextView sub = Ui.label(this,
+        // Shared Ui.pageHeader: schedule/settings panels, account
+        // settings and general settings render the same header.
+        return Ui.pageHeader(this,
+                Ui.iconTile(this, PANEL_ICONS[panelIndex],
+                        Ui.accent(this), Ui.accentSoft(this)),
+                title,
                 Store.loadAccount(this, slot()).displayName(),
-                12, Ui.muted(this), false);
-        sub.setSingleLine(true);
-        texts.addView(sub);
-        header.addView(texts, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        header.addView(Ui.iconButton(this, R.drawable.ic_x, "Đóng",
-                Ui.text(this), v -> showPanel(0)));
-        return header;
+                Ui.iconButton(this, R.drawable.ic_x, "Đóng",
+                        Ui.text(this), v -> showPanel(0)));
     }
 
     private void buildJobsPanel(LinearLayout content) {
@@ -1222,7 +1134,8 @@ public abstract class AccountActivity extends Activity {
         for (Store.Account a : Store.loadAccounts(this)) {
             if (!a.used()) continue;
             Store.State st = Store.loadState(this, a.slot);
-            String sub = "Token còn " + TokenUsage.label(st.tokenPercent)
+            String sub = "Token còn " + TokenUsage.pairLabel(st.tokenPercent,
+                    st.tokenAdditionalPercent)
                     + " · " + (Store.hasLoginData(this, a.slot)
                     ? "Có đăng nhập" : "Chưa thấy đăng nhập")
                     + (a.keepAlive ? " · chạy nền" : "")
@@ -1733,11 +1646,9 @@ public abstract class AccountActivity extends Activity {
                             + "không hoàn tác", 6000);
                 }
             });
-            bridge.setTokenUi(pct -> {
+            bridge.setTokenUi((weekly, additional) -> {
                 if (System.currentTimeMillis() > tokenArmedUntil) return;
-                tokenInFlight = false;
-                tokenFailures = 0;
-                saveTokenPct(pct);
+                finishToken(weekly, additional);
             });
             bridge.setBlobRetryHandler((url, name) ->
                     streamBlobInPage(popupView != null ? popupView : webView,
@@ -2587,7 +2498,12 @@ public abstract class AccountActivity extends Activity {
                 "Lịch gửi việc", null, v -> go.accept(() -> showPanel(1))));
         frequent.addView(Ui.divider(this));
         String tokLabel = tokState.tokenPercent >= 0
-                ? "Token còn " + tokState.tokenPercent + "%"
+                || tokState.tokenAdditionalPercent >= 0
+                ? "Token " + TokenUsage.label(tokState.tokenPercent)
+                        + (tokState.tokenAdditionalPercent >= 0
+                                ? " · +" + tokState
+                                        .tokenAdditionalPercent + "%"
+                                : "")
                 : "Token còn lại";
         frequent.addView(Ui.menuRow(this, R.drawable.ic_battery,
                 tokLabel,
@@ -2754,7 +2670,7 @@ public abstract class AccountActivity extends Activity {
                 v -> go.accept(this::perfLogDialog)));
         system.addView(Ui.divider(this));
         system.addView(Ui.menuRow(this, R.drawable.ic_info, "Giới thiệu",
-                "1.9.6", v -> go.accept(() -> openMain("about", slot()))));
+                "1.9.7", v -> go.accept(() -> openMain("about", slot()))));
         system.addView(Ui.divider(this));
         system.addView(Ui.row(this, R.drawable.ic_power, "Đóng tất cả",
                 null, Ui.valueChevron(this, null),
@@ -2774,7 +2690,7 @@ public abstract class AccountActivity extends Activity {
     /**
      * 2-column compact grid, one page: row height is computed from
      * the screen height (sheet chrome + 4 group titles reserved),
-     * clamped 28–40dp, so all rows fit without scrolling on a
+     * clamped 26–34dp, so all rows fit without scrolling on a
      * typical phone; the ScrollView stays only as a fallback for
      * short screens / large system font. Chevron chips are dropped
      * (the whole cell is the button); toggle switches become a
@@ -2800,15 +2716,15 @@ public abstract class AccountActivity extends Activity {
         float density = getResources().getDisplayMetrics().density;
         float screenDp = getResources().getDisplayMetrics().heightPixels
                 / density;
-        // Reserve: sheet chrome (grabber+header+Đóng+paddings ≈100dp)
-        // + per card one compact group title (≈22dp) and card
-        // padding (6dp); each pair row also carries 4dp of margins.
-        // Fits one page on screens ≥≈760dp tall; shorter screens
-        // keep the 28dp floor and scroll only the overflow.
-        float budget = screenDp * 0.92f - 100f - cards.size() * 28f;
-        int rowDp = pairRows == 0 ? 36
-                : Math.max(28, Math.min(40,
-                        (int) (budget / pairRows) - 4));
+        // Reserve: sheet chrome (grabber+header+Đóng+paddings ≈88dp)
+        // + per card one compact group title (≈18dp) and card
+        // padding (4dp); each pair row also carries 3dp of margins.
+        // Smaller cells than before, so one page fits shorter
+        // screens; the 26dp floor scrolls only real overflow.
+        float budget = screenDp * 0.92f - 88f - cards.size() * 22f;
+        int rowDp = pairRows == 0 ? Ui.COMPACT_ROW_DP
+                : Math.max(26, Math.min(34,
+                        (int) (budget / pairRows) - 3));
         for (LinearLayout card : cards) {
             java.util.List<View> rows = new java.util.ArrayList<>();
             for (int j = 0; j < card.getChildCount(); j++) {
@@ -2816,8 +2732,8 @@ public abstract class AccountActivity extends Activity {
                 if (v instanceof LinearLayout) rows.add(v);
             }
             card.removeAllViews();
-            card.setPadding(Ui.dp(this, 3), Ui.dp(this, 3),
-                    Ui.dp(this, 3), Ui.dp(this, 3));
+            card.setPadding(Ui.dp(this, 2), Ui.dp(this, 2),
+                    Ui.dp(this, 2), Ui.dp(this, 2));
             for (int j = 0; j < rows.size(); j += 2) {
                 LinearLayout pair = new LinearLayout(this);
                 pair.setOrientation(LinearLayout.HORIZONTAL);
@@ -2827,8 +2743,8 @@ public abstract class AccountActivity extends Activity {
                     LinearLayout.LayoutParams lp =
                             new LinearLayout.LayoutParams(0,
                                     Ui.dp(this, rowDp), 1f);
-                    lp.setMargins(Ui.dp(this, 2), Ui.dp(this, 2),
-                            Ui.dp(this, 2), Ui.dp(this, 2));
+                    lp.setMargins(Ui.dp(this, 1), Ui.dp(this, 1),
+                            Ui.dp(this, 1), Ui.dp(this, 1));
                     pair.addView(row, lp);
                 }
                 if (rows.size() % 2 == 1 && j == rows.size() - 1) {
@@ -2852,14 +2768,14 @@ public abstract class AccountActivity extends Activity {
                     (android.widget.Switch) trailing;
             sw.setVisibility(View.GONE);
             final TextView state = Ui.label(this,
-                    sw.isChecked() ? "Bật" : "Tắt", 11f,
+                    sw.isChecked() ? "Bật" : "Tắt", Ui.COMPACT_TEXT,
                     sw.isChecked() ? Ui.accent(this) : Ui.muted(this),
                     true);
             state.setSingleLine(true);
             row.addView(state);
             row.setClickable(true);
             row.setFocusable(true);
-            row.setBackground(Ui.boundedRipple(this, Ui.surface(this), 13));
+            row.setBackground(Ui.boundedRipple(this, Ui.surface(this), 11));
             row.setOnClickListener(v -> {
                 sw.setChecked(!sw.isChecked());
                 state.setText(sw.isChecked() ? "Bật" : "Tắt");
@@ -3035,7 +2951,13 @@ public abstract class AccountActivity extends Activity {
         } catch (Exception ignored) {
         }
         tokenResumed = false;
-        if (webView != null) webView.removeCallbacks(tokenRunnable);
+        if (webView != null) {
+            webView.removeCallbacks(tokenRunnable);
+            webView.removeCallbacks(tokenTimeout);
+        }
+        tokenInFlight = false;
+        tokenArmedUntil = 0;
+        tokenDone = null;
         AppLock.onPaused();
         super.onPause();
     }

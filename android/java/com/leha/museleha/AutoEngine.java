@@ -76,22 +76,34 @@ public final class AutoEngine {
             this.titleUi = cb;
         }
 
-        private volatile java.util.function.IntConsumer tokenUi;
-        public void setTokenUi(java.util.function.IntConsumer cb) {
+        private volatile java.util.function.BiConsumer<Integer, Integer>
+                tokenUi;
+        public void setTokenUi(
+                java.util.function.BiConsumer<Integer, Integer> cb) {
             this.tokenUi = cb;
         }
 
         /**
-         * Async result of the background remaining-token fetch
-         * (TokenUsage.FETCH_START_SCRIPT). The activity only accepts
-         * it while a fetch it started is in flight, so a page cannot
-         * spoof the badge at arbitrary times.
+         * Async result of the single light token attempt
+         * (TokenUsage.FETCH_START_SCRIPT): weekly + additional
+         * remaining %, -1 per unknown side (both -1 = failed
+         * attempt, still reported so the activity clears its
+         * in-flight flag without polling). The activity only accepts
+         * it while an attempt it started is armed, so a page cannot
+         * spoof the badges at arbitrary times.
          */
         @JavascriptInterface
+        public void tokenPercents(final int weekly, final int additional) {
+            if (weekly < -1 || weekly > 100
+                    || additional < -1 || additional > 100) return;
+            java.util.function.BiConsumer<Integer, Integer> cb = tokenUi;
+            if (cb != null) main.post(() -> cb.accept(weekly, additional));
+        }
+
+        /** Back-compat single-value bridge (weekly only). */
+        @JavascriptInterface
         public void tokenPercent(final int pct) {
-            if (pct < 0 || pct > 100) return;
-            java.util.function.IntConsumer cb = tokenUi;
-            if (cb != null) main.post(() -> cb.accept(pct));
+            tokenPercents(pct, -1);
         }
 
         /** Chat name from the page (tab/strip title, all accounts). */

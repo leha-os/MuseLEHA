@@ -508,7 +508,8 @@ public final class Store {
         public String lastUrl = "";
         public String title = "";
         public long lastOpened;
-        public int tokenPercent = -1; // last known remaining %, -1 unknown
+        public int tokenPercent = -1; // weekly remaining %, -1 unknown
+        public int tokenAdditionalPercent = -1; // additional remaining %
         public long tokenAt = 0;
     }
 
@@ -519,7 +520,9 @@ public final class Store {
             State c = new State();
             c.lastUrl=cached.lastUrl;c.title=cached.title;
             c.lastOpened=cached.lastOpened;
-            c.tokenPercent=cached.tokenPercent;c.tokenAt=cached.tokenAt;
+            c.tokenPercent=cached.tokenPercent;
+            c.tokenAdditionalPercent=cached.tokenAdditionalPercent;
+            c.tokenAt=cached.tokenAt;
             return c;
         }
         State s = new State();
@@ -529,11 +532,15 @@ public final class Store {
             s.title = o.optString("title", "");
             s.lastOpened = o.optLong("lastOpened", 0);
             s.tokenPercent = o.optInt("tokenPercent", -1);
+            s.tokenAdditionalPercent =
+                    o.optInt("tokenAdditionalPercent", -1);
             s.tokenAt = o.optLong("tokenAt", 0);
         }
         State snap = new State();
         snap.lastUrl=s.lastUrl;snap.title=s.title;snap.lastOpened=s.lastOpened;
-        snap.tokenPercent=s.tokenPercent;snap.tokenAt=s.tokenAt;
+        snap.tokenPercent=s.tokenPercent;
+        snap.tokenAdditionalPercent=s.tokenAdditionalPercent;
+        snap.tokenAt=s.tokenAt;
         stateCache.put(slot, snap);
         stateCacheKey.put(slot, key);
         return s;
@@ -554,12 +561,16 @@ public final class Store {
             o.put("title", newTitle);
             o.put("lastOpened", newOpened);
             o.put("tokenPercent", old.tokenPercent);
+            o.put("tokenAdditionalPercent",
+                    old.tokenAdditionalPercent);
             o.put("tokenAt", old.tokenAt);
             writeJsonFast(file(ctx, suffix(slot) + "-state.json"), o);
             State snap = new State();
             snap.lastUrl = newUrl; snap.title = newTitle;
             snap.lastOpened = newOpened;
-            snap.tokenPercent = old.tokenPercent; snap.tokenAt = old.tokenAt;
+            snap.tokenPercent = old.tokenPercent;
+            snap.tokenAdditionalPercent = old.tokenAdditionalPercent;
+            snap.tokenAt = old.tokenAt;
             stateCache.put(slot, snap);
             stateCacheKey.put(slot, fileKey(file(ctx, suffix(slot) + "-state.json")));
         } catch (Exception ignored) {
@@ -567,21 +578,39 @@ public final class Store {
     }
 
     public static void saveToken(Context ctx, int slot, int pct) {
-        if (pct < 0 || pct > 100) return;
+        saveToken(ctx, slot, pct, -1);
+    }
+
+    /**
+     * Cache weekly + additional remaining %. A -1 side keeps its
+     * previous value (partial data never blanks a known badge);
+     * both -1 is a no-op. tokenAt moves only on a real value.
+     */
+    public static void saveToken(Context ctx, int slot, int pct,
+                                 int additionalPct) {
+        boolean weeklyOk = pct >= 0 && pct <= 100;
+        boolean additionalOk = additionalPct >= 0 && additionalPct <= 100;
+        if (!weeklyOk && !additionalOk) return;
         try {
             State old = loadState(ctx, slot);
+            int weekly = weeklyOk ? pct : old.tokenPercent;
+            int additional = additionalOk ? additionalPct
+                    : old.tokenAdditionalPercent;
             JSONObject o = new JSONObject();
             o.put("lastUrl", old.lastUrl);
             o.put("title", old.title);
             o.put("lastOpened", old.lastOpened);
-            o.put("tokenPercent", pct);
+            o.put("tokenPercent", weekly);
+            o.put("tokenAdditionalPercent", additional);
             long now = System.currentTimeMillis();
             o.put("tokenAt", now);
             writeJsonFast(file(ctx, suffix(slot) + "-state.json"), o);
             State snap = new State();
             snap.lastUrl = old.lastUrl; snap.title = old.title;
             snap.lastOpened = old.lastOpened;
-            snap.tokenPercent = pct; snap.tokenAt = now;
+            snap.tokenPercent = weekly;
+            snap.tokenAdditionalPercent = additional;
+            snap.tokenAt = now;
             stateCache.put(slot, snap);
             stateCacheKey.put(slot,
                     fileKey(file(ctx, suffix(slot) + "-state.json")));

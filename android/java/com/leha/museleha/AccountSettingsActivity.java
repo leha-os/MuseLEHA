@@ -105,45 +105,38 @@ public class AccountSettingsActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Ui.bg(this));
 
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(Ui.dp(this, 8), Ui.dp(this, 8),
-                Ui.dp(this, 8), Ui.dp(this, 4));
-        header.addView(Ui.iconButton(this, R.drawable.ic_arrow_left,
-                "Quay lại", Ui.text(this), v -> onBackPressed()));
+        // Shared Ui.pageHeader (same tokens as schedule/settings
+        // panels and menu/add sheets); back stays here because this
+        // is a sub-screen, not the main bar.
         Store.Account account = Store.loadAccount(this, slot);
+        LinearLayout leading = new LinearLayout(this);
+        leading.setOrientation(LinearLayout.HORIZONTAL);
+        leading.setGravity(Gravity.CENTER_VERTICAL);
+        leading.addView(Ui.iconButton(this, R.drawable.ic_arrow_left,
+                "Quay lại", Ui.text(this), v -> onBackPressed()));
         headerAvatarBox = new android.widget.FrameLayout(this);
         LinearLayout.LayoutParams avLp = new LinearLayout.LayoutParams(
                 Ui.dp(this, 38), Ui.dp(this, 38));
-        avLp.setMargins(Ui.dp(this, 4), 0, Ui.dp(this, 10), 0);
+        avLp.setMargins(Ui.dp(this, Ui.SPACE_XS), 0,
+                Ui.dp(this, Ui.SPACE_MD), 0);
         headerAvatarBox.setLayoutParams(avLp);
         refreshHeaderAvatar(account);
-        header.addView(headerAvatarBox);
-        LinearLayout titleTexts = new LinearLayout(this);
-        titleTexts.setOrientation(LinearLayout.VERTICAL);
-        titleView = Ui.label(this, account.displayName(), 19,
-                Ui.text(this), true);
-        titleView.setSingleLine(true);
-        titleTexts.addView(titleView);
-        TextView sub = Ui.label(this, "Cài đặt tài khoản · MuseLEHA",
-                11, Ui.muted(this), false);
-        sub.setSingleLine(true);
-        titleTexts.addView(sub);
-        header.addView(titleTexts, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        header.addView(Ui.iconButton(this,
-                Ui.night(this) ? R.drawable.ic_sun : R.drawable.ic_moon,
-                Ui.night(this) ? "Sáng" : "Tối", Ui.text(this), v -> {
-                    Ui.toggleTheme(this);
-                    recreate();
-                }));
+        leading.addView(headerAvatarBox);
+        LinearLayout header = Ui.pageHeader(this, leading,
+                account.displayName(), "Cài đặt tài khoản · MuseLEHA",
+                Ui.iconButton(this,
+                        Ui.night(this) ? R.drawable.ic_sun
+                                : R.drawable.ic_moon,
+                        Ui.night(this) ? "Sáng" : "Tối", Ui.text(this),
+                        v -> {
+                            Ui.toggleTheme(this);
+                            recreate();
+                        }));
+        titleView = header.findViewWithTag("pageTitle");
         root.addView(header);
 
         ScrollView scroll = new ScrollView(this);
-        content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(0, 0, 0, Ui.dp(this, 24));
+        content = Ui.contentColumn(this);
         scroll.addView(content);
         root.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
