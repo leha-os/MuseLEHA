@@ -182,8 +182,9 @@
     const remRe = /\\?"(percentRemaining|percent_remaining|remainingPercent|percentLeft)\\?"\s*:\s*(\d{1,3}(?:\.\d+)?)/g;
     let m, firstUsed = null, firstRem = null;
     while ((m = usedRe.exec(t)) !== null) {
-      const v = parseFloat(m[2]);
+      let v = parseFloat(m[2]);
       if (!Number.isFinite(v) || v < 0 || v > 100) continue;
+      if (v > 0 && v < 1) v *= 100; // fraction form 0.21 = 21%
       const before = t.slice(Math.max(0, m.index - 160), m.index);
       const add = Math.max(before.toLowerCase().lastIndexOf('additional'),
         before.toLowerCase().lastIndexOf('topup'),
@@ -196,7 +197,8 @@
     }
     if (firstUsed != null) return clamp(100 - firstUsed);
     while ((m = remRe.exec(t)) !== null) {
-      const v = parseFloat(m[2]);
+      let v = parseFloat(m[2]);
+      if (v > 0 && v < 1) v *= 100;
       if (Number.isFinite(v) && v >= 0 && v <= 100) { firstRem = v; break; }
     }
     if (firstRem != null) return clamp(firstRem);
@@ -213,18 +215,31 @@
    * (The old single regex missed those variants, discovery returned
    * null, and the badge stayed "--".)
    */
+  function actionIdsIn(text) {
+    const t = String(text || ''), out = [], seen = {};
+    if (t.indexOf('fetchSubscriptionAction') < 0) return out;
+    const push = (id) => {
+      if (id && !seen[id] && out.length < 6) { seen[id] = 1; out.push(id); }
+    };
+    let m;
+    const re1 = /createServerReference\(\s*["']([0-9a-f]{32,64})["'][\s\S]{0,400}?["']fetchSubscriptionAction["']/gi;
+    while ((m = re1.exec(t)) !== null) push(m[1]);
+    const re2 = /["']fetchSubscriptionAction["'][\s\S]{0,400}?["']([0-9a-f]{32,64})["']/gi;
+    while ((m = re2.exec(t)) !== null) push(m[1]);
+    let idx = 0;
+    while ((idx = t.indexOf('fetchSubscriptionAction', idx)) >= 0 &&
+           out.length < 6) {
+      const win = t.slice(Math.max(0, idx - 600), idx + 600);
+      const re3 = /["']([0-9a-f]{32,64})["']/gi;
+      let wm;
+      while ((wm = re3.exec(win)) !== null) push(wm[1]);
+      idx += 23;
+    }
+    return out;
+  }
   function actionIdIn(text) {
-    const t = String(text || '');
-    if (t.indexOf('fetchSubscriptionAction') < 0) return null;
-    let m = t.match(/createServerReference\(\s*["']([0-9a-f]{32,64})["'][\s\S]{0,400}?["']fetchSubscriptionAction["']/i);
-    if (m) return m[1];
-    m = t.match(/["']fetchSubscriptionAction["'][\s\S]{0,400}?["']([0-9a-f]{32,64})["']/i);
-    if (m) return m[1];
-    // Name and id near each other without the helper call shape.
-    const idx = t.indexOf('fetchSubscriptionAction');
-    const win = t.slice(Math.max(0, idx - 500), idx + 500);
-    m = win.match(/["']([0-9a-f]{32,64})["']/i);
-    return m ? m[1] : null;
+    const ids = actionIdsIn(text);
+    return ids.length ? ids[0] : null;
   }
   const shared = 'var clamp=' + clamp.toString() + ';\n' +
     'var num=' + num.toString() + ';\n' +
@@ -447,149 +462,380 @@
   } catch (e) { return 'error'; } })()`;
 
   /**
-   * Background fetch (1.9.5): call the same subscription server
-   * action the Settings -> General -> Usage dialog itself calls
+   * Background fetch: call the same subscription server action the
+   * Settings -> General -> Usage dialog itself calls
    * (fetchSubscriptionAction), from inside the signed-in page, so
    * the percent updates without opening Settings, navigating, or
-   * reloading. Robustness fixes over 1.9.1-1.9.4, each of which
-   * could leave the badge at "--" forever:
-   *  - The action lives in a lazily-loaded Settings chunk that is
-   *    usually NOT among the chat page's loaded scripts, so
-   *    discovery now also follows chunk references found inside
-   *    scanned chunks (webpack/Turbopack runtime maps, build
-   *    manifests) and the homepage HTML, prioritising
-   *    settings/subscription-looking chunks, bounded and batched.
-   *  - Action-id matching accepts bundler variants (actionIdIn).
-   *  - The POST goes to the current route first (Next server
-   *    actions are route-scoped), then "/", with argument-shape
-   *    fallbacks on 400.
-   *  - A cached id that fails for ANY reason is dropped and
-   *    rediscovered once (the old code only rediscovered on
-   *    400/404/409, so a stale id failing with 403/500 or an
-   *    unparsable 200 stuck at "--" permanently).
-   *  - Response parsing accepts renamed/escaped percent fields
-   *    (parseFlight). One in-flight request per page; a fresh
-   *    in-page result (<60s) is returned without a new request.
-   * Resolves remaining percent or -1.
+   * reloading. One in-flight request per page; a fresh in-page
+   * result (<60s) is returned without a new request. Resolves
+   * remaining percent or -1, and always leaves a diagnostics
+   * record on window.__muselehaTokenDiag (read via DIAG_SCRIPT,
+   * shown in the Token menu) so a "--" badge says WHY: not signed
+   * in, action not found in N chunks, POST status, 200 without
+   * percentUsed, timeout. Fallback order, each bounded:
+   *  1. Embedded __NEXT_DATA__ / RSC flight (self.__next_f).
+   *  2. Cached action id (dropped + rediscovered on any failure).
+   *  3. Server HTML + RSC flight of this route and "/" (seeds
+   *     chunk references; payload may carry the subscription).
+   *  4. Chunk scan: script/link/performance seeds, inline scripts,
+   *     build manifests, explicit chunk refs, then webpack
+   *     runtime-map pair urls LAST (they are the only map to the
+   *     lazy Settings chunk but mostly unrelated -- scanning them
+   *     first exhausted the old budget before the real chunk).
+   *     Candidate ids are tried as soon as found; failures resume
+   *     the scan for more candidates. 45s deadline, per-fetch
+   *     timeouts, priority batches.
+   *  5. Same-origin /api/... endpoints discovered in page/chunks,
+   *     then known subscription/usage shapes (GET only).
+   * The same core runs on Android (TokenUsage.FETCH_SCRIPT);
+   * keep the two in sync.
    */
   const FETCH_SCRIPT = '(async function(){try{\n' +
-    'if (!/(^|\\.)muse\\.ai$/i.test(location.hostname)) return -1;\n' +
+    'if (!/(^|\\.)muse\\.ai$/i.test(location.hostname)) {' +
+    ' window.__muselehaTokenDiag = { at: Date.now(), ok: false,' +
+    ' source: "", reason: "không phải muse.ai", scanned: 0,' +
+    ' queued: 0, candidates: 0, statuses: [], endpoints: 0,' +
+    ' path: location.pathname || "" }; return -1; }\n' +
     'if (typeof window.__muselehaUsagePct === "number" && window.__muselehaUsagePct >= 0 &&\n' +
     '    Date.now() - (window.__muselehaUsageAt || 0) < 60000) return window.__muselehaUsagePct;\n' +
     'if (window.__muselehaUsageFetch) return window.__muselehaUsageFetch;\n' +
     shared +
     'var parseFlight=' + parseFlight.toString() + ';\n' +
-    'var actionIdIn=' + actionIdIn.toString() + ';\n' + `
-    var run = (async function(){
-      async function postAction(id){
-        var urls = [];
-        try { urls.push(location.pathname + location.search); } catch(e){}
-        if (urls.indexOf('/') < 0) urls.push('/');
-        var bodies = ['[{"includeAgreement":false}]', '[]', '[{}]'];
-        var lastStatus = 0;
-        for (var u = 0; u < urls.length; u++) {
-          for (var b = 0; b < bodies.length; b++) {
-            var res;
-            try {
-              res = await fetch(urls[u], { method:'POST', credentials:'include',
-                headers:{ 'Next-Action': id, 'Accept':'text/x-component',
-                  'Content-Type':'text/plain;charset=UTF-8' },
-                body: bodies[b] });
-            } catch(e) { continue; }
-            lastStatus = res.status;
-            var text = '';
-            try { text = await res.text(); } catch(e){}
-            var pct = parseFlight(text);
-            if (pct >= 0) return { status: res.status, pct: pct };
-            // Wrong argument shape is a 400; other statuses will
-            // not be fixed by retrying bodies on this route.
-            if (res.status !== 400) break;
-          }
-        }
-        return { status: lastStatus, pct: -1 };
+    'var actionIdsIn=' + actionIdsIn.toString() + ';\n' +
+    'var run = (async function(){\n' + `
+    var diag = { at: Date.now(), ok: false, source: '', reason: '',
+      scanned: 0, queued: 0, candidates: 0, statuses: [],
+      endpoints: 0, path: '' };
+    try { diag.path = location.pathname || ''; } catch (e) {}
+    function saveDiag() {
+      try { window.__muselehaTokenDiag = diag; } catch (e) {}
+      try {
+        localStorage.setItem('museleha.tokenDiag', JSON.stringify(diag));
+      } catch (e) {}
+    }
+    function done(pct, source) {
+      diag.ok = pct >= 0;
+      diag.source = source || diag.source;
+      diag.reason = pct >= 0 ? '' : diag.reason;
+      saveDiag();
+      return pct;
+    }
+    function fetchT(url, opts, ms) {
+      opts = opts || {};
+      if (typeof AbortController === 'undefined') return fetch(url, opts);
+      var ctl = new AbortController();
+      var timer = setTimeout(function () {
+        try { ctl.abort(); } catch (e) {}
+      }, ms || 8000);
+      opts.signal = ctl.signal;
+      return fetch(url, opts).then(function (r) {
+        clearTimeout(timer); return r;
+      }, function (e) { clearTimeout(timer); throw e; });
+    }
+    var deadline = Date.now() + 45000;
+    var endpoints = [], endpointSeen = {};
+    function addEndpoint(u) {
+      u = String(u || '');
+      if (!/^\\/api\\/[A-Za-z0-9._\\-\\/]+$/.test(u)) return;
+      if (!/(subscription|usage|billing|entitlement|quota|allowance|plan)/i.test(u)) return;
+      if (endpointSeen[u] || endpoints.length >= 10) return;
+      endpointSeen[u] = 1; endpoints.push(u);
+    }
+    function addEndpointsFrom(text) {
+      var re = /\\/api\\/[A-Za-z0-9._\\-\\/]+/g, m;
+      var t = String(text || '').replace(/\\\\\\//g, '/');
+      while ((m = re.exec(t)) !== null) addEndpoint(m[0].replace(/\\/$/, ''));
+    }
+    // 1) Embedded payloads already on the page: __NEXT_DATA__
+    // (pages router) and the RSC flight array self.__next_f
+    // (app router). Either may carry the subscription object.
+    var embedded = '', nextBuildId = null;
+    try {
+      var nd = document.getElementById('__NEXT_DATA__');
+      if (nd && nd.textContent) {
+        embedded += nd.textContent + '\\n';
+        try {
+          nextBuildId = (JSON.parse(nd.textContent) || {}).buildId || null;
+        } catch (e) {}
       }
-      function chunkScore(u){
-        return /(settings|subscription|usage|billing|account|profile|plan)/i.test(u) ? 0 : 1;
-      }
-      async function discover(){
-        var queue = [], seen = {}, scanned = 0;
-        function add(u){
-          try { u = new URL(u, location.href).href; } catch(e){ return; }
-          if (!/_next\\/static\\//.test(u) || !/\\.js(\\?|$)/.test(u)) return;
-          if (seen[u] || queue.length + scanned >= 384) return;
-          seen[u] = 1; queue.push(u);
-        }
-        function addRefs(text){
-          var t = String(text || ''), mm;
-          var re1 = /_next\\/static\\/[^"'\\\\\\s]+?\\.js/g;
-          while ((mm = re1.exec(t)) !== null) add('/' + mm[0]);
-          var re2 = /["']([^"']*?chunks\\/[^"']+?\\.js)["']/g;
-          while ((mm = re2.exec(t)) !== null) {
-            add(mm[1].indexOf('_next/') >= 0 ? '/' + mm[1].replace(/^.*?(_next\\/)/, '$1')
-              : '/_next/static/' + mm[1].replace(/^\\.?\\//, ''));
+    } catch (e) {}
+    try {
+      var nf = (typeof self !== 'undefined' && self.__next_f) ||
+        window.__next_f;
+      if (nf && nf.length) {
+        var parts = [];
+        (function collect(o, depth) {
+          if (parts.join('').length > 2000000 || depth > 4) return;
+          if (typeof o === 'string') { parts.push(o); return; }
+          if (o && typeof o === 'object') {
+            for (var i = 0; i < o.length; i++) collect(o[i], depth + 1);
           }
-          // Webpack runtime chunk map: 1234:"abcdef0123" entries
-          // name lazy chunks as static/chunks/1234.abcdef0123.js.
-          // Only follow them when the map looks like a chunk map
-          // (many entries), and cap how many we queue.
-          var pairs = t.match(/\\d{2,6}:"[0-9a-f]{8,32}"/g) || [];
-          if (pairs.length >= 8) {
-            for (var i = 0; i < pairs.length && i < 256; i++) {
-              var pm = pairs[i].match(/(\\d{2,6}):"([0-9a-f]{8,32})"/);
-              if (pm) add('/_next/static/chunks/' + pm[1] + '.' + pm[2] + '.js');
+        })(nf, 0);
+        embedded += parts.join('\\n');
+      }
+    } catch (e) {}
+    if (embedded) {
+      addEndpointsFrom(embedded);
+      var ep = parseFlight(embedded);
+      if (ep >= 0) return done(ep, 'rsc/next-data');
+    }
+    var queue = [], seenUrl = {}, scanned = 0;
+    function chunkScore(u, base) {
+      if (/(settings|subscription|usage|billing|account|profile|plan)/i.test(u)) return 0;
+      if (/(runtime|main|webpack|turbopack|manifest)/i.test(u)) return 1;
+      return base == null ? 2 : base;
+    }
+    function addChunk(u, base) {
+      try { u = new URL(u, location.href).href; } catch (e) { return; }
+      if (!/_next\\/static\\//.test(u) || !/\\.js(\\?|#|$)/.test(u)) return;
+      if (seenUrl[u] || queue.length + scanned >= 640) return;
+      seenUrl[u] = 1;
+      queue.push({ u: u, s: chunkScore(u, base) });
+      diag.queued = queue.length + scanned;
+    }
+    function addRefs(text) {
+      var t = String(text || '').replace(/\\\\\\//g, '/'), m;
+      var re1 = /_next\\/static\\/[A-Za-z0-9._\\-\\/\\[\\]]+?\\.js/g;
+      while ((m = re1.exec(t)) !== null) addChunk('/' + m[0], 2);
+      var re2 = /["']([^"']*?chunks\\/[^"']+?\\.js)["']/g;
+      while ((m = re2.exec(t)) !== null) {
+        var p = m[1];
+        if (p.indexOf('_next/') >= 0) {
+          addChunk('/' + p.replace(/^.*?(_next\\/)/, '$1'), 2);
+        } else {
+          addChunk('/_next/static/' + p.replace(/^\\.?\\//, ''), 2);
+        }
+      }
+      // Webpack runtime chunk map: 1234:"abcdef0123" entries name
+      // lazy chunks static/chunks/1234.abcdef0123.js. This is the
+      // ONLY map to a lazy Settings chunk, but most entries are
+      // unrelated, so pair-generated urls scan LAST (score 3) and
+      // never crowd out explicitly referenced chunks.
+      if (t.indexOf('static/chunks/') >= 0) {
+        var pairs = t.match(/\\d{2,6}:"[0-9a-f]{8,32}"/g) || [];
+        if (pairs.length >= 8) {
+          for (var i = 0; i < pairs.length && i < 384; i++) {
+            var pm = pairs[i].match(/(\\d{2,6}):"([0-9a-f]{8,32})"/);
+            if (pm) {
+              addChunk('/_next/static/chunks/' + pm[1] + '.' +
+                pm[2] + '.js', 3);
             }
           }
         }
-        document.querySelectorAll('script[src]').forEach(function(sc){ add(sc.src); });
-        try { performance.getEntriesByType('resource').forEach(function(r){ add(r.name); }); } catch(e){}
-        // Always seed from the homepage HTML too: it references the
-        // build manifest / runtime that maps every lazy chunk, even
-        // when the chat page already loaded 20+ scripts (the old
-        // "<20 scripts" condition skipped exactly that case).
-        try {
-          var html = await (await fetch('/', { credentials:'include' })).text();
-          addRefs(html);
-          var bid = html.match(/_next\\/static\\/([A-Za-z0-9_-]{8,})\\//);
-          if (bid) {
-            add('/_next/static/' + bid[1] + '/_buildManifest.js');
-            add('/_next/static/' + bid[1] + '/_ssgManifest.js');
-          }
-        } catch(e){}
-        while (queue.length && scanned < 320) {
-          queue.sort(function(a, b){ return chunkScore(a) - chunkScore(b); });
-          var batch = queue.splice(0, 8);
-          scanned += batch.length;
-          var texts = await Promise.all(batch.map(function(u){
-            return fetch(u, { credentials:'omit', cache:'force-cache' })
-              .then(function(r){ return r.ok ? r.text() : ''; })
-              .catch(function(){ return ''; });
-          }));
-          for (var j = 0; j < texts.length; j++) {
-            if (!texts[j]) continue;
-            var id = actionIdIn(texts[j]);
-            if (id) return id;
-          }
-          for (var k = 0; k < texts.length; k++) {
-            if (texts[k] && texts[k].length < 4000000) addRefs(texts[k]);
+      }
+    }
+    var candidates = [], candidateSeen = {};
+    function addCandidates(text) {
+      var ids = actionIdsIn(text), added = 0;
+      for (var i = 0; i < ids.length; i++) {
+        if (candidateSeen[ids[i]] || candidates.length >= 6) continue;
+        candidateSeen[ids[i]] = 1;
+        candidates.push(ids[i]);
+        added++;
+      }
+      diag.candidates = candidates.length;
+      return added;
+    }
+    if (embedded) { addRefs(embedded); addCandidates(embedded); }
+    if (nextBuildId) {
+      addChunk('/_next/static/' + nextBuildId + '/_buildManifest.js', 1);
+      addChunk('/_next/static/' + nextBuildId + '/_ssgManifest.js', 1);
+    }
+    try {
+      document.querySelectorAll('script[src]').forEach(function (sc) {
+        addChunk(sc.src, 2);
+      });
+      document.querySelectorAll('link[href]').forEach(function (l) {
+        addChunk(l.href, 2);
+      });
+      document.querySelectorAll('script:not([src])').forEach(function (sc) {
+        var t = sc.textContent || '';
+        if (!t || t.length > 2000000) return;
+        addRefs(t); addEndpointsFrom(t); addCandidates(t);
+      });
+    } catch (e) {}
+    try {
+      performance.getEntriesByType('resource').forEach(function (r) {
+        addChunk(r.name, 2);
+      });
+    } catch (e) {}
+    var posts = 0;
+    async function postAction(id, fullMatrix) {
+      var paths = [];
+      try {
+        if (location.pathname) paths.push(location.pathname);
+      } catch (e) {}
+      if (paths.indexOf('/') < 0) paths.push('/');
+      var bodies = fullMatrix
+        ? ['[{"includeAgreement":false}]', '[{}]', '[]',
+           '[{"includeAgreement":true}]']
+        : ['[{"includeAgreement":false}]'];
+      for (var pi = 0; pi < paths.length; pi++) {
+        for (var bi = 0; bi < bodies.length; bi++) {
+          if (posts >= 14 || Date.now() > deadline) return -1;
+          if (pi > 0 && bi > 0 && !fullMatrix) continue;
+          posts++;
+          try {
+            var res = await fetchT(paths[pi], {
+              method: 'POST', credentials: 'include',
+              cache: 'no-store',
+              headers: { 'Next-Action': id,
+                'Accept': 'text/x-component',
+                'Content-Type': 'text/plain;charset=UTF-8' },
+              body: bodies[bi] }, 10000);
+            diag.statuses.push(res.status);
+            var pct = parseFlight(await res.text());
+            if (pct >= 0) return pct;
+            if (res.status === 401 || res.status === 403) return -1;
+          } catch (e) {
+            diag.statuses.push(0);
           }
         }
-        return null;
-      }
-      var cached = null;
-      try { cached = localStorage.getItem('museleha.subscriptionActionId'); } catch(e){}
-      if (cached && /^[0-9a-f]{32,64}$/i.test(cached)) {
-        var first = await postAction(cached);
-        if (first.pct >= 0) return first.pct;
-        try { localStorage.removeItem('museleha.subscriptionActionId'); } catch(e){}
-      }
-      var id = await discover();
-      if (!id || id === cached) return -1;
-      var second = await postAction(id);
-      if (second.pct >= 0) {
-        try { localStorage.setItem('museleha.subscriptionActionId', id); } catch(e){}
-        return second.pct;
       }
       return -1;
+    }
+    async function tryCandidates(fromIdx) {
+      for (var i = fromIdx; i < candidates.length; i++) {
+        var pct = await postAction(candidates[i], i === fromIdx);
+        if (pct >= 0) {
+          try {
+            localStorage.setItem(
+              'museleha.subscriptionActionId', candidates[i]);
+          } catch (e) {}
+          return pct;
+        }
+        if (diag.statuses.indexOf(401) >= 0 ||
+            diag.statuses.indexOf(403) >= 0) break;
+      }
+      return -1;
+    }
+    // 2) Cached action id from a previous successful read.
+    var cached = null;
+    try {
+      cached = localStorage.getItem('museleha.subscriptionActionId');
+    } catch (e) {}
+    if (cached && /^[0-9a-f]{32,64}$/i.test(cached)) {
+      candidateSeen[cached] = 1;
+      candidates.push(cached);
+      diag.candidates = candidates.length;
+      var cp = await postAction(cached, true);
+      if (cp >= 0) return done(cp, 'action-cache');
+      // Stale id: drop it and rediscover below instead of
+      // returning a final -1 (the pre-1.9.5 stuck-"--" bug).
+      try {
+        localStorage.removeItem('museleha.subscriptionActionId');
+      } catch (e) {}
+      candidates = [];
+      diag.candidates = 0;
+    }
+    // 3) Seed from server HTML + RSC flight of this route and "/":
+    // references every chunk the shell knows, and the flight
+    // payload itself may contain the subscription object.
+    var seedUrls = [];
+    try {
+      if (location.pathname && location.pathname !== '/') {
+        seedUrls.push(location.pathname);
+      }
+    } catch (e) {}
+    seedUrls.push('/');
+    for (var si = 0; si < seedUrls.length; si++) {
+      try {
+        var hr = await fetchT(seedUrls[si],
+          { credentials: 'include' }, 10000);
+        var html = await hr.text();
+        addRefs(html); addEndpointsFrom(html); addCandidates(html);
+        var hp = parseFlight(html);
+        if (hp >= 0) return done(hp, 'html-rsc');
+        var bid = html.match(
+          /_next\\/static\\/([A-Za-z0-9_-]{8,})\\/(?:_buildManifest|_ssgManifest|_middlewareManifest)/) ||
+          html.match(/_next\\/static\\/((?!chunks\\/)[A-Za-z0-9_-]{8,})\\//);
+        if (bid) {
+          addChunk('/_next/static/' + bid[1] + '/_buildManifest.js', 1);
+          addChunk('/_next/static/' + bid[1] + '/_ssgManifest.js', 1);
+        }
+      } catch (e) {}
+    }
+    try {
+      var rscUrl = (location.pathname || '/') +
+        (location.search ? location.search + '&' : '?') + '_rsc=1';
+      var rr = await fetchT(rscUrl, { credentials: 'include',
+        headers: { 'RSC': '1', 'Accept': 'text/x-component' } }, 10000);
+      var rsc = await rr.text();
+      addRefs(rsc); addEndpointsFrom(rsc); addCandidates(rsc);
+      var rp = parseFlight(rsc);
+      if (rp >= 0) return done(rp, 'rsc-flight');
+    } catch (e) {}
+    if (candidates.length) {
+      var ip = await tryCandidates(0);
+      if (ip >= 0) return done(ip, 'action-inline');
+    }
+    // 4) Scan chunks in priority batches. As soon as a chunk
+    // yields candidate ids, try them; if they fail, resume
+    // scanning for more candidates instead of giving up.
+    var triedUpTo = candidates.length;
+    while (queue.length && scanned < 480 && Date.now() < deadline) {
+      queue.sort(function (a, b) { return a.s - b.s; });
+      var batch = queue.splice(0, 12);
+      scanned += batch.length;
+      diag.scanned = scanned;
+      var texts = await Promise.all(batch.map(function (it) {
+        return fetchT(it.u, { credentials: 'omit',
+          cache: 'force-cache' }, 8000)
+          .then(function (r) { return r.ok ? r.text() : ''; })
+          .catch(function () { return ''; });
+      }));
+      var foundHere = false;
+      for (var j = 0; j < texts.length; j++) {
+        if (!texts[j]) continue;
+        if (addCandidates(texts[j]) > 0) foundHere = true;
+        addEndpointsFrom(texts[j]);
+      }
+      for (var k = 0; k < texts.length; k++) {
+        if (texts[k] && texts[k].length < 4000000) addRefs(texts[k]);
+      }
+      if (foundHere && candidates.length > triedUpTo) {
+        var bp = await tryCandidates(triedUpTo);
+        triedUpTo = candidates.length;
+        if (bp >= 0) return done(bp, 'action-chunk');
+        if (diag.statuses.indexOf(401) >= 0 ||
+            diag.statuses.indexOf(403) >= 0) break;
+      }
+    }
+    // 5) Same-origin REST endpoints: discovered in page/chunks
+    // first, then the known shapes. GET only, percent fields only.
+    ['/api/subscription', '/api/account/subscription',
+     '/api/user/subscription', '/api/usage', '/api/account/usage',
+     '/api/billing/subscription', '/api/entitlements',
+     '/api/me/subscription'].forEach(addEndpoint);
+    diag.endpoints = endpoints.length;
+    for (var ei = 0; ei < endpoints.length; ei++) {
+      if (Date.now() > deadline) break;
+      try {
+        var er = await fetchT(endpoints[ei], {
+          credentials: 'include', cache: 'no-store',
+          headers: { 'Accept': 'application/json' } }, 8000);
+        diag.statuses.push(er.status);
+        if (!er.ok) continue;
+        var xp = parseFlight(await er.text());
+        if (xp >= 0) return done(xp, 'api:' + endpoints[ei]);
+      } catch (e) { diag.statuses.push(0); }
+    }
+    if (diag.statuses.indexOf(401) >= 0 ||
+        diag.statuses.indexOf(403) >= 0) {
+      diag.reason = 'chưa đăng nhập hoặc bị chặn (401/403)';
+    } else if (!candidates.length) {
+      diag.reason = 'không tìm thấy fetchSubscriptionAction trong ' +
+        scanned + ' chunk';
+    } else if (diag.statuses.indexOf(200) >= 0) {
+      diag.reason = 'action/API trả 200 nhưng không có percentUsed';
+    } else if (Date.now() >= deadline) {
+      diag.reason = 'quét chunk quá lâu (timeout), đã quét ' +
+        scanned + ' chunk';
+    } else {
+      diag.reason = 'action POST lỗi (' +
+        diag.statuses.join(',') + ')';
+    }
+    return done(-1, '');
     })();
     window.__muselehaUsageFetch = run.then(function(pct){
       window.__muselehaUsageFetch = null;
@@ -598,6 +844,13 @@
     }, function(){ window.__muselehaUsageFetch = null; return -1; });
     return window.__muselehaUsageFetch;
   } catch(e){ return -1; } })()`;
+  /** Last background-fetch diagnostics as JSON ('' when none). */
+  const DIAG_SCRIPT = `(function(){try{
+    if (window.__muselehaTokenDiag) {
+      return JSON.stringify(window.__muselehaTokenDiag);
+    }
+    return localStorage.getItem('museleha.tokenDiag') || '';
+  } catch(e){ return ''; } })()`;
 
-  return { clamp, parseText, parseObject, parseFlight, actionIdIn, level, label, SCRIPT, FETCH_SCRIPT, OBSERVER, OPEN_USAGE_SCRIPT };
+  return { clamp, parseText, parseObject, parseFlight, actionIdIn, actionIdsIn, level, label, SCRIPT, FETCH_SCRIPT, DIAG_SCRIPT, OBSERVER, OPEN_USAGE_SCRIPT };
 });

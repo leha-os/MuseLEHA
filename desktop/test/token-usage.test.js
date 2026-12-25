@@ -118,3 +118,136 @@ test('fetch script: lazy-chunk discovery + rediscovery (1.9.5)', () => {
   assert.ok(src.includes("removeItem('museleha.subscriptionActionId')"));
   assert.ok(!/location\s*=|\.reload\(/.test(src));
 });
+
+// ---- FETCH_SCRIPT functional scenarios (stub page, no network) ----
+function runFetch(scenario) {
+  const store = Object.assign({}, scenario.store || {});
+  global.window = {};
+  global.self = scenario.nextF ? { __next_f: scenario.nextF } : {};
+  global.location = { hostname: 'muse.ai', pathname: '/chat/abc',
+    search: '', href: 'https://muse.ai/chat/abc' };
+  global.localStorage = {
+    getItem: (k) => (k in store ? store[k] : null),
+    setItem: (k, v) => { store[k] = String(v); },
+    removeItem: (k) => { delete store[k]; },
+    length: 0, key: () => null,
+  };
+  global.document = {
+    body: { innerText: '' },
+    querySelectorAll: (sel) => {
+      if (sel.includes('script[src]')) {
+        return (scenario.scripts || []).map((src) => ({ src }));
+      }
+      if (sel.includes('link')) {
+        return (scenario.links || []).map((href) => ({ href }));
+      }
+      if (sel.includes('script')) {
+        return (scenario.inline || []).map((textContent) => ({ textContent }));
+      }
+      return [];
+    },
+    getElementById: () => scenario.nextData
+      ? { textContent: JSON.stringify(scenario.nextData) } : null,
+  };
+  global.performance = { getEntriesByType: () => scenario.resources || [] };
+  const calls = [];
+  global.fetch = async (url, opts = {}) => {
+    calls.push({ url: String(url), opts });
+    const r = scenario.respond(String(url), opts);
+    return { ok: r.status >= 200 && r.status < 300, status: r.status,
+      text: async () => r.body || '' };
+  };
+  return Promise.resolve(eval(TokenUsage.FETCH_SCRIPT))
+    .then((pct) => ({ pct, calls, store,
+      diag: global.window.__muselehaTokenDiag }));
+}
+const ID1 = 'a'.repeat(48), ID2 = 'b'.repeat(48);
+
+test('fetch: RSC flight embedded percent, no action needed', async () => {
+  const r = await runFetch({
+    nextF: [[1, 'x{"subscription":{"percentUsed":21}}']],
+    respond: () => ({ status: 404, body: '' }),
+  });
+  assert.strictEqual(r.pct, 79);
+  assert.strictEqual(r.diag.source, 'rsc/next-data');
+  assert.strictEqual(r.calls.length, 0);
+});
+
+test('fetch: webpack runtime-map lazy Settings chunk', async () => {
+  const pairs = ['7777:"abcdef0123"'];
+  for (let i = 0; i < 9; i++) pairs.push((1000 + i) + ':"0123456789"');
+  const r = await runFetch({
+    scripts: ['https://muse.ai/_next/static/chunks/webpack-runtime.js'],
+    respond: (url, opts) => {
+      if (opts.method === 'POST') {
+        return { status: 200, body: '1:{"percentUsed":37}' };
+      }
+      if (url.includes('webpack-runtime')) return { status: 200, body:
+        'var u="static/chunks/"+id+"."+h+".js";var m={' +
+        pairs.join(',') + '};' };
+      if (url.includes('7777.abcdef0123')) return { status: 200, body:
+        'createServerReference("' + ID1 + '",s,void 0,f,' +
+        '"fetchSubscriptionAction")' };
+      return { status: 404, body: '' };
+    },
+  });
+  assert.strictEqual(r.pct, 63);
+  assert.strictEqual(r.store['museleha.subscriptionActionId'], ID1);
+});
+
+test('fetch: wrong candidate id then right one', async () => {
+  const r = await runFetch({
+    scripts: ['https://muse.ai/_next/static/chunks/settings-1.js'],
+    respond: (url, opts) => {
+      if (opts.method === 'POST') {
+        return opts.headers['Next-Action'] === ID2
+          ? { status: 200, body: '1:{"percentUsed":10}' }
+          : { status: 404, body: '' };
+      }
+      if (url.includes('settings-1')) return { status: 200, body:
+        'createServerReference("' + ID1 + '",s,void 0,f,' +
+        '"fetchSubscriptionAction");' +
+        'createServerReference("' + ID2 + '",s,void 0,f,' +
+        '"fetchSubscriptionAction")' };
+      return { status: 404, body: '' };
+    },
+  });
+  assert.strictEqual(r.pct, 90);
+  assert.strictEqual(r.store['museleha.subscriptionActionId'], ID2);
+});
+
+test('fetch: discovered /api endpoint fallback', async () => {
+  const r = await runFetch({
+    scripts: ['https://muse.ai/_next/static/chunks/main-1.js'],
+    respond: (url) => {
+      if (url.includes('main-1')) return { status: 200,
+        body: 'fetch("/api/account/usage-summary")' };
+      if (url === '/api/account/usage-summary') return { status: 200,
+        body: '{"percentUsed":55}' };
+      return { status: 404, body: '' };
+    },
+  });
+  assert.strictEqual(r.pct, 45);
+  assert.ok(r.diag.source.startsWith('api:'));
+});
+
+test('fetch: diagnostics reason when nothing found / 401', async () => {
+  let r = await runFetch({ respond: () => ({ status: 404, body: '' }) });
+  assert.strictEqual(r.pct, -1);
+  assert.ok(r.diag.reason.includes('không tìm thấy fetchSubscriptionAction'));
+  r = await runFetch({
+    store: { 'museleha.subscriptionActionId': ID1 },
+    respond: (url, opts) => opts.method === 'POST'
+      ? { status: 401, body: '' } : { status: 404, body: '' },
+  });
+  assert.strictEqual(r.pct, -1);
+  assert.ok(r.diag.reason.includes('401'));
+});
+
+test('actionIdsIn collects multiple candidates', () => {
+  const ids = TokenUsage.actionIdsIn(
+    'createServerReference("' + ID1 + '",s,"fetchSubscriptionAction");' +
+    'createServerReference("' + ID2 + '",s,"fetchSubscriptionAction")');
+  assert.deepStrictEqual(ids, [ID1, ID2]);
+  assert.strictEqual(TokenUsage.parseFlight('{"percentUsed":0.21}'), 79);
+});

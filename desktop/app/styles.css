@@ -987,3 +987,22 @@ body{font-feature-settings:"cv11","ss01";text-rendering:optimizeLegibility}
 .group{margin-bottom:8px}
 .group-title{padding:8px 12px 0}
 #toolbar{padding:0 6px}
+
+/* ---- Compact one-page menu: smaller Inter text, one line per
+   row (context note inline right), tighter groups. All 14 menu
+   rows + 4 group titles ≈ 540px, so the menu fits the panel
+   without scrolling at normal window heights. ---- */
+#panel-body{padding:8px}
+#panel-body .group{margin-bottom:6px;border-radius:12px}
+#panel-body .group-title{font-size:10.5px;letter-spacing:.6px;padding:6px 10px 1px}
+.menu-row.menu-compact{padding:4px 10px;min-height:30px;gap:8px;font-size:12.5px;line-height:1.25}
+.menu-row.menu-compact .ic{width:16px;height:16px;flex-basis:16px}
+.menu-row.menu-compact .menu-label{font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.menu-row.menu-compact .sub-inline{margin-left:auto;flex:0 1 auto;max-width:46%;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:right}
+.menu-row.menu-compact .chev{font-size:14px;color:var(--muted);flex:0 0 auto}
+.menu-row.menu-compact.danger-row .menu-label{color:var(--danger)}
+/* Right-click menus: same compact density. */
+#ctx-menu{padding:4px;min-width:198px;border-radius:11px}
+#ctx-menu div{padding:5px 9px;font-size:12.5px;gap:8px;border-radius:7px}
+#ctx-menu div .ic{width:15px;height:15px;flex-basis:15px}
+#ctx-menu .sep{margin:4px 7px}

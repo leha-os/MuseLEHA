@@ -46,7 +46,11 @@ const LOGO_MARK = '<img class="logo-mark" src="logo.png" alt="">';
 const ASTERISK = LOGO_MARK;
 function tokenTitle(a) {
   const pct = (a.tokenPercent == null ? -1 : Number(a.tokenPercent));
-  if (pct < 0) return 'Token còn lại: đang tự đọc nền… (chuột phải tài khoản → Làm mới % token)';
+  if (pct < 0) {
+    const diag = tokenDiagText(a.slot);
+    return 'Token còn lại: ' + (diag || 'đang tự đọc nền…') +
+      ' (chuột phải tài khoản → Làm mới % token)';
+  }
   const when = a.tokenAt ? ' · cập nhật ' + fmtTime(a.tokenAt) : '';
   return 'Token còn lại: ' + TokenUsage.label(pct) + when;
 }
@@ -78,8 +82,22 @@ function avatarHtml(a, id) {
    / Mở Usage. */
 const TOKEN_FRESH_MS = 4 * 60 * 1000;   // cached % younger than this: skip
 const TOKEN_FAIL_GAP_MS = 45 * 1000;    // min gap after a failed auto read
-const tokenAttempts = new Map();        // slot -> {at, ok}
+const tokenAttempts = new Map();        // slot -> {at, ok, fails}
 const tokenTimers = new Map();          // slot -> debounce timer
+const tokenDiags = new Map();           // slot -> last fetch diagnostics
+const TOKEN_RETRY_MS = [20000, 60000, 180000]; // bounded, then stop
+function tokenDiagText(slot) {
+  const d = tokenDiags.get(Number(slot));
+  if (!d) return '';
+  if (d.ok) return 'nguồn: ' + (d.source || 'nền') +
+    (d.scanned ? ' · quét ' + d.scanned + ' chunk' : '');
+  let t = d.reason || 'chưa đọc được';
+  if (d.scanned) t += ' · quét ' + d.scanned + ' chunk';
+  if (d.statuses && d.statuses.length) {
+    t += ' · HTTP ' + d.statuses.slice(-4).join(',');
+  }
+  return t;
+}
 let tokenScanChain = Promise.resolve(); // scans run one at a time, queued
 function scanTokenUsage(onlySlot, force) {
   const run = () => scanTokenUsageNow(onlySlot, force);
@@ -111,8 +129,15 @@ async function scanTokenUsageNow(onlySlot, force) {
       attempted = true;
       try {
         let pct = await wv.executeJavaScript(TokenUsage.FETCH_SCRIPT);
+        try {
+          const diagJson = await wv.executeJavaScript(TokenUsage.DIAG_SCRIPT);
+          if (diagJson) tokenDiags.set(a.slot, JSON.parse(diagJson));
+        } catch (_) {}
         if (pct == null || Number(pct) < 0) {
           pct = await wv.executeJavaScript(TokenUsage.SCRIPT);
+          if (pct != null && Number(pct) >= 0) {
+            tokenDiags.set(a.slot, { ok: true, source: 'Usage trên trang' });
+          }
         }
         if (pct != null && Number(pct) >= 0) {
           found[a.slot] = Math.round(Number(pct));
@@ -126,7 +151,21 @@ async function scanTokenUsageNow(onlySlot, force) {
       } catch (_) {}
     }
     if (attempted) {
-      tokenAttempts.set(a.slot, { at: Date.now(), ok: found[a.slot] != null });
+      const prev = tokenAttempts.get(a.slot);
+      const ok = found[a.slot] != null;
+      const fails = ok ? 0 : ((prev && prev.fails) || 0) + 1;
+      tokenAttempts.set(a.slot, { at: Date.now(), ok, fails });
+      // Bounded retry with backoff after a failed automatic read
+      // (previously one failure at load left "--" until the user
+      // switched accounts or reloaded). Stops after 3 retries;
+      // the next open/switch/load-finish re-arms it. No polling.
+      if (!ok && !force && fails <= TOKEN_RETRY_MS.length) {
+        clearTimeout(tokenTimers.get(a.slot));
+        tokenTimers.set(a.slot, setTimeout(() => {
+          tokenTimers.delete(a.slot);
+          scanTokenUsage(a.slot, false);
+        }, TOKEN_RETRY_MS[fails - 1]));
+      }
     }
   }
   return found;
@@ -143,6 +182,9 @@ function scheduleTokenRefresh(slot, delayMs) {
       Date.now() - a.tokenAt < TOKEN_FRESH_MS) return;
   const last = tokenAttempts.get(slot);
   if (last && !last.ok && Date.now() - last.at < TOKEN_FAIL_GAP_MS) return;
+  if (last && !last.ok && last.fails > TOKEN_RETRY_MS.length) {
+    tokenAttempts.set(slot, { at: 0, ok: false, fails: 0 });
+  }
   clearTimeout(tokenTimers.get(slot));
   tokenTimers.set(slot, setTimeout(() => {
     tokenTimers.delete(slot);
@@ -153,6 +195,7 @@ function scheduleTokenRefresh(slot, delayMs) {
 async function refreshTokenUsage(slot, openUsage) {
   const a = accBySlot(slot);
   if (!a) return;
+  tokenAttempts.delete(Number(slot));
   if (!a.active) {
     window.api.openAccount(slot);
     await new Promise((r) => setTimeout(r, 1600));
@@ -170,10 +213,13 @@ async function refreshTokenUsage(slot, openUsage) {
   if (found[slot] != null) {
     toast('Token còn lại của ' + a.name + ': ' + found[slot] + '%');
   } else if (openUsage) {
-    toast('Chưa đọc được % token. Đã mở Cài đặt — vào Chung → Usage, ' +
+    toast('Chưa đọc được % token' +
+      (tokenDiagText(slot) ? ' (' + tokenDiagText(slot) + ')' : '') +
+      '. Đã mở Cài đặt — vào Chung → Usage, ' +
       'rồi chuột phải tài khoản → Làm mới % token.', true);
   } else {
     toast('Chưa đọc được % token của ' + a.name +
+      (tokenDiagText(slot) ? ': ' + tokenDiagText(slot) : '') +
       '. Thử chuột phải → Mở Usage (Cài đặt → Chung → Usage).', true);
   }
 }
@@ -1401,11 +1447,14 @@ function showMenu(x, y, items, alignRight) {
   menu.style.visibility = '';
 }
 function accountMenu(x, y, a) {
+  const diag = tokenDiagText(a.slot);
   showMenu(x, y, [
     ['Mở', () => window.api.openAccount(a.slot), '', 'external'],
     ['Thêm tài khoản', () => createAccountFlow(), '', 'plus'],
     '-',
     ['Làm mới % token', () => refreshTokenUsage(a.slot, false), '', 'refresh'],
+    ...(diag ? [['Token: ' + diag,
+      () => toast('Token ' + a.name + ': ' + diag), '', 'info']] : []),
     ['Mở Usage (Cài đặt → Chung)', () => refreshTokenUsage(a.slot, true), '', 'settings'],
     ['Đổi tên', () => renameFlow(a), '', 'edit'],
     ['Cài đặt tài khoản', () => accountSettingsModal(a.slot), '', 'settings'],
@@ -1969,33 +2018,38 @@ function closeDrawers() {
   }
   if (activePanel !== 'closed' && !panelPinned) setPanel('closed');
 }
-function menuRow(iconName, label, sub, id) {
-  return `<button class="menu-row" id="${id}">${icon(iconName)}
-    <span class="grow"><span class="menu-label">${esc(label)}</span>
-    ${sub ? `<span class="sub">${esc(sub)}</span>` : ''}</span>
+function menuRow(iconName, label, sub, id, cls) {
+  // Compact one-line row: icon + short label, destination/context
+  // as a small muted note on the same line (never a second line),
+  // so the whole menu fits one page without scrolling.
+  return `<button class="menu-row menu-compact${cls ? ' ' + cls : ''}" id="${id}">${icon(iconName)}
+    <span class="menu-label">${esc(label)}</span>
+    ${sub ? `<span class="sub-inline">${esc(sub)}</span>` : ''}
     <span class="chev">›</span></button>`;
 }
 function panelMenu(body, acc) {
-  // Master UI menu (1.9.5): frequent first, grouped by purpose,
-  // icon + full-diacritics label, no duplicates (browser-open
-  // lives only in the toolbar; add-account lives here and in the
-  // right-click menus since its chrome button was removed).
+  // Compact one-page menu: frequent first, grouped by purpose,
+  // icon + short full-diacritics label (Inter), one line per row,
+  // no duplicates, no function removed (browser-open lives only
+  // in the toolbar; add-account lives here and in the right-click
+  // menus since its chrome button was removed).
   const tokenSub = acc
-    ? 'Token còn lại: ' + TokenUsage.label(
+    ? 'Còn ' + TokenUsage.label(
         acc.tokenPercent == null ? -1 : Number(acc.tokenPercent)) +
-      (acc.tokenAt ? ' · ' + fmtTime(acc.tokenAt) : '')
+      (tokenDiagText(acc.slot) ? ' · ' + tokenDiagText(acc.slot) : '')
     : '';
   body.innerHTML = `
     <div class="group"><div class="group-title">Thường dùng</div>
-      ${menuRow('plus', 'Thêm tài khoản', 'Tài khoản Muse mới', 'm-add-account')}
       ${menuRow('users', 'Đội Muse', 'Khung trao đổi chung', 'm-team')}
       ${menuRow('clock', 'Lịch gửi việc', acc ? acc.name : '', 'm-jobs')}
       ${menuRow('download', 'File đã tải', 'Downloads/MuseLEHA', 'm-downloads')}
+      ${menuRow('plus', 'Thêm tài khoản', 'Tài khoản Muse mới', 'm-add-account')}
     </div>
     ${acc ? `<div class="group"><div class="group-title">Tài khoản đang mở</div>
       ${menuRow('refresh', 'Làm mới % token', tokenSub, 'm-token')}
       ${menuRow('shield', 'Tự tải file · Tự duyệt', acc.name, 'm-acc-settings')}
       ${menuRow('edit', 'Đổi tên tài khoản', acc.name, 'm-rename')}
+      ${menuRow('trash', 'Xoá tài khoản đang mở', acc.name, 'm-delete', 'danger-row')}
     </div>` : ''}
     <div class="group"><div class="group-title">Dữ liệu</div>
       ${menuRow('archive', 'Sao lưu', 'Toàn bộ tài khoản', 'm-backup')}
@@ -2005,7 +2059,6 @@ function panelMenu(body, acc) {
     <div class="group"><div class="group-title">Hệ thống</div>
       ${menuRow('grid', 'Bảng điều khiển', 'Tổng quan tài khoản Muse', 'm-dashboard')}
       ${menuRow('settings', 'Cài đặt chung', 'Giao diện · Sao lưu tự động', 'm-settings')}
-      ${acc ? menuRow('trash', 'Xoá tài khoản đang mở', acc.name, 'm-delete') : ''}
       ${menuRow('info', 'Giới thiệu', 'MuseLEHA Desktop ' + state.version, 'm-about')}
     </div>`;
   const on = (id, fn) => { const el = body.querySelector('#' + id); if (el) el.onclick = fn; };

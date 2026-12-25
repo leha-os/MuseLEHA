@@ -65,7 +65,7 @@ test('1.9.5: bold account name, one badge un-clipped, menu grouped', () => {
   assert.ok(!menu.includes('>Kết nối<')); // no empty group
 });
 
-test('1.9.5: desktop version bumped consistently', () => {
-  assert.strictEqual(JSON.parse(read('package.json')).version, '1.9.5');
-  assert.strictEqual(JSON.parse(read('app/package.json')).version, '1.9.5');
+test('desktop version bumped consistently (current)', () => {
+  assert.strictEqual(JSON.parse(read('package.json')).version, '1.9.6');
+  assert.strictEqual(JSON.parse(read('app/package.json')).version, '1.9.6');
 });

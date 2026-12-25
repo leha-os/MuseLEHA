@@ -108,6 +108,7 @@ public abstract class AccountActivity extends Activity {
     private boolean tokenInFlight;
     private long tokenArmedUntil;
     private int tokenFailures;
+    private String tokenDiag = "";
     private final Runnable tokenRunnable = () -> scanTokenUsage(false, null);
     private View dragItem;
     private float dragStartX;
@@ -452,7 +453,7 @@ public abstract class AccountActivity extends Activity {
                 return;
             }
             tokenInFlight = true;
-            tokenArmedUntil = System.currentTimeMillis() + 90000;
+            tokenArmedUntil = System.currentTimeMillis() + 120000;
             boolean[] finished = {false};
             java.util.function.IntConsumer finish = pct -> {
                 if (finished[0]) return;
@@ -474,13 +475,14 @@ public abstract class AccountActivity extends Activity {
             webView.evaluateJavascript(TokenUsage.SCRIPT, value -> {
                 int pct = parseJsInt(value);
                 if (pct >= 0 && pct <= 100) {
+                    tokenDiag = "nguồn: Usage trên trang";
                     saveTokenPct(pct);
                     finish.accept(pct);
                     return;
                 }
                 if (webView == null) { finish.accept(-1); return; }
                 webView.evaluateJavascript(TokenUsage.FETCH_START_SCRIPT,
-                        v -> pollFetchToken(40, finish));
+                        v -> pollFetchToken(56, finish));
             });
         } catch (Exception e) {
             tokenInFlight = false;
@@ -511,20 +513,66 @@ public abstract class AccountActivity extends Activity {
                 int pct = parseJsInt(value);
                 if (pct < 0 && !tokenInFlight) {
                     // Bridge already delivered the result.
-                    if (done != null) done.accept(
-                            Store.loadState(this, slot()).tokenPercent);
+                    fetchTokenDiag(() -> {
+                        if (done != null) done.accept(
+                                Store.loadState(this, slot()).tokenPercent);
+                    });
                     return;
                 }
                 if (pct >= 0 && pct <= 100) {
                     saveTokenPct(pct);
-                    if (done != null) done.accept(pct);
+                    fetchTokenDiag(() -> {
+                        if (done != null) done.accept(pct);
+                    });
                 } else if (pct == -2 && triesLeft > 1) {
                     pollFetchToken(triesLeft - 1, done);
-                } else if (done != null) {
-                    done.accept(-1);
+                } else {
+                    fetchTokenDiag(() -> {
+                        if (done != null) done.accept(-1);
+                    });
                 }
             });
         }, 1500);
+    }
+
+    /** Read last fetch diagnostics into tokenDiag (menu/toast). */
+    private void fetchTokenDiag(Runnable then) {
+        if (webView == null) { then.run(); return; }
+        webView.evaluateJavascript(TokenUsage.DIAG_SCRIPT, value -> {
+            try {
+                Object v = new org.json.JSONTokener(value).nextValue();
+                if (v instanceof String && !((String) v).isEmpty()) {
+                    org.json.JSONObject d =
+                            new org.json.JSONObject((String) v);
+                    if (d.optBoolean("ok")) {
+                        tokenDiag = "nguồn: " + d.optString("source", "nền")
+                                + (d.optInt("scanned") > 0
+                                    ? " · quét " + d.optInt("scanned")
+                                        + " chunk" : "");
+                    } else {
+                        StringBuilder sb = new StringBuilder(
+                                d.optString("reason", "chưa đọc được"));
+                        if (d.optInt("scanned") > 0) {
+                            sb.append(" · quét ")
+                              .append(d.optInt("scanned")).append(" chunk");
+                        }
+                        org.json.JSONArray st = d.optJSONArray("statuses");
+                        if (st != null && st.length() > 0) {
+                            sb.append(" · HTTP ");
+                            for (int i = Math.max(0, st.length() - 4);
+                                 i < st.length(); i++) {
+                                if (i > Math.max(0, st.length() - 4)) {
+                                    sb.append(",");
+                                }
+                                sb.append(st.optInt(i));
+                            }
+                        }
+                        tokenDiag = sb.toString();
+                    }
+                }
+            } catch (Exception ignored) {}
+            then.run();
+        });
     }
 
     /**
@@ -534,6 +582,7 @@ public abstract class AccountActivity extends Activity {
      * the dialog is left open so the user can read Usage directly.
      */
     private void refreshTokenUsage() {
+        tokenFailures = 0;
         scanTokenUsage(true, pct -> {
             if (pct >= 0) {
                 Toast.makeText(this, "Token còn lại " + pct + "%",
@@ -541,8 +590,10 @@ public abstract class AccountActivity extends Activity {
                 return;
             }
             if (webView == null) return;
-            Toast.makeText(this, "Đang mở Settings → General → Usage…",
-                    Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Chưa đọc được nền"
+                    + (tokenDiag.isEmpty() ? "" : ": " + tokenDiag)
+                    + ". Đang mở Settings → General → Usage…",
+                    Toast.LENGTH_LONG).show();
             webView.evaluateJavascript(TokenUsage.OPEN_USAGE_SCRIPT,
                     value -> pollTokenUsage(6));
         });
@@ -557,8 +608,9 @@ public abstract class AccountActivity extends Activity {
             } else if (triesLeft > 1) {
                 pollTokenUsage(triesLeft - 1);
             } else {
-                Toast.makeText(this, "Chưa đọc được % token. "
-                        + "Mở Settings → General → Usage để xem trực tiếp.",
+                Toast.makeText(this, "Chưa đọc được % token"
+                        + (tokenDiag.isEmpty() ? "" : ": " + tokenDiag)
+                        + ". Mở Settings → General → Usage để xem trực tiếp.",
                         Toast.LENGTH_LONG).show();
             }
         }), 1500);
@@ -1198,19 +1250,19 @@ public abstract class AccountActivity extends Activity {
                 (title == null ? "" : title) + "\n" + (url == null ? "" : url));
         Store.putSetting(this, "sharedFrom",
                 Store.loadAccount(this, slot()).displayName());
-        Toast.makeText(this, "Đã chia sẻ, Muse khác nhận trong menu Dữ liệu",
+        Toast.makeText(this, "Đã gửi trang này — Muse khác mở Menu → Nhận trang từ Muse khác",
                 Toast.LENGTH_LONG).show();
     }
 
     private void receiveShared() {
         String clip = Store.settingString(this, "sharedClip", "");
         if (clip.isEmpty()) {
-            Toast.makeText(this, "Chưa có nội dung chia sẻ",
+            Toast.makeText(this, "Chưa có trang nào được gửi từ Muse khác",
                     Toast.LENGTH_SHORT).show();
             return;
         }
         String from = Store.settingString(this, "sharedFrom", "");
-        Ui.sheet(this, R.drawable.ic_restore, "Chia sẻ từ " + from, clip,
+        Ui.sheet(this, R.drawable.ic_restore, "Trang từ Muse khác: " + from, clip,
                 null, java.util.Arrays.asList(Ui.cancelAction(),
                         Ui.primary(R.drawable.ic_copy, "Sao chép", () -> {
                             ClipboardManager cm = (ClipboardManager)
@@ -2491,18 +2543,28 @@ public abstract class AccountActivity extends Activity {
     }
 
     /**
-     * Grouped menu (icon + label rows, frequent first, deduplicated):
-     * Trang / Tự động / Dữ liệu / Quản lý. Bottom-sheet style,
-     * replaces the old text-only PopupMenu.
-     */
-    /**
-     * Menu (Master UI, 1.9.5): icon + full Vietnamese label, grouped
-     * frequent-first, no duplicates, no function removed:
-     * Tài khoản (thêm/quản lý/token) -> Đội Muse & việc -> Trang ->
-     * Tự động & thông báo -> Dữ liệu -> Hệ thống (đóng tất cả cuối).
-     * Tải lại stays only on the top bar; Quay lại is system back.
+     * Menu: compact one-page grid (see showMenu), frequent first:
+     * Thường dùng -> Tài khoản & chia sẻ -> Trang & tự động ->
+     * Dữ liệu & hệ thống (Đóng tất cả last). Icon + short label,
+     * Inter, no duplicates, no function removed. Tải lại stays
+     * only on the top bar; Quay lại is system back.
      */
     private void showMenu() {
+        // Compact one-page menu: smaller Inter text + tighter rows
+        // (Ui.compactMenu) in a 2-column grid whose row height is
+        // computed from the screen height, so all 30 functions fit
+        // without scrolling on a typical phone. Frequent first,
+        // grouped by purpose, icon + short label, nothing removed.
+        // Share labels name the destination/source outright.
+        Ui.compactMenu = true;
+        try {
+            buildMenuSheet();
+        } finally {
+            Ui.compactMenu = false;
+        }
+    }
+
+    private void buildMenuSheet() {
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         final android.app.AlertDialog[] holder =
@@ -2514,13 +2576,41 @@ public abstract class AccountActivity extends Activity {
         Store.Account curAcc = Store.loadAccount(this, slot());
         Store.State tokState = Store.loadState(this, slot());
 
-        content.addView(Ui.groupTitle(this, R.drawable.ic_user, "Tài khoản"));
-        LinearLayout accounts = menuCard();
-        accounts.addView(Ui.menuRow(this, R.drawable.ic_user_plus,
+        // 1) Thường dùng — daily actions first.
+        content.addView(Ui.groupTitle(this, R.drawable.ic_zap, "Thường dùng"));
+        LinearLayout frequent = menuCard();
+        frequent.addView(Ui.menuRow(this, R.drawable.ic_users,
+                "Đội Muse phối hợp", "Làm · Kiểm chéo · Chốt",
+                v -> go.accept(this::openTeam)));
+        frequent.addView(Ui.divider(this));
+        frequent.addView(Ui.menuRow(this, R.drawable.ic_calendar,
+                "Lịch gửi việc", null, v -> go.accept(() -> showPanel(1))));
+        frequent.addView(Ui.divider(this));
+        String tokLabel = tokState.tokenPercent >= 0
+                ? "Token còn " + tokState.tokenPercent + "%"
+                : "Token còn lại";
+        frequent.addView(Ui.menuRow(this, R.drawable.ic_battery,
+                tokLabel,
+                tokenDiag.isEmpty() ? "Chạm để đọc lại ngay" : tokenDiag,
+                v -> go.accept(this::refreshTokenUsage)));
+        frequent.addView(Ui.divider(this));
+        frequent.addView(Ui.menuRow(this, R.drawable.ic_download, "Tải về",
+                null, v -> go.accept(() -> showPanel(2))));
+        frequent.addView(Ui.divider(this));
+        frequent.addView(Ui.menuRow(this, R.drawable.ic_user_plus,
                 "Thêm tài khoản",
                 "Tối đa " + Store.SLOTS + " tài khoản",
                 v -> go.accept(this::addAccountDialog)));
-        accounts.addView(Ui.divider(this));
+        frequent.addView(Ui.divider(this));
+        frequent.addView(Ui.menuRow(this, R.drawable.ic_list, "Nhật ký",
+                null, v -> go.accept(() -> showPanel(3))));
+        content.addView(frequent);
+
+        // 2) Tài khoản & chia sẻ — share labels say where it goes /
+        //    where it comes from, no guessing.
+        content.addView(Ui.groupTitle(this, R.drawable.ic_user,
+                "Tài khoản & chia sẻ"));
+        LinearLayout accounts = menuCard();
         accounts.addView(Ui.menuRow(this, R.drawable.ic_users,
                 "Quản lý tài khoản", "Đổi tên · xoá tài khoản",
                 v -> go.accept(this::manageAccountsDialog)));
@@ -2531,44 +2621,28 @@ public abstract class AccountActivity extends Activity {
         accounts.addView(Ui.menuRow(this, R.drawable.ic_settings,
                 "Cài đặt tài khoản", null, v -> go.accept(() -> showPanel(4))));
         accounts.addView(Ui.divider(this));
-        String tokSub = tokState.tokenPercent >= 0
-                ? "Còn " + tokState.tokenPercent + "% · tự cập nhật nền"
-                : "Đang tự đọc trong nền · chạm để đọc ngay";
-        accounts.addView(Ui.menuRow(this, R.drawable.ic_battery,
-                "Token còn lại", tokSub,
-                v -> go.accept(this::refreshTokenUsage)));
-        accounts.addView(Ui.divider(this));
         accounts.addView(Ui.menuRow(this, R.drawable.ic_check_circle,
-                "Kiểm tra trạng thái các Muse",
-                "Đăng nhập · chạy nền",
+                "Trạng thái các Muse", "Đăng nhập · chạy nền",
                 v -> go.accept(this::healthDialog)));
+        accounts.addView(Ui.divider(this));
+        accounts.addView(Ui.menuRow(this, R.drawable.ic_send,
+                "Gửi trang cho Muse khác",
+                "Trang đang mở → Muse khác trong app",
+                v -> go.accept(this::shareToOther)));
+        accounts.addView(Ui.divider(this));
+        boolean sharedWaiting =
+                !Store.settingString(this, "sharedClip", "").isEmpty();
+        accounts.addView(Ui.menuRow(this, R.drawable.ic_restore,
+                sharedWaiting
+                        ? "Nhận trang từ Muse khác (có mới)"
+                        : "Nhận trang từ Muse khác",
+                sharedWaiting ? "Có nội dung chờ nhận" : "Chưa có gì",
+                v -> go.accept(this::receiveShared)));
         content.addView(accounts);
 
-        content.addView(Ui.groupTitle(this, R.drawable.ic_users,
-                "Đội Muse & việc"));
-        LinearLayout team = menuCard();
-        team.addView(Ui.menuRow(this, R.drawable.ic_users,
-                "Đội Muse phối hợp", "Làm · Kiểm chéo · Chốt",
-                v -> go.accept(this::openTeam)));
-        team.addView(Ui.divider(this));
-        team.addView(Ui.menuRow(this, R.drawable.ic_calendar,
-                "Lịch gửi việc", null, v -> go.accept(() -> showPanel(1))));
-        team.addView(Ui.divider(this));
-        team.addView(Ui.menuRow(this, R.drawable.ic_list, "Nhật ký",
-                null, v -> go.accept(() -> showPanel(3))));
-        team.addView(Ui.divider(this));
-        team.addView(Ui.menuRow(this, R.drawable.ic_send,
-                "Chia sẻ cho Muse khác", null,
-                v -> go.accept(this::shareToOther)));
-        team.addView(Ui.divider(this));
-        team.addView(Ui.menuRow(this, R.drawable.ic_restore,
-                "Nhận chia sẻ",
-                Store.settingString(this, "sharedClip", "").isEmpty()
-                        ? "Chưa có gì" : "Có nội dung chờ nhận",
-                v -> go.accept(this::receiveShared)));
-        content.addView(team);
-
-        content.addView(Ui.groupTitle(this, R.drawable.ic_globe, "Trang"));
+        // 3) Trang & tự động — page actions, then automation toggles.
+        content.addView(Ui.groupTitle(this, R.drawable.ic_globe,
+                "Trang & tự động"));
         LinearLayout trang = menuCard();
         trang.addView(Ui.menuRow(this, R.drawable.ic_home, "Trang chủ",
                 null, v -> go.accept(
@@ -2610,14 +2684,10 @@ public abstract class AccountActivity extends Activity {
                 "Tự nổi khi rời app", null,
                 Ui.toggle(this, Store.settingBool(this, "pipAuto", false),
                         v -> Store.putSetting(this, "pipAuto", v)), null));
-        content.addView(trang);
-
-        content.addView(Ui.groupTitle(this, R.drawable.ic_zap,
-                "Tự động & thông báo"));
-        LinearLayout auto = menuCard();
-        auto.addView(approveToggleRow(curAcc, null));
-        auto.addView(Ui.divider(this));
-        auto.addView(Ui.row(this, R.drawable.ic_send, "Enter = Gửi",
+        trang.addView(Ui.divider(this));
+        trang.addView(approveToggleRow(curAcc, null));
+        trang.addView(Ui.divider(this));
+        trang.addView(Ui.row(this, R.drawable.ic_send, "Enter = Gửi",
                 Store.enterToSend(this)
                         ? "Shift+Enter = xuống hàng"
                         : "Enter = xuống hàng · Shift+Enter = gửi",
@@ -2627,15 +2697,15 @@ public abstract class AccountActivity extends Activity {
                         AutoEngine.attachAndInject(webView, bridge, slot());
                     }
                 }), null));
-        auto.addView(Ui.divider(this));
-        auto.addView(Ui.row(this, R.drawable.ic_download, "Tự tải file",
+        trang.addView(Ui.divider(this));
+        trang.addView(Ui.row(this, R.drawable.ic_download, "Tự tải file",
                 curAcc.autoDownload ? "Đang bật" : "Đang tắt",
                 Ui.toggle(this, curAcc.autoDownload, v -> {
                     curAcc.autoDownload = v;
                     Store.saveAccount(this, curAcc);
                 }), null));
-        auto.addView(Ui.divider(this));
-        auto.addView(Ui.row(this, R.drawable.ic_bell,
+        trang.addView(Ui.divider(this));
+        trang.addView(Ui.row(this, R.drawable.ic_bell,
                 "Tóm tắt thông báo",
                 Store.settingBool(this, "smartSummary", false)
                         ? "Đang bật" : "Đang tắt",
@@ -2643,22 +2713,18 @@ public abstract class AccountActivity extends Activity {
                         Store.settingBool(this, "smartSummary", false),
                         v -> Store.putSetting(this, "smartSummary", v)),
                 null));
-        content.addView(auto);
+        content.addView(trang);
 
-        content.addView(Ui.groupTitle(this, R.drawable.ic_folder, "Dữ liệu"));
-        LinearLayout data = menuCard();
-        data.addView(Ui.menuRow(this, R.drawable.ic_download, "Tải về",
-                null, v -> go.accept(() -> showPanel(2))));
-        data.addView(Ui.divider(this));
-        data.addView(Ui.menuRow(this, R.drawable.ic_save, "Sao lưu",
-                null, v -> go.accept(() -> openMain("backup", slot()))));
-        data.addView(Ui.divider(this));
-        data.addView(Ui.menuRow(this, R.drawable.ic_restore, "Khôi phục",
-                null, v -> go.accept(() -> openMain("restore", slot()))));
-        content.addView(data);
-
-        content.addView(Ui.groupTitle(this, R.drawable.ic_settings, "Hệ thống"));
+        // 4) Dữ liệu & hệ thống — backup/restore, settings, danger last.
+        content.addView(Ui.groupTitle(this, R.drawable.ic_folder,
+                "Dữ liệu & hệ thống"));
         LinearLayout system = menuCard();
+        system.addView(Ui.menuRow(this, R.drawable.ic_save, "Sao lưu",
+                null, v -> go.accept(() -> openMain("backup", slot()))));
+        system.addView(Ui.divider(this));
+        system.addView(Ui.menuRow(this, R.drawable.ic_restore, "Khôi phục",
+                null, v -> go.accept(() -> openMain("restore", slot()))));
+        system.addView(Ui.divider(this));
         system.addView(Ui.menuRow(this, R.drawable.ic_settings,
                 "Cài đặt chung", null,
                 v -> go.accept(() -> openMain("settings", slot()))));
@@ -2688,7 +2754,7 @@ public abstract class AccountActivity extends Activity {
                 v -> go.accept(this::perfLogDialog)));
         system.addView(Ui.divider(this));
         system.addView(Ui.menuRow(this, R.drawable.ic_info, "Giới thiệu",
-                "1.9.5", v -> go.accept(() -> openMain("about", slot()))));
+                "1.9.6", v -> go.accept(() -> openMain("about", slot()))));
         system.addView(Ui.divider(this));
         system.addView(Ui.row(this, R.drawable.ic_power, "Đóng tất cả",
                 null, Ui.valueChevron(this, null),
@@ -2697,6 +2763,7 @@ public abstract class AccountActivity extends Activity {
 
         compactMenuGrid(content);
         ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(content);
         holder[0] = Ui.sheet(this, R.drawable.ic_more, "Menu MuseLEHA",
                 null, scroll, java.util.Collections.singletonList(
@@ -2704,44 +2771,104 @@ public abstract class AccountActivity extends Activity {
                                 false, false, null)));
     }
 
-    /** 2-column compact grid: every function kept, short label, minimal scroll. */
+    /**
+     * 2-column compact grid, one page: row height is computed from
+     * the screen height (sheet chrome + 4 group titles reserved),
+     * clamped 28–40dp, so all rows fit without scrolling on a
+     * typical phone; the ScrollView stays only as a fallback for
+     * short screens / large system font. Chevron chips are dropped
+     * (the whole cell is the button); toggle switches become a
+     * small Bật/Tắt state and the whole cell toggles, which keeps
+     * the label readable in a half-width cell.
+     */
     private void compactMenuGrid(LinearLayout content) {
+        java.util.List<LinearLayout> cards = new java.util.ArrayList<>();
+        int pairRows = 0;
         for (int i = 0; i < content.getChildCount(); i++) {
-            if (!(content.getChildAt(i) instanceof LinearLayout)) continue;
-            LinearLayout card = (LinearLayout) content.getChildAt(i);
+            View child = content.getChildAt(i);
+            if (child instanceof LinearLayout
+                    && child.getBackground() != null) {
+                LinearLayout card = (LinearLayout) child;
+                cards.add(card);
+                int rows = 0;
+                for (int j = 0; j < card.getChildCount(); j++) {
+                    if (card.getChildAt(j) instanceof LinearLayout) rows++;
+                }
+                pairRows += (rows + 1) / 2;
+            }
+        }
+        float density = getResources().getDisplayMetrics().density;
+        float screenDp = getResources().getDisplayMetrics().heightPixels
+                / density;
+        // Reserve: sheet chrome (grabber+header+Đóng+paddings ≈100dp)
+        // + per card one compact group title (≈22dp) and card
+        // padding (6dp); each pair row also carries 4dp of margins.
+        // Fits one page on screens ≥≈760dp tall; shorter screens
+        // keep the 28dp floor and scroll only the overflow.
+        float budget = screenDp * 0.92f - 100f - cards.size() * 28f;
+        int rowDp = pairRows == 0 ? 36
+                : Math.max(28, Math.min(40,
+                        (int) (budget / pairRows) - 4));
+        for (LinearLayout card : cards) {
             java.util.List<View> rows = new java.util.ArrayList<>();
             for (int j = 0; j < card.getChildCount(); j++) {
                 View v = card.getChildAt(j);
                 if (v instanceof LinearLayout) rows.add(v);
             }
-            if (rows.size() < 2) continue;
             card.removeAllViews();
+            card.setPadding(Ui.dp(this, 3), Ui.dp(this, 3),
+                    Ui.dp(this, 3), Ui.dp(this, 3));
             for (int j = 0; j < rows.size(); j += 2) {
                 LinearLayout pair = new LinearLayout(this);
                 pair.setOrientation(LinearLayout.HORIZONTAL);
                 for (int k = j; k < Math.min(j + 2, rows.size()); k++) {
-                    View row = rows.get(k);
-                    row.setPadding(Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8));
-                    if (row instanceof LinearLayout) {
-                        LinearLayout r = (LinearLayout) row;
-                        r.setMinimumHeight(Ui.dp(this, 56));
-                        for (int t = 0; t < r.getChildCount(); t++) {
-                            if (r.getChildAt(t) instanceof LinearLayout) {
-                                LinearLayout texts = (LinearLayout) r.getChildAt(t);
-                                if (texts.getChildCount() > 1) texts.getChildAt(1).setVisibility(View.GONE);
-                                if (texts.getChildCount() > 0 && texts.getChildAt(0) instanceof TextView) {
-                                    TextView tv = (TextView) texts.getChildAt(0);
-                                    tv.setTextSize(12.5f); tv.setMaxLines(2); tv.setSingleLine(false);
-                                }
-                            }
-                        }
-                    }
-                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                    lp.setMargins(Ui.dp(this, 3), Ui.dp(this, 3), Ui.dp(this, 3), Ui.dp(this, 3));
+                    LinearLayout row = (LinearLayout) rows.get(k);
+                    compactMenuCell(row);
+                    LinearLayout.LayoutParams lp =
+                            new LinearLayout.LayoutParams(0,
+                                    Ui.dp(this, rowDp), 1f);
+                    lp.setMargins(Ui.dp(this, 2), Ui.dp(this, 2),
+                            Ui.dp(this, 2), Ui.dp(this, 2));
                     pair.addView(row, lp);
+                }
+                if (rows.size() % 2 == 1 && j == rows.size() - 1) {
+                    // Keep the last odd cell half-width, not stretched.
+                    View spacer = new View(this);
+                    pair.addView(spacer, new LinearLayout.LayoutParams(
+                            0, Ui.dp(this, rowDp), 1f));
                 }
                 card.addView(pair);
             }
+        }
+    }
+
+    /** One compact menu cell: drop chevron, toggle -> Bật/Tắt state. */
+    private void compactMenuCell(LinearLayout row) {
+        row.setMinimumHeight(0);
+        if (row.getChildCount() < 3) return;
+        View trailing = row.getChildAt(row.getChildCount() - 1);
+        if (trailing instanceof android.widget.Switch) {
+            final android.widget.Switch sw =
+                    (android.widget.Switch) trailing;
+            sw.setVisibility(View.GONE);
+            final TextView state = Ui.label(this,
+                    sw.isChecked() ? "Bật" : "Tắt", 11f,
+                    sw.isChecked() ? Ui.accent(this) : Ui.muted(this),
+                    true);
+            state.setSingleLine(true);
+            row.addView(state);
+            row.setClickable(true);
+            row.setFocusable(true);
+            row.setBackground(Ui.boundedRipple(this, Ui.surface(this), 13));
+            row.setOnClickListener(v -> {
+                sw.setChecked(!sw.isChecked());
+                state.setText(sw.isChecked() ? "Bật" : "Tắt");
+                state.setTextColor(sw.isChecked()
+                        ? Ui.accent(this) : Ui.muted(this));
+            });
+        } else {
+            // Chevron/value chip: the cell itself is the button.
+            trailing.setVisibility(View.GONE);
         }
     }
 

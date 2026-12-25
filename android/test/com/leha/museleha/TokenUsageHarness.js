@@ -50,8 +50,9 @@ const FETCH = extract('FETCH_SCRIPT');
 function runFetch(scenario) {
   const store = Object.assign({}, scenario.store || {});
   global.window = {};
+  global.self = scenario.nextF ? { __next_f: scenario.nextF } : {};
   global.location = { hostname: 'muse.ai', pathname: '/chat/abc',
-    href: 'https://muse.ai/chat/abc' };
+    search: '', href: 'https://muse.ai/chat/abc' };
   global.localStorage = {
     getItem: k => (k in store ? store[k] : null),
     setItem: (k, v) => { store[k] = String(v); },
@@ -60,9 +61,19 @@ function runFetch(scenario) {
   };
   global.document = {
     body: { innerText: '' },
-    querySelectorAll: sel => sel.includes('script')
-      ? (scenario.scripts || []).map(src => ({ src }))
-      : (scenario.links || []).map(href => ({ href })),
+    querySelectorAll: sel => {
+      if (sel.includes('script[src]')) {
+        return (scenario.scripts || []).map(src => ({ src }));
+      }
+      if (sel.includes('link')) {
+        return (scenario.links || []).map(href => ({ href }));
+      }
+      if (sel.includes('script')) {
+        return (scenario.inline || [])
+          .map(textContent => ({ textContent }));
+      }
+      return [];
+    },
     getElementById: () => scenario.nextData
       ? { textContent: JSON.stringify(scenario.nextData) } : null,
   };
@@ -74,7 +85,9 @@ function runFetch(scenario) {
     return { ok: r.status >= 200 && r.status < 300, status: r.status,
       text: async () => r.body || '' };
   };
-  return Promise.resolve(eval(FETCH)).then(pct => ({ pct, calls, store }));
+  return Promise.resolve(eval(FETCH))
+    .then(pct => ({ pct, calls, store,
+      diag: global.window.__muselehaTokenDiag }));
 }
 const ID1 = 'a'.repeat(48), ID2 = 'b'.repeat(48);
 (async () => {
@@ -132,9 +145,85 @@ const ID1 = 'a'.repeat(48), ID2 = 'b'.repeat(48);
   });
   check('fetch REST fallback', r.pct, 42);
 
-  // Nothing readable: honest -1, never a guessed number.
+  // Nothing readable: honest -1, never a guessed number, with
+  // a diagnostics reason for the Token menu.
   r = await runFetch({ respond: () => ({ status: 404, body: '' }) });
   check('fetch unknown -> -1', r.pct, -1);
+  check('fetch diag reason not-found',
+    r.diag.reason.includes('không tìm thấy fetchSubscriptionAction'), true);
+
+  // RSC flight embedded percent: no action fetch needed.
+  r = await runFetch({
+    nextF: [[1, 'x{"subscription":{"percentUsed":21}}']],
+    respond: () => ({ status: 404, body: '' }),
+  });
+  check('fetch RSC embedded', r.pct, 79);
+  check('fetch RSC source', r.diag.source, 'rsc/next-data');
+  check('fetch RSC no network', r.calls.length, 0);
+
+  // Webpack runtime-map lazy Settings chunk (Android previously
+  // never queued pair urls, so discovery always failed).
+  const pairs = ['7777:"abcdef0123"'];
+  for (let i = 0; i < 9; i++) pairs.push((1000 + i) + ':"0123456789"');
+  r = await runFetch({
+    scripts: ['https://muse.ai/_next/static/chunks/webpack-runtime.js'],
+    respond: (url, opts) => {
+      if (opts.method === 'POST') {
+        return { status: 200, body: '1:{"percentUsed":37}' };
+      }
+      if (url.includes('webpack-runtime')) return { status: 200, body:
+        'var u="static/chunks/"+id+"."+h+".js";var m={' +
+        pairs.join(',') + '};' };
+      if (url.includes('7777.abcdef0123')) return { status: 200, body:
+        'createServerReference("' + ID1 + '",s,void 0,f,' +
+        '"fetchSubscriptionAction")' };
+      return { status: 404, body: '' };
+    },
+  });
+  check('fetch webpack-pair lazy chunk', r.pct, 63);
+
+  // Wrong candidate id first, right one second.
+  r = await runFetch({
+    scripts: ['https://muse.ai/_next/static/chunks/settings-1.js'],
+    respond: (url, opts) => {
+      if (opts.method === 'POST') {
+        return opts.headers['Next-Action'] === ID2
+          ? { status: 200, body: '1:{"percentUsed":10}' }
+          : { status: 404, body: '' };
+      }
+      if (url.includes('settings-1')) return { status: 200, body:
+        'createServerReference("' + ID1 + '",s,void 0,f,' +
+        '"fetchSubscriptionAction");' +
+        'createServerReference("' + ID2 + '",s,void 0,f,' +
+        '"fetchSubscriptionAction")' };
+      return { status: 404, body: '' };
+    },
+  });
+  check('fetch wrong-then-right candidate', r.pct, 90);
+  check('fetch caches right candidate',
+    r.store['museleha.subscriptionActionId'], ID2);
+
+  // Discovered /api endpoint fallback.
+  r = await runFetch({
+    scripts: ['https://muse.ai/_next/static/chunks/main-1.js'],
+    respond: url => {
+      if (url.includes('main-1')) return { status: 200,
+        body: 'fetch("/api/account/usage-summary")' };
+      if (url === '/api/account/usage-summary') return { status: 200,
+        body: '{"percentUsed":55}' };
+      return { status: 404, body: '' };
+    },
+  });
+  check('fetch discovered api endpoint', r.pct, 45);
+
+  // 401 diagnostics: signed-out reason, honest -1.
+  r = await runFetch({
+    store: { 'museleha.subscriptionActionId': ID1 },
+    respond: (url, opts) => opts.method === 'POST'
+      ? { status: 401, body: '' } : { status: 404, body: '' },
+  });
+  check('fetch 401 -> -1', r.pct, -1);
+  check('fetch diag 401', r.diag.reason.includes('401'), true);
 
   console.log(`TokenUsageHarness total ${pass}/${pass + fail} PASS`);
   process.exit(fail ? 1 : 0);

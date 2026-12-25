@@ -6,6 +6,24 @@ versioning for the Android app (`android/version.properties`).
 
 <!-- CHANGELOG:INSERT -->
 
+## [1.9.6] - 2026-12-25
+
+Android (versionCode 33, install-over) + Desktop, shared version.
+Token percent background fetch deepened on both platforms (same core):
+embedded __NEXT_DATA__/RSC flight first, cached subscription action id
+with stale-id rediscovery, server-HTML chunk seeding, priority chunk
+scan with webpack runtime-map lazy chunks last, candidate ids tried as
+found with scan resume, then discovered same-origin /api usage
+endpoints. Every read leaves diagnostics (source, chunks scanned, or
+the exact failure reason such as 401/not signed in, action not found,
+POST status, 200 without percentUsed) shown in the Token menu/tooltip
+instead of a bare "--"; failed auto reads retry bounded
+(20s/60s/180s) then stop, still no navigation, Settings visit,
+polling loop, or reload. Menu compacted to one page on both
+platforms: smaller Inter text, tighter rows/groups, inline context
+notes (Desktop) and a 2-column compact grid (Android), no function
+removed.
+
 ## [1.9.5] - 2026-12-24
 
 Android (versionCode 32, install-over) + Desktop, shared version.

@@ -63,7 +63,7 @@ public final class Backup {
             // meta.json
             JSONObject meta = new JSONObject();
             meta.put("app", "MuseLEHA");
-            meta.put("version", "1.9.5");
+            meta.put("version", "1.9.6");
             meta.put("createdAt", System.currentTimeMillis());
             List<Store.Account> accounts = Store.loadAccounts(ctx);
             int used = 0;
