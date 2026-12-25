@@ -2,7 +2,7 @@
 <resources>
     <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:colorAccent">#2BB3BE</item>
-        <item name="android:fontFamily">@font/plus_jakarta_sans</item>
+        <item name="android:fontFamily">@font/inter</item>
         <item name="android:textColorPrimary">#F2F5FA</item>
         <item name="android:textColorSecondary">#9AA7B8</item>
         <item name="android:windowLightStatusBar">false</item>

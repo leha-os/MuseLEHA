@@ -46,7 +46,7 @@ const LOGO_MARK = '<img class="logo-mark" src="logo.png" alt="">';
 const ASTERISK = LOGO_MARK;
 function tokenTitle(a) {
   const pct = (a.tokenPercent == null ? -1 : Number(a.tokenPercent));
-  if (pct < 0) return 'Token còn lại: chưa đọc được — chuột phải tài khoản → Làm mới % token';
+  if (pct < 0) return 'Token còn lại: đang tự đọc nền… (chuột phải tài khoản → Làm mới % token)';
   const when = a.tokenAt ? ' · cập nhật ' + fmtTime(a.tokenAt) : '';
   return 'Token còn lại: ' + TokenUsage.label(pct) + when;
 }
@@ -62,54 +62,93 @@ function avatarHtml(a, id) {
     `<span class="token-badge ${lvl}${stale ? ' stale' : ''}">${TokenUsage.label(pct)}</span>` +
     `${a.warm ? '<span class="dot"></span>' : ''}</span>`;
 }
-/* Remaining-token badge+ring (1.8.16). muse.ai shows usage only in
-   Settings -> General -> Usage ("Free plan - X% used"), so the old
-   chrome-only scan stayed "--". The page preload now observes the
-   usage counter the signed-in page itself loads, and the scanner
-   also reads the Settings dialog whenever it is open. Last known
-   value is cached per account (persisted via updateAccount) and
-   shown with its update time; unknown shows --. Manual fallback:
-   right-click account -> Làm mới % token / Mở Usage. */
-let tokenScanBusy = false;
-async function scanTokenUsage(onlySlot, force) {
-  if (!state) return {};
-  if (tokenScanBusy) return {};
-  tokenScanBusy = true;
+/* Remaining-token badge+ring. muse.ai shows usage only in
+   Settings -> General -> Usage ("Free plan - X% used"), so the
+   percent is read in the background by TokenUsage.FETCH_SCRIPT
+   (the Usage dialog's own subscription action, run inside the
+   signed-in page: no navigation, no reload, no Settings open),
+   with the DOM scan as fallback. 1.9.5 restores AUTOMATIC reads
+   (1.9.4 made it manual-only and the badge stayed "--"): a
+   throttled, debounced scan runs when an account opens, is
+   switched to, or its page finishes loading. There is no polling
+   interval and no page reload; failures back off per account.
+   Last known value is cached per account (persisted via
+   updateAccount) and shown with its update time; unknown "--".
+   Manual fallback stays: right-click account -> Làm mới % token
+   / Mở Usage. */
+const TOKEN_FRESH_MS = 4 * 60 * 1000;   // cached % younger than this: skip
+const TOKEN_FAIL_GAP_MS = 45 * 1000;    // min gap after a failed auto read
+const tokenAttempts = new Map();        // slot -> {at, ok}
+const tokenTimers = new Map();          // slot -> debounce timer
+let tokenScanChain = Promise.resolve(); // scans run one at a time, queued
+function scanTokenUsage(onlySlot, force) {
+  const run = () => scanTokenUsageNow(onlySlot, force);
+  const result = tokenScanChain.then(run, run);
+  tokenScanChain = result.then(() => {}, () => {});
+  return result;
+}
+async function scanTokenUsageNow(onlySlot, force) {
   const found = {};
-  try {
-    for (const a of state.accounts || []) {
-      if (!a.created || (onlySlot && a.slot !== onlySlot)) continue;
-      const ts = tabsOf(a.slot);
-      // Active tab first, then the rest: a background tab may be the
-      // one with Settings open. (1.8.13 stopped after the first tab
-      // even when it returned unknown.)
-      const ordered = [...ts.tabs].sort((x, y) =>
-        (y.id === ts.activeId) - (x.id === ts.activeId));
-      if (!force && a.tokenAt && Date.now() - a.tokenAt < 240000 && a.tokenPercent >= 0) continue;
-      for (const tab of ordered.slice(0, 1)) {
-        const wv = webviews.get(a.slot + ':' + tab.id);
-        if (!wv || !wv.executeJavaScript) continue;
-        try { if (wv.isLoading && wv.isLoading()) continue; } catch (_) {}
-        try {
-          let pct = await wv.executeJavaScript(TokenUsage.FETCH_SCRIPT);
-          if (pct == null || Number(pct) < 0) pct = await wv.executeJavaScript(TokenUsage.SCRIPT);
-          if (pct != null && Number(pct) >= 0) {
-            found[a.slot] = Math.round(Number(pct));
-            const changed = found[a.slot] !== a.tokenPercent;
-            a.tokenPercent = found[a.slot];
-            a.tokenAt = Date.now();
-            window.api.updateAccount(a.slot,
-              { tokenPercent: a.tokenPercent, tokenAt: a.tokenAt });
-            if (changed) renderStrip();
-            break;
-          }
-        } catch (_) {}
-      }
+  if (!state) return found;
+  for (const a of state.accounts || []) {
+    if (!a.created || (onlySlot && a.slot !== onlySlot)) continue;
+    if (!force && a.tokenPercent >= 0 && a.tokenAt &&
+        Date.now() - a.tokenAt < TOKEN_FRESH_MS) continue;
+    const ts = tabsOf(a.slot);
+    // Active tab first, then the rest (a background tab may be the
+    // one with Settings open); up to 3 tabs, stop at first hit.
+    const ordered = [...ts.tabs].sort((x, y) =>
+      (y.id === ts.activeId) - (x.id === ts.activeId));
+    let attempted = false;
+    for (const tab of ordered.slice(0, 3)) {
+      const wv = webviews.get(a.slot + ':' + tab.id);
+      if (!wv || !wv.executeJavaScript) continue;
+      try { if (wv.isLoading && wv.isLoading()) continue; } catch (_) {}
+      try {
+        const url = wv.getURL ? wv.getURL() : '';
+        if (url && !/^https:\/\/(?:[^/]+\.)?muse\.ai(?:\/|$)/i.test(url)) continue;
+      } catch (_) {}
+      attempted = true;
+      try {
+        let pct = await wv.executeJavaScript(TokenUsage.FETCH_SCRIPT);
+        if (pct == null || Number(pct) < 0) {
+          pct = await wv.executeJavaScript(TokenUsage.SCRIPT);
+        }
+        if (pct != null && Number(pct) >= 0) {
+          found[a.slot] = Math.round(Number(pct));
+          a.tokenPercent = found[a.slot];
+          a.tokenAt = Date.now();
+          window.api.updateAccount(a.slot,
+            { tokenPercent: a.tokenPercent, tokenAt: a.tokenAt });
+          renderStrip();
+          break;
+        }
+      } catch (_) {}
     }
-  } finally { tokenScanBusy = false; }
+    if (attempted) {
+      tokenAttempts.set(a.slot, { at: Date.now(), ok: found[a.slot] != null });
+    }
+  }
   return found;
 }
-// Token: manual refresh only; no automatic polling/navigation.
+/* Automatic background read for one account, debounced and
+   throttled. Called on account open/switch and page load-finish
+   only -- never on a timer loop, never reloading the page. */
+function scheduleTokenRefresh(slot, delayMs) {
+  slot = Number(slot);
+  if (!slot || !state) return;
+  const a = accBySlot(slot);
+  if (!a || !a.created) return;
+  if (a.tokenPercent >= 0 && a.tokenAt &&
+      Date.now() - a.tokenAt < TOKEN_FRESH_MS) return;
+  const last = tokenAttempts.get(slot);
+  if (last && !last.ok && Date.now() - last.at < TOKEN_FAIL_GAP_MS) return;
+  clearTimeout(tokenTimers.get(slot));
+  tokenTimers.set(slot, setTimeout(() => {
+    tokenTimers.delete(slot);
+    scanTokenUsage(slot, false);
+  }, delayMs == null ? 900 : delayMs));
+}
 /* Manual refresh / open-Usage fallback for one account. */
 async function refreshTokenUsage(slot, openUsage) {
   const a = accBySlot(slot);
@@ -472,6 +511,9 @@ function ensureTabWebview(slot, tab) {
   wv.addEventListener('did-stop-loading', () => {
     if (isActive()) $('#progress-bar').style.width = '0';
   });
+  // Token %: background read once the page has loaded (throttled
+  // in scheduleTokenRefresh; no reload, no polling).
+  wv.addEventListener('did-finish-load', () => scheduleTokenRefresh(slot));
   watchWebviewLoad(wv, key, tab.url || 'https://muse.ai/', isActive);
   wv.addEventListener('zoom-changed', (e) => {
     // Pinch / trackpad zoom gesture inside the guest page.
@@ -678,6 +720,7 @@ function activateTab(slot, tabId) {
   renderTabs();
   window.api.setActiveTab({ slot, tabId });
   persistTabs(slot);
+  scheduleTokenRefresh(slot, 400);
 }
 function newTab(slot) {
   if (activeApp && !slot) return newAppTab();
@@ -1315,6 +1358,7 @@ function renderStrip() {
       activeApp = null;
       if (!a.active) window.api.openAccount(a.slot);
       else { renderStrip(); syncWebviews(); }
+      scheduleTokenRefresh(a.slot, 400);
     };
     el.oncontextmenu = (e) => { e.preventDefault(); accountMenu(e.clientX, e.clientY, a); };
     strip.appendChild(el);
@@ -1326,7 +1370,6 @@ function renderStrip() {
     const active = strip.querySelector('.acc-item.active');
     if (active) active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
-  $('#btn-add').style.display = '';
   renderAppStrip();
   if (!activeAcc() && !activeApp) $('#url-text').textContent = 'muse.ai';
   syncWebviews();
@@ -1360,6 +1403,8 @@ function showMenu(x, y, items, alignRight) {
 function accountMenu(x, y, a) {
   showMenu(x, y, [
     ['Mở', () => window.api.openAccount(a.slot), '', 'external'],
+    ['Thêm tài khoản', () => createAccountFlow(), '', 'plus'],
+    '-',
     ['Làm mới % token', () => refreshTokenUsage(a.slot, false), '', 'refresh'],
     ['Mở Usage (Cài đặt → Chung)', () => refreshTokenUsage(a.slot, true), '', 'settings'],
     ['Đổi tên', () => renameFlow(a), '', 'edit'],
@@ -1931,41 +1976,55 @@ function menuRow(iconName, label, sub, id) {
     <span class="chev">›</span></button>`;
 }
 function panelMenu(body, acc) {
-  const pending = (state.connectorRequests || []).filter((r) => r.status === 'pending').length;
-  const gateJobs = state.jobs.filter((j) => j.gate === 'ha').length;
+  // Master UI menu (1.9.5): frequent first, grouped by purpose,
+  // icon + full-diacritics label, no duplicates (browser-open
+  // lives only in the toolbar; add-account lives here and in the
+  // right-click menus since its chrome button was removed).
+  const tokenSub = acc
+    ? 'Token còn lại: ' + TokenUsage.label(
+        acc.tokenPercent == null ? -1 : Number(acc.tokenPercent)) +
+      (acc.tokenAt ? ' · ' + fmtTime(acc.tokenAt) : '')
+    : '';
   body.innerHTML = `
-    <div class="group"><div class="group-title">Trang</div>
-      ${menuRow('grid', 'Bảng điều khiển', 'Tổng quan tài khoản Muse', 'm-dashboard')}
-      ${menuRow('external', 'Mở bằng trình duyệt', '', 'm-browser')}
-    </div>
-    <div class="group"><div class="group-title">Kết nối</div>
-    </div>
-    <div class="group"><div class="group-title">Tự động</div>
+    <div class="group"><div class="group-title">Thường dùng</div>
+      ${menuRow('plus', 'Thêm tài khoản', 'Tài khoản Muse mới', 'm-add-account')}
+      ${menuRow('users', 'Đội Muse', 'Khung trao đổi chung', 'm-team')}
       ${menuRow('clock', 'Lịch gửi việc', acc ? acc.name : '', 'm-jobs')}
-      ${menuRow('shield', 'Tự tải file · Tự duyệt', acc ? acc.name : '', 'm-acc-settings')}
+      ${menuRow('download', 'File đã tải', 'Downloads/MuseLEHA', 'm-downloads')}
+    </div>
+    ${acc ? `<div class="group"><div class="group-title">Tài khoản đang mở</div>
+      ${menuRow('refresh', 'Làm mới % token', tokenSub, 'm-token')}
+      ${menuRow('shield', 'Tự tải file · Tự duyệt', acc.name, 'm-acc-settings')}
+      ${menuRow('edit', 'Đổi tên tài khoản', acc.name, 'm-rename')}
+    </div>` : ''}
+    <div class="group"><div class="group-title">Dữ liệu</div>
+      ${menuRow('archive', 'Sao lưu', 'Toàn bộ tài khoản', 'm-backup')}
+      ${menuRow('restore', 'Khôi phục', 'Từ file sao lưu', 'm-restore')}
       ${menuRow('list', 'Nhật ký', 'Tự duyệt · Tải file · Gửi việc', 'm-logs')}
     </div>
-    <div class="group"><div class="group-title">Dữ liệu</div>
-      ${menuRow('download', 'File đã tải', 'Downloads/MuseLEHA', 'm-downloads')}
-      ${menuRow('archive', 'Sao lưu', 'Toàn bộ tài khoản + kết nối', 'm-backup')}
-      ${menuRow('restore', 'Khôi phục', '', 'm-restore')}
-    </div>
-    <div class="group"><div class="group-title">Quản lý</div>
-      ${menuRow('settings', 'Cài đặt chung', '', 'm-settings')}
+    <div class="group"><div class="group-title">Hệ thống</div>
+      ${menuRow('grid', 'Bảng điều khiển', 'Tổng quan tài khoản Muse', 'm-dashboard')}
+      ${menuRow('settings', 'Cài đặt chung', 'Giao diện · Sao lưu tự động', 'm-settings')}
       ${acc ? menuRow('trash', 'Xoá tài khoản đang mở', acc.name, 'm-delete') : ''}
-      ${menuRow('info', 'Giới thiệu', 'MuseLEHA Desktop ' + state.version + '', 'm-about')}
+      ${menuRow('info', 'Giới thiệu', 'MuseLEHA Desktop ' + state.version, 'm-about')}
     </div>`;
   const on = (id, fn) => { const el = body.querySelector('#' + id); if (el) el.onclick = fn; };
-  on('m-browser', () => window.api.nav('open-browser'));
-  on('m-dashboard', () => setPanel('dashboard'));
+  on('m-add-account', () => { setPanel('closed'); createAccountFlow(); });
+  on('m-team', () => {
+    setPanel('closed');
+    if (window.__toggleTeamDrawer) window.__toggleTeamDrawer(true);
+  });
   on('m-jobs', () => { if (acc) setPanel('jobs'); else toast('Hãy thêm tài khoản trước.', true); });
+  on('m-downloads', () => setPanel('downloads'));
+  on('m-token', () => { if (acc) refreshTokenUsage(acc.slot, false); });
   on('m-acc-settings', () => {
     if (acc) accountSettingsModal(acc.slot); else toast('Hãy thêm tài khoản trước.', true);
   });
-  on('m-logs', () => setPanel('logs'));
-  on('m-downloads', () => setPanel('downloads'));
+  on('m-rename', () => { if (acc) renameFlow(acc); });
   on('m-backup', backupFlow);
   on('m-restore', restoreFlow);
+  on('m-logs', () => setPanel('logs'));
+  on('m-dashboard', () => setPanel('dashboard'));
   on('m-settings', () => setPanel('settings'));
   on('m-delete', () => { if (acc) deleteAccountFlow(acc); });
   on('m-about', aboutModal);
@@ -3110,13 +3169,21 @@ async function checkForUpdate(repo) {
 
 
 /* ---- Wiring ---- */
-for (const [id, label] of [['btn-add', 'Thêm tài khoản'],
-    ['btn-add-app', 'Thêm ứng dụng'], ['btn-theme', 'Chế độ sáng/tối'],
-    ['btn-lang', 'Ngôn ngữ']]) {
+for (const [id, label] of [['btn-add-app', 'Thêm ứng dụng'],
+    ['btn-theme', 'Chế độ sáng/tối'], ['btn-lang', 'Ngôn ngữ']]) {
   const el = document.getElementById(id);
   if (el) { el.dataset.tip = label; el.removeAttribute('title'); }
 }
-$('#btn-add').onclick = createAccountFlow;
+/* Add-account lives in Menu + right-click (no chrome button). */
+$('#sidebar').addEventListener('contextmenu', (e) => {
+  if (e.target.closest('.acc-item')) return; // account menu handles it
+  e.preventDefault();
+  showMenu(e.clientX, e.clientY, [
+    ['Thêm tài khoản', () => createAccountFlow(), '', 'plus'],
+    ['Bảng điều khiển', () => setPanel('dashboard'), '', 'grid'],
+    ['Cài đặt chung', () => setPanel('settings'), '', 'settings'],
+  ]);
+});
 $('#btn-add-app').onclick = appCatalogFlow;
 $('#side-filter').addEventListener('input', (e) => {
   sidebarFilter = e.target.value;
@@ -3204,10 +3271,26 @@ $('#panel-pin').onclick = async () => {
 };
 $('#panel-back').onclick = () => setPanel('menu');
 $('#empty-add').onclick = createAccountFlow;
-$('#tb-back').onclick = () => {
+/* No Back button in the chrome (1.9.5, saves space): Alt+←,
+   mouse back button and the page's own history still work. The
+   main process handles Alt+←/→ while the guest page has focus;
+   this covers shell focus. */
+function navBack() {
   const wv = activeApp && activeAppWebview();
   if (wv) { if (wv.canGoBack()) wv.goBack(); } else window.api.nav('back');
-};
+}
+function navForward() {
+  const wv = activeApp && activeAppWebview();
+  if (wv) { if (wv.canGoForward()) wv.goForward(); } else window.api.nav('forward');
+}
+document.addEventListener('keydown', (e) => {
+  if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); navBack(); }
+  else if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); navForward(); }
+});
+document.addEventListener('mousedown', (e) => {
+  if (e.button === 3) { e.preventDefault(); navBack(); }
+  else if (e.button === 4) { e.preventDefault(); navForward(); }
+});
 $('#tb-forward').onclick = () => {
   const wv = activeApp && activeAppWebview();
   if (wv) { if (wv.canGoForward()) wv.goForward(); } else window.api.nav('forward');
@@ -3321,7 +3404,11 @@ window.api.onEvent((ev) => {
     if (state && state.activeSlot) setZoom(state.activeSlot, 100);
   }
   else if (ev.type === 'state') {
+    const prevSlot = state && state.activeSlot;
     state = ev.state;
+    if (state.activeSlot && state.activeSlot !== prevSlot) {
+      scheduleTokenRefresh(state.activeSlot, 600);
+    }
     const fixed = StateRecovery.repairActiveState(state);
     if (fixed.repaired && fixed.activeSlot && !activeApp) {
       state.activeSlot = fixed.activeSlot;
@@ -3333,7 +3420,6 @@ window.api.onEvent((ev) => {
   else if (ev.type === 'reload-request') reloadActivePage(false);
   else if (ev.type === 'nav-state' && state && ev.slot === state.activeSlot) {
     $('#url-text').textContent = ev.url || 'muse.ai';
-    $('#tb-back').disabled = !ev.canBack;
     $('#tb-forward').disabled = !ev.canForward;
   } else if (ev.type === 'loading' && state && ev.slot === state.activeSlot) {
     $('#progress-bar').style.width = ev.loading ? '70%' : '0';
@@ -3384,6 +3470,7 @@ window.api.getState().then((s) => {
   state = s; applyAppearance();
   activeApp = null;
   renderStrip(); syncWebviews();
+  if (state.activeSlot) scheduleTokenRefresh(state.activeSlot, 1200);
 });
 
 /* ---- 1.8.5: custom Master UI dropdowns (zero native <select>) ----
@@ -3666,6 +3753,7 @@ window.api.getState().then((s) => {
     drawer.classList.toggle('hidden', !show);
     if (show) renderTeamDrawer();
   }
+  window.__toggleTeamDrawer = toggle;
   $('#btn-team-drawer').onclick = (e) => { e.stopPropagation(); toggle(); };
   $('#team-close').onclick = () => toggle(false);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') toggle(false); });
@@ -3794,11 +3882,6 @@ window.api.getState().then((s) => {
   sidebar.appendChild(rail);
   sidebar.appendChild(col);
   sidebar.querySelectorAll('.side-label').forEach((el) => el.remove());
-  const addBtn = $('#btn-add');
-  addBtn.onclick = () => {
-    if (activeApp) { const cur = currentApp(); if (cur) return addAppAccountFlow(cur.app); }
-    createAccountFlow();
-  };
 })();
 
 /* ---- 1.8.6: frameless window controls ---- */

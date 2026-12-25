@@ -76,6 +76,24 @@ public final class AutoEngine {
             this.titleUi = cb;
         }
 
+        private volatile java.util.function.IntConsumer tokenUi;
+        public void setTokenUi(java.util.function.IntConsumer cb) {
+            this.tokenUi = cb;
+        }
+
+        /**
+         * Async result of the background remaining-token fetch
+         * (TokenUsage.FETCH_START_SCRIPT). The activity only accepts
+         * it while a fetch it started is in flight, so a page cannot
+         * spoof the badge at arbitrary times.
+         */
+        @JavascriptInterface
+        public void tokenPercent(final int pct) {
+            if (pct < 0 || pct > 100) return;
+            java.util.function.IntConsumer cb = tokenUi;
+            if (cb != null) main.post(() -> cb.accept(pct));
+        }
+
         /** Chat name from the page (tab/strip title, all accounts). */
         @JavascriptInterface
         public void chatTitle(final String name) {

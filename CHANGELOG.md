@@ -6,6 +6,20 @@ versioning for the Android app (`android/version.properties`).
 
 <!-- CHANGELOG:INSERT -->
 
+## [1.9.5] - 2026-12-24
+
+Android (versionCode 32, install-over) + Desktop, shared version.
+Token percent now reads automatically in the background per account
+(open/switch/load, throttled, cached; no navigation, Settings visit,
+polling loop, or reload) with hardened subscription-action discovery
+across lazy chunks and stale-id rediscovery. Account names are bold,
+Back/Add chrome buttons are removed (add account lives in Menu;
+system/keyboard back unchanged), Inter is bundled everywhere for
+correct Vietnamese diacritics, and menus are regrouped logically.
+GitHub Actions portable build fixed: electron-builder is invoked via
+its JS entry point instead of the Windows .cmd shim (spawn EINVAL),
+and CI/release now require both Setup and portable zip artifacts.
+
 ## [1.9.4] - 2026-12-24
 
 Android (versionCode 31, install-over) + Desktop, shared version.

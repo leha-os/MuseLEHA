@@ -12,12 +12,16 @@
  * tracks the weekly plan meter, never the additional-tokens meter.
  *
  * So a passive scan of header/nav (the 1.8.13 approach) almost never
- * sees a number and the badge stayed "--". 1.8.16 reads, in order:
- *  1. OBSERVER: a main-world preload hook that only *observes* the
- *     usage/subscription JSON the signed-in page itself loads (the
- *     same counter the Settings dialog renders) and keeps just the
- *     percent number on window. No extra requests, no data leaves
- *     the page, nothing is stored except the percent.
+ * sees a number and the badge stayed "--". Reads, in order:
+ *  1. BACKGROUND FETCH (FETCH_SCRIPT, 1.9.5): the shell runs it
+ *     automatically, throttled, when an account opens / is switched
+ *     to / finishes loading. It calls the same subscription server
+ *     action the Usage dialog calls, inside the signed-in page:
+ *     no navigation, no reload, no Settings open, no polling loop.
+ *     (1.9.4 regressed this to manual-only, so the badge stayed
+ *     "--" until the user right-clicked; the fetch/XHR observer
+ *     from 1.8.16 stays removed because cloning page responses
+ *     interfered with streaming chat.)
  *  2. DOM: dialog/menu/chrome text plus usage-labelled text nodes
  *     (covers the Settings dialog whenever it is open), progress
  *     bars near usage text, and usage-like web-storage keys.
@@ -161,6 +165,66 @@
   }
   function label(pct) {
     return pct == null || pct < 0 ? '--' : clamp(pct) + '%';
+  }
+
+  /**
+   * Remaining percent from a server-action (RSC flight) response, or
+   * -1. Accepts the percentUsed shape the Usage dialog renders plus
+   * renamed/escaped variants, then falls back to the generic JSON
+   * and text parsers. The additional-tokens meter never wins: a
+   * percentUsed that only appears after an "additional" label in
+   * the same payload is skipped in favour of an earlier one.
+   */
+  function parseFlight(text) {
+    const t = String(text || '');
+    if (!t) return -1;
+    const usedRe = /\\?"(percentUsed|percent_used|usedPercent|usagePercent|usage_percent|percentUsage)\\?"\s*:\s*(\d{1,3}(?:\.\d+)?)/g;
+    const remRe = /\\?"(percentRemaining|percent_remaining|remainingPercent|percentLeft)\\?"\s*:\s*(\d{1,3}(?:\.\d+)?)/g;
+    let m, firstUsed = null, firstRem = null;
+    while ((m = usedRe.exec(t)) !== null) {
+      const v = parseFloat(m[2]);
+      if (!Number.isFinite(v) || v < 0 || v > 100) continue;
+      const before = t.slice(Math.max(0, m.index - 160), m.index);
+      const add = Math.max(before.toLowerCase().lastIndexOf('additional'),
+        before.toLowerCase().lastIndexOf('topup'),
+        before.toLowerCase().lastIndexOf('top-up'));
+      const week = Math.max(before.toLowerCase().lastIndexOf('weekly'),
+        before.toLowerCase().lastIndexOf('subscription'),
+        before.toLowerCase().lastIndexOf('plan'));
+      if (add > week && add >= 0) continue; // top-up meter, not weekly
+      firstUsed = v; break;
+    }
+    if (firstUsed != null) return clamp(100 - firstUsed);
+    while ((m = remRe.exec(t)) !== null) {
+      const v = parseFloat(m[2]);
+      if (Number.isFinite(v) && v >= 0 && v <= 100) { firstRem = v; break; }
+    }
+    if (firstRem != null) return clamp(firstRem);
+    try { const p = parseObject(JSON.parse(t)); if (p >= 0) return p; } catch (e) {}
+    return parseText(t.slice(0, 20000));
+  }
+  /**
+   * Server-action id for fetchSubscriptionAction inside a JS chunk,
+   * or null. Next.js emits createServerReference("<id>", ...,
+   * "fetchSubscriptionAction"), but minifiers/bundlers vary quoting,
+   * argument order and spacing, and the id length has changed
+   * across Next versions -- so accept the name and a 32-64 hex id
+   * in either order within a small window, not one exact shape.
+   * (The old single regex missed those variants, discovery returned
+   * null, and the badge stayed "--".)
+   */
+  function actionIdIn(text) {
+    const t = String(text || '');
+    if (t.indexOf('fetchSubscriptionAction') < 0) return null;
+    let m = t.match(/createServerReference\(\s*["']([0-9a-f]{32,64})["'][\s\S]{0,400}?["']fetchSubscriptionAction["']/i);
+    if (m) return m[1];
+    m = t.match(/["']fetchSubscriptionAction["'][\s\S]{0,400}?["']([0-9a-f]{32,64})["']/i);
+    if (m) return m[1];
+    // Name and id near each other without the helper call shape.
+    const idx = t.indexOf('fetchSubscriptionAction');
+    const win = t.slice(Math.max(0, idx - 500), idx + 500);
+    m = win.match(/["']([0-9a-f]{32,64})["']/i);
+    return m ? m[1] : null;
   }
   const shared = 'var clamp=' + clamp.toString() + ';\n' +
     'var num=' + num.toString() + ';\n' +
@@ -383,75 +447,143 @@
   } catch (e) { return 'error'; } })()`;
 
   /**
-   * Background fetch (1.9.1): call the same subscription server
+   * Background fetch (1.9.5): call the same subscription server
    * action the Settings -> General -> Usage dialog itself calls
    * (fetchSubscriptionAction), from inside the signed-in page, so
    * the percent updates without opening Settings, navigating, or
-   * reloading. The action id changes per deploy: cache it in
-   * localStorage only after a successful parse, rediscover it from
-   * the page's own static chunks on 400/404/409. Resolves remaining
-   * percent or -1. One in-flight request per page.
+   * reloading. Robustness fixes over 1.9.1-1.9.4, each of which
+   * could leave the badge at "--" forever:
+   *  - The action lives in a lazily-loaded Settings chunk that is
+   *    usually NOT among the chat page's loaded scripts, so
+   *    discovery now also follows chunk references found inside
+   *    scanned chunks (webpack/Turbopack runtime maps, build
+   *    manifests) and the homepage HTML, prioritising
+   *    settings/subscription-looking chunks, bounded and batched.
+   *  - Action-id matching accepts bundler variants (actionIdIn).
+   *  - The POST goes to the current route first (Next server
+   *    actions are route-scoped), then "/", with argument-shape
+   *    fallbacks on 400.
+   *  - A cached id that fails for ANY reason is dropped and
+   *    rediscovered once (the old code only rediscovered on
+   *    400/404/409, so a stale id failing with 403/500 or an
+   *    unparsable 200 stuck at "--" permanently).
+   *  - Response parsing accepts renamed/escaped percent fields
+   *    (parseFlight). One in-flight request per page; a fresh
+   *    in-page result (<60s) is returned without a new request.
+   * Resolves remaining percent or -1.
    */
-  const FETCH_SCRIPT = `(async function(){try{
-    if (!/(^|\\.)muse\\.ai$/i.test(location.hostname)) return -1;
-    if (window.__muselehaUsageFetch) return window.__muselehaUsageFetch;
+  const FETCH_SCRIPT = '(async function(){try{\n' +
+    'if (!/(^|\\.)muse\\.ai$/i.test(location.hostname)) return -1;\n' +
+    'if (typeof window.__muselehaUsagePct === "number" && window.__muselehaUsagePct >= 0 &&\n' +
+    '    Date.now() - (window.__muselehaUsageAt || 0) < 60000) return window.__muselehaUsagePct;\n' +
+    'if (window.__muselehaUsageFetch) return window.__muselehaUsageFetch;\n' +
+    shared +
+    'var parseFlight=' + parseFlight.toString() + ';\n' +
+    'var actionIdIn=' + actionIdIn.toString() + ';\n' + `
     var run = (async function(){
-      function parseFlight(text){
-        var m = String(text||'').match(/\\\\?"percentUsed\\\\?"\\s*:\\s*(\\d{1,3}(?:\\.\\d+)?)/);
-        if (!m) return -1;
-        var used = parseFloat(m[1]);
-        if (!isFinite(used) || used < 0 || used > 100) return -1;
-        return Math.max(0, Math.min(100, Math.round(100 - used)));
-      }
       async function postAction(id){
-        var res = await fetch('/', { method:'POST', credentials:'include',
-          headers:{ 'Next-Action': id, 'Content-Type':'text/plain;charset=UTF-8' },
-          body:'[{"includeAgreement":false}]' });
-        var text = await res.text();
-        return { status: res.status, pct: parseFlight(text) };
+        var urls = [];
+        try { urls.push(location.pathname + location.search); } catch(e){}
+        if (urls.indexOf('/') < 0) urls.push('/');
+        var bodies = ['[{"includeAgreement":false}]', '[]', '[{}]'];
+        var lastStatus = 0;
+        for (var u = 0; u < urls.length; u++) {
+          for (var b = 0; b < bodies.length; b++) {
+            var res;
+            try {
+              res = await fetch(urls[u], { method:'POST', credentials:'include',
+                headers:{ 'Next-Action': id, 'Accept':'text/x-component',
+                  'Content-Type':'text/plain;charset=UTF-8' },
+                body: bodies[b] });
+            } catch(e) { continue; }
+            lastStatus = res.status;
+            var text = '';
+            try { text = await res.text(); } catch(e){}
+            var pct = parseFlight(text);
+            if (pct >= 0) return { status: res.status, pct: pct };
+            // Wrong argument shape is a 400; other statuses will
+            // not be fixed by retrying bodies on this route.
+            if (res.status !== 400) break;
+          }
+        }
+        return { status: lastStatus, pct: -1 };
       }
-      function actionIdIn(text){
-        var m = String(text||'').match(/createServerReference\\(\\s*["']([0-9a-f]{40,})["'][^)]{0,200}?["']fetchSubscriptionAction["']/);
-        return m ? m[1] : null;
+      function chunkScore(u){
+        return /(settings|subscription|usage|billing|account|profile|plan)/i.test(u) ? 0 : 1;
       }
       async function discover(){
-        var urls = [], seen = {};
-        function add(u){ try{ u = new URL(u, location.href).href; }catch(e){ return; }
-          if (!/_next\\/static\\/(immutable\\/)?chunks\\/[^?#]+\\.js/.test(u)) return;
-          if (seen[u] || urls.length >= 192) return; seen[u]=1; urls.push(u); }
-        document.querySelectorAll('script[src]').forEach(function(s){ add(s.src); });
-        try { performance.getEntriesByType('resource').forEach(function(r){ add(r.name); }); } catch(e){}
-        if (urls.length < 20) {
-          try {
-            var html = await (await fetch('/', { credentials:'include' })).text();
-            var re = /_next\\/static\\/(?:immutable\\/)?chunks\\/[^"'\\\\\\s]+\\.js/g, mm;
-            while ((mm = re.exec(html)) !== null) add('/' + mm[0]);
-          } catch(e){}
+        var queue = [], seen = {}, scanned = 0;
+        function add(u){
+          try { u = new URL(u, location.href).href; } catch(e){ return; }
+          if (!/_next\\/static\\//.test(u) || !/\\.js(\\?|$)/.test(u)) return;
+          if (seen[u] || queue.length + scanned >= 384) return;
+          seen[u] = 1; queue.push(u);
         }
-        for (var i = 0; i < urls.length; i += 8) {
-          var batch = urls.slice(i, i + 8);
+        function addRefs(text){
+          var t = String(text || ''), mm;
+          var re1 = /_next\\/static\\/[^"'\\\\\\s]+?\\.js/g;
+          while ((mm = re1.exec(t)) !== null) add('/' + mm[0]);
+          var re2 = /["']([^"']*?chunks\\/[^"']+?\\.js)["']/g;
+          while ((mm = re2.exec(t)) !== null) {
+            add(mm[1].indexOf('_next/') >= 0 ? '/' + mm[1].replace(/^.*?(_next\\/)/, '$1')
+              : '/_next/static/' + mm[1].replace(/^\\.?\\//, ''));
+          }
+          // Webpack runtime chunk map: 1234:"abcdef0123" entries
+          // name lazy chunks as static/chunks/1234.abcdef0123.js.
+          // Only follow them when the map looks like a chunk map
+          // (many entries), and cap how many we queue.
+          var pairs = t.match(/\\d{2,6}:"[0-9a-f]{8,32}"/g) || [];
+          if (pairs.length >= 8) {
+            for (var i = 0; i < pairs.length && i < 256; i++) {
+              var pm = pairs[i].match(/(\\d{2,6}):"([0-9a-f]{8,32})"/);
+              if (pm) add('/_next/static/chunks/' + pm[1] + '.' + pm[2] + '.js');
+            }
+          }
+        }
+        document.querySelectorAll('script[src]').forEach(function(sc){ add(sc.src); });
+        try { performance.getEntriesByType('resource').forEach(function(r){ add(r.name); }); } catch(e){}
+        // Always seed from the homepage HTML too: it references the
+        // build manifest / runtime that maps every lazy chunk, even
+        // when the chat page already loaded 20+ scripts (the old
+        // "<20 scripts" condition skipped exactly that case).
+        try {
+          var html = await (await fetch('/', { credentials:'include' })).text();
+          addRefs(html);
+          var bid = html.match(/_next\\/static\\/([A-Za-z0-9_-]{8,})\\//);
+          if (bid) {
+            add('/_next/static/' + bid[1] + '/_buildManifest.js');
+            add('/_next/static/' + bid[1] + '/_ssgManifest.js');
+          }
+        } catch(e){}
+        while (queue.length && scanned < 320) {
+          queue.sort(function(a, b){ return chunkScore(a) - chunkScore(b); });
+          var batch = queue.splice(0, 8);
+          scanned += batch.length;
           var texts = await Promise.all(batch.map(function(u){
             return fetch(u, { credentials:'omit', cache:'force-cache' })
               .then(function(r){ return r.ok ? r.text() : ''; })
               .catch(function(){ return ''; });
           }));
           for (var j = 0; j < texts.length; j++) {
+            if (!texts[j]) continue;
             var id = actionIdIn(texts[j]);
             if (id) return id;
+          }
+          for (var k = 0; k < texts.length; k++) {
+            if (texts[k] && texts[k].length < 4000000) addRefs(texts[k]);
           }
         }
         return null;
       }
       var cached = null;
       try { cached = localStorage.getItem('museleha.subscriptionActionId'); } catch(e){}
-      if (cached && /^[0-9a-f]{40,}$/i.test(cached)) {
+      if (cached && /^[0-9a-f]{32,64}$/i.test(cached)) {
         var first = await postAction(cached);
         if (first.pct >= 0) return first.pct;
-        if ([400,404,409].indexOf(first.status) < 0) return -1;
         try { localStorage.removeItem('museleha.subscriptionActionId'); } catch(e){}
       }
       var id = await discover();
-      if (!id) return -1;
+      if (!id || id === cached) return -1;
       var second = await postAction(id);
       if (second.pct >= 0) {
         try { localStorage.setItem('museleha.subscriptionActionId', id); } catch(e){}
@@ -467,5 +599,5 @@
     return window.__muselehaUsageFetch;
   } catch(e){ return -1; } })()`;
 
-  return { clamp, parseText, parseObject, level, label, SCRIPT, FETCH_SCRIPT, OBSERVER, OPEN_USAGE_SCRIPT };
+  return { clamp, parseText, parseObject, parseFlight, actionIdIn, level, label, SCRIPT, FETCH_SCRIPT, OBSERVER, OPEN_USAGE_SCRIPT };
 });

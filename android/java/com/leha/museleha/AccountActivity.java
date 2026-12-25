@@ -99,18 +99,16 @@ public abstract class AccountActivity extends Activity {
     private LinearLayout rootLayout;
     private LinearLayout barLayout;
     private View reloadButton;
-    private View backButton;
     private View reloadIcon;
     private boolean reloading;
     private boolean reloadPending;
     private android.animation.ObjectAnimator reloadSpin;
     private boolean compactWindow;
     private boolean tokenResumed;
-    private final Runnable tokenRunnable = new Runnable() {
-        @Override public void run() {
-            // Manual token refresh only.
-        }
-    };
+    private boolean tokenInFlight;
+    private long tokenArmedUntil;
+    private int tokenFailures;
+    private final Runnable tokenRunnable = () -> scanTokenUsage(false, null);
     private View dragItem;
     private float dragStartX;
     private float dragLastX;
@@ -233,23 +231,17 @@ public abstract class AccountActivity extends Activity {
         stripScroll.addView(stripBox);
         avatarRow.addView(stripScroll, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        // Visible Back grouped with Reload/+ Thêm/Menu (browser controls,
-        // right side): instant WebView history, never an app reload.
-        LinearLayout back = Ui.iconButton(this, R.drawable.ic_arrow_left,
-                "Quay lại", Ui.text(this), v -> goBackInstant());
-        backButton = back;
-        avatarRow.addView(back);
-        // Reload pinned beside "+ Thêm"/Menu: always reachable without
-        // opening the menu; icon spins while the page is loading.
+        // 1.9.5 compact top bar: account strip + Tải lại + Menu only.
+        // Quay lại / Thêm removed to give the strip (and Muse names)
+        // the space: system/gesture back still goes back instantly
+        // (goBackInstant), adding an account lives in
+        // Menu -> Tài khoản -> Thêm tài khoản (first row).
         LinearLayout reload = Ui.iconButton(this, R.drawable.ic_refresh,
                 "Tải lại", Ui.text(this), v -> reloadCurrent());
         reloadButton = reload;
         reloadIcon = reload.getChildCount() > 0 ? reload.getChildAt(0) : null;
         avatarRow.addView(reload);
         if (reloading) startReloadSpin();
-        // "+ Thêm" pinned OUTSIDE the scrolling strip so it is always
-        // visible however many accounts exist (Ha: add button missing).
-        avatarRow.addView(addAccountStripButton());
         avatarRow.addView(Ui.iconButton(this, R.drawable.ic_more, "Menu",
                 Ui.text(this), v -> showMenu()));
         bar.addView(avatarRow);
@@ -323,47 +315,6 @@ public abstract class AccountActivity extends Activity {
     }
 
     private void updateBrandSub() {}
-
-    /** Always-visible "+ Thêm" at the end of the top account strip. */
-    private View addAccountStripButton() {
-        LinearLayout item = new LinearLayout(this);
-        item.setOrientation(LinearLayout.VERTICAL);
-        item.setGravity(Gravity.CENTER_HORIZONTAL);
-        item.setPadding(Ui.dp(this, 4), Ui.dp(this, 2), Ui.dp(this, 4), 0);
-        item.setMinimumWidth(Ui.dp(this, compactWindow ? 50 : 56));
-        item.setClipToOutline(false); item.setClipChildren(false); item.setClipToPadding(false);
-        item.setBackground(Ui.boundedRipple(this,
-                Ui.accentSoft(this), 14));
-        item.setClickable(true);
-        item.setFocusable(true);
-        item.setContentDescription("Thêm tài khoản");
-
-        FrameLayout frame = new FrameLayout(this);
-        int frameSize = Ui.dp(this, compactWindow ? 42 : 46); frame.setClipChildren(false); frame.setClipToPadding(false);
-        frame.setLayoutParams(new LinearLayout.LayoutParams(frameSize, frameSize));
-        View ring = new View(this);
-        ring.setBackground(Ui.ring(this, Ui.accent(this), 2));
-        frame.addView(ring, new FrameLayout.LayoutParams(frameSize, frameSize));
-        android.widget.ImageView plus = Ui.icon(this,
-                R.drawable.ic_plus, Ui.accent(this), 22);
-        plus.setLayoutParams(new FrameLayout.LayoutParams(
-                Ui.dp(this, 22), Ui.dp(this, 22), Gravity.CENTER));
-        frame.addView(plus);
-        item.addView(frame);
-
-        TextView name = new TextView(this);
-        name.setText("Thêm");
-        name.setTextSize(9.5f);
-        name.setTypeface(Ui.font(this, true));
-        name.setTextColor(Ui.accent(this));
-        name.setSingleLine(true);
-        name.setGravity(Gravity.CENTER);
-        name.setPadding(0, Ui.dp(this, 2), 0, Ui.dp(this, 2));
-        item.addView(name);
-
-        item.setOnClickListener(v -> addAccountDialog());
-        return item;
-    }
 
     /**
      * Reload the current tab/account in place. Same WebView/profile, so
@@ -464,32 +415,75 @@ public abstract class AccountActivity extends Activity {
      * only exists in Settings -> General -> Usage, so a plain chat
      * page usually yields -1 and the cached value stays on the badge.
      */
+    /**
+     * Automatic background token read (1.9.5): scheduled on account
+     * open/switch (onResume), page finish and bounded retry after a
+     * failure. Never navigates, reloads or opens Settings; the DOM
+     * scan runs first, then the subscription-action fetch, whose
+     * result arrives via the MuseLEHA.tokenPercent bridge (armed
+     * only while this fetch is in flight) with polling as fallback.
+     * A value younger than 5 minutes is reused as-is; failures back
+     * off 20s -> 60s -> 3min and then wait for the next open/switch,
+     * so there is no polling/reload loop.
+     */
+    private void scheduleTokenScan(long delayMs) {
+        if (webView == null) return;
+        Store.State st = Store.loadState(this, slot());
+        if (st.tokenPercent >= 0 && st.tokenAt > 0
+                && System.currentTimeMillis() - st.tokenAt < 300000) {
+            return;
+        }
+        webView.removeCallbacks(tokenRunnable);
+        webView.postDelayed(tokenRunnable, delayMs);
+    }
+
     private void scanTokenUsage(boolean force,
                                 java.util.function.IntConsumer done) {
         if (webView == null) { if (done != null) done.accept(-1); return; }
+        if (tokenInFlight && !force) {
+            if (done != null) done.accept(-2);
+            return;
+        }
         try {
             Store.State st = Store.loadState(this, slot());
             if (!force && st.tokenPercent >= 0 && st.tokenAt > 0
-                    && System.currentTimeMillis() - st.tokenAt < 60000) {
+                    && System.currentTimeMillis() - st.tokenAt < 300000) {
                 if (done != null) done.accept(st.tokenPercent);
                 return;
             }
+            tokenInFlight = true;
+            tokenArmedUntil = System.currentTimeMillis() + 90000;
+            boolean[] finished = {false};
+            java.util.function.IntConsumer finish = pct -> {
+                if (finished[0]) return;
+                finished[0] = true;
+                tokenInFlight = false;
+                if (pct >= 0) {
+                    tokenFailures = 0;
+                } else if (tokenResumed) {
+                    tokenFailures++;
+                    long[] backoff = {20000, 60000, 180000};
+                    if (tokenFailures <= backoff.length && webView != null) {
+                        webView.removeCallbacks(tokenRunnable);
+                        webView.postDelayed(tokenRunnable,
+                                backoff[tokenFailures - 1]);
+                    }
+                }
+                if (done != null) done.accept(pct);
+            };
             webView.evaluateJavascript(TokenUsage.SCRIPT, value -> {
                 int pct = parseJsInt(value);
                 if (pct >= 0 && pct <= 100) {
                     saveTokenPct(pct);
-                    if (done != null) done.accept(pct);
+                    finish.accept(pct);
                     return;
                 }
-                // Background fetch of the Usage counter (1.9.1): no
-                // Settings open, no navigation, no reload. Poll the
-                // async result for up to ~30s (chunk discovery on
-                // first run), then give up quietly.
-                if (webView == null) { if (done != null) done.accept(-1); return; }
+                if (webView == null) { finish.accept(-1); return; }
                 webView.evaluateJavascript(TokenUsage.FETCH_START_SCRIPT,
-                        v -> pollFetchToken(20, done));
+                        v -> pollFetchToken(40, finish));
             });
         } catch (Exception e) {
+            tokenInFlight = false;
             if (done != null) done.accept(-1);
         }
     }
@@ -515,6 +509,12 @@ public abstract class AccountActivity extends Activity {
             if (webView == null) { if (done != null) done.accept(-1); return; }
             webView.evaluateJavascript(TokenUsage.FETCH_POLL_SCRIPT, value -> {
                 int pct = parseJsInt(value);
+                if (pct < 0 && !tokenInFlight) {
+                    // Bridge already delivered the result.
+                    if (done != null) done.accept(
+                            Store.loadState(this, slot()).tokenPercent);
+                    return;
+                }
                 if (pct >= 0 && pct <= 100) {
                     saveTokenPct(pct);
                     if (done != null) done.accept(pct);
@@ -632,7 +632,7 @@ public abstract class AccountActivity extends Activity {
             TextView badge = new TextView(this);
             badge.setText(TokenUsage.label(pct));
             badge.setTextSize(9f); badge.setMinWidth(Ui.dp(this,28));
-            badge.setTypeface(Ui.font(this, true));
+            badge.setTypeface(Ui.fontBold(this));
             badge.setTextColor(android.graphics.Color.WHITE);
             badge.setGravity(Gravity.CENTER);
             badge.setPadding(Ui.dp(this, 3), 0, Ui.dp(this, 3), 0);
@@ -656,9 +656,10 @@ public abstract class AccountActivity extends Activity {
 
         TextView name = new TextView(this);
         name.setText(a.displayName());
-        name.setTextSize(9.5f);
-        name.setTypeface(Ui.font(this, active));
-        name.setTextColor(active ? Ui.accent(this) : Ui.muted(this));
+        name.setTextSize(10f);
+        // Muse name always Inter Bold (active or not), full contrast.
+        name.setTypeface(Ui.fontBold(this));
+        name.setTextColor(active ? Ui.accent(this) : Ui.text(this));
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         name.setGravity(Gravity.CENTER);
@@ -1349,7 +1350,7 @@ public abstract class AccountActivity extends Activity {
         }
         if (!any) {
             box.addView(Ui.emptyState(this, R.drawable.ic_user,
-                    "Chưa có tài khoản nào", "Bấm + Thêm để tạo tài khoản.",
+                    "Chưa có tài khoản nào", "Bấm Thêm tài khoản bên dưới.",
                     null, 0, null));
         }
         box.addView(Ui.menuRow(this, R.drawable.ic_user_plus,
@@ -1374,7 +1375,7 @@ public abstract class AccountActivity extends Activity {
                 "Đăng nhập, hồ sơ, lịch gửi việc và cài đặt của "
                         + a.displayName() + " sẽ bị xoá khỏi app, "
                         + "không khôi phục lại được. Nên sao lưu trước "
-                        + "nếu còn cần. Ô trống sẽ được nút + Thêm dùng lại.",
+                        + "nếu còn cần. Ô trống sẽ được Thêm tài khoản dùng lại.",
                 R.drawable.ic_trash, "Xoá tài khoản", true,
                 () -> openMain("deleteAccount", a.slot));
     }
@@ -1680,6 +1681,12 @@ public abstract class AccountActivity extends Activity {
                             + "không hoàn tác", 6000);
                 }
             });
+            bridge.setTokenUi(pct -> {
+                if (System.currentTimeMillis() > tokenArmedUntil) return;
+                tokenInFlight = false;
+                tokenFailures = 0;
+                saveTokenPct(pct);
+            });
             bridge.setBlobRetryHandler((url, name) ->
                     streamBlobInPage(popupView != null ? popupView : webView,
                             url, name));
@@ -1837,6 +1844,9 @@ public abstract class AccountActivity extends Activity {
                     restoreDraftOnce(view);
                     if (url != null && url.startsWith("http")) {
                         updateTaskDescription();
+                        // Page ready (incl. after login): read token %
+                        // in the background, throttled by cache age.
+                        if (tokenResumed) scheduleTokenScan(900);
                     }
                 }
             }
@@ -2485,6 +2495,13 @@ public abstract class AccountActivity extends Activity {
      * Trang / Tự động / Dữ liệu / Quản lý. Bottom-sheet style,
      * replaces the old text-only PopupMenu.
      */
+    /**
+     * Menu (Master UI, 1.9.5): icon + full Vietnamese label, grouped
+     * frequent-first, no duplicates, no function removed:
+     * Tài khoản (thêm/quản lý/token) -> Đội Muse & việc -> Trang ->
+     * Tự động & thông báo -> Dữ liệu -> Hệ thống (đóng tất cả cuối).
+     * Tải lại stays only on the top bar; Quay lại is system back.
+     */
     private void showMenu() {
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -2494,14 +2511,68 @@ public abstract class AccountActivity extends Activity {
             if (holder[0] != null) holder[0].dismiss();
             action.run();
         };
+        Store.Account curAcc = Store.loadAccount(this, slot());
+        Store.State tokState = Store.loadState(this, slot());
+
+        content.addView(Ui.groupTitle(this, R.drawable.ic_user, "Tài khoản"));
+        LinearLayout accounts = menuCard();
+        accounts.addView(Ui.menuRow(this, R.drawable.ic_user_plus,
+                "Thêm tài khoản",
+                "Tối đa " + Store.SLOTS + " tài khoản",
+                v -> go.accept(this::addAccountDialog)));
+        accounts.addView(Ui.divider(this));
+        accounts.addView(Ui.menuRow(this, R.drawable.ic_users,
+                "Quản lý tài khoản", "Đổi tên · xoá tài khoản",
+                v -> go.accept(this::manageAccountsDialog)));
+        accounts.addView(Ui.divider(this));
+        accounts.addView(Ui.menuRow(this, R.drawable.ic_search,
+                "Tìm tài khoản", null, v -> go.accept(this::searchDialog)));
+        accounts.addView(Ui.divider(this));
+        accounts.addView(Ui.menuRow(this, R.drawable.ic_settings,
+                "Cài đặt tài khoản", null, v -> go.accept(() -> showPanel(4))));
+        accounts.addView(Ui.divider(this));
+        String tokSub = tokState.tokenPercent >= 0
+                ? "Còn " + tokState.tokenPercent + "% · tự cập nhật nền"
+                : "Đang tự đọc trong nền · chạm để đọc ngay";
+        accounts.addView(Ui.menuRow(this, R.drawable.ic_battery,
+                "Token còn lại", tokSub,
+                v -> go.accept(this::refreshTokenUsage)));
+        accounts.addView(Ui.divider(this));
+        accounts.addView(Ui.menuRow(this, R.drawable.ic_check_circle,
+                "Kiểm tra trạng thái các Muse",
+                "Đăng nhập · chạy nền",
+                v -> go.accept(this::healthDialog)));
+        content.addView(accounts);
+
+        content.addView(Ui.groupTitle(this, R.drawable.ic_users,
+                "Đội Muse & việc"));
+        LinearLayout team = menuCard();
+        team.addView(Ui.menuRow(this, R.drawable.ic_users,
+                "Đội Muse phối hợp", "Làm · Kiểm chéo · Chốt",
+                v -> go.accept(this::openTeam)));
+        team.addView(Ui.divider(this));
+        team.addView(Ui.menuRow(this, R.drawable.ic_calendar,
+                "Lịch gửi việc", null, v -> go.accept(() -> showPanel(1))));
+        team.addView(Ui.divider(this));
+        team.addView(Ui.menuRow(this, R.drawable.ic_list, "Nhật ký",
+                null, v -> go.accept(() -> showPanel(3))));
+        team.addView(Ui.divider(this));
+        team.addView(Ui.menuRow(this, R.drawable.ic_send,
+                "Chia sẻ cho Muse khác", null,
+                v -> go.accept(this::shareToOther)));
+        team.addView(Ui.divider(this));
+        team.addView(Ui.menuRow(this, R.drawable.ic_restore,
+                "Nhận chia sẻ",
+                Store.settingString(this, "sharedClip", "").isEmpty()
+                        ? "Chưa có gì" : "Có nội dung chờ nhận",
+                v -> go.accept(this::receiveShared)));
+        content.addView(team);
 
         content.addView(Ui.groupTitle(this, R.drawable.ic_globe, "Trang"));
         LinearLayout trang = menuCard();
         trang.addView(Ui.menuRow(this, R.drawable.ic_home, "Trang chủ",
                 null, v -> go.accept(
-                        () -> webView.loadUrl(Store.appHome(Store.loadAccount(this, slot()).app)))));
-        // No "Tải lại" row here: the pinned top-bar reload button is
-        // the single manual reload entry (compact, deduplicated).
+                        () -> webView.loadUrl(Store.appHome(curAcc.app)))));
         trang.addView(Ui.divider(this));
         trang.addView(Ui.menuRow(this, R.drawable.ic_copy, "Sao chép liên kết",
                 null, v -> go.accept(() -> {
@@ -2541,19 +2612,10 @@ public abstract class AccountActivity extends Activity {
                         v -> Store.putSetting(this, "pipAuto", v)), null));
         content.addView(trang);
 
-        content.addView(Ui.groupTitle(this, R.drawable.ic_zap, "Tự động"));
+        content.addView(Ui.groupTitle(this, R.drawable.ic_zap,
+                "Tự động & thông báo"));
         LinearLayout auto = menuCard();
-        auto.addView(Ui.menuRow(this, R.drawable.ic_users,
-                "Đội Muse phối hợp", "Làm · Kiểm chéo · Chốt",
-                v -> go.accept(this::openTeam)));
-        auto.addView(Ui.divider(this));
-        Store.State tokState = Store.loadState(this, slot());
-        String tokSub = tokState.tokenPercent >= 0
-                ? "Còn " + tokState.tokenPercent + "% · chạm để cập nhật"
-                : "Chạm để đọc từ Settings → General → Usage";
-        auto.addView(Ui.menuRow(this, R.drawable.ic_battery,
-                "Token còn lại", tokSub,
-                v -> go.accept(this::refreshTokenUsage)));
+        auto.addView(approveToggleRow(curAcc, null));
         auto.addView(Ui.divider(this));
         auto.addView(Ui.row(this, R.drawable.ic_send, "Enter = Gửi",
                 Store.enterToSend(this)
@@ -2566,7 +2628,6 @@ public abstract class AccountActivity extends Activity {
                     }
                 }), null));
         auto.addView(Ui.divider(this));
-        final Store.Account curAcc = Store.loadAccount(this, slot());
         auto.addView(Ui.row(this, R.drawable.ic_download, "Tự tải file",
                 curAcc.autoDownload ? "Đang bật" : "Đang tắt",
                 Ui.toggle(this, curAcc.autoDownload, v -> {
@@ -2582,36 +2643,12 @@ public abstract class AccountActivity extends Activity {
                         Store.settingBool(this, "smartSummary", false),
                         v -> Store.putSetting(this, "smartSummary", v)),
                 null));
-        auto.addView(Ui.divider(this));
-        auto.addView(Ui.menuRow(this, R.drawable.ic_check_circle,
-                "Kiểm tra trạng thái các Muse",
-                "Đăng nhập · chạy nền",
-                v -> go.accept(this::healthDialog)));
-        auto.addView(Ui.divider(this));
-        auto.addView(approveToggleRow(
-                Store.loadAccount(this, slot()), null));
-        auto.addView(Ui.divider(this));
-        auto.addView(Ui.menuRow(this, R.drawable.ic_calendar,
-                "Lịch gửi việc", null, v -> go.accept(() -> showPanel(1))));
-        auto.addView(Ui.divider(this));
-        auto.addView(Ui.menuRow(this, R.drawable.ic_list, "Nhật ký",
-                null, v -> go.accept(() -> showPanel(3))));
         content.addView(auto);
 
         content.addView(Ui.groupTitle(this, R.drawable.ic_folder, "Dữ liệu"));
         LinearLayout data = menuCard();
-        data.addView(Ui.menuRow(this, R.drawable.ic_folder, "Tải về",
+        data.addView(Ui.menuRow(this, R.drawable.ic_download, "Tải về",
                 null, v -> go.accept(() -> showPanel(2))));
-        data.addView(Ui.divider(this));
-        data.addView(Ui.menuRow(this, R.drawable.ic_send,
-                "Chia sẻ cho Muse khác", null,
-                v -> go.accept(this::shareToOther)));
-        data.addView(Ui.divider(this));
-        data.addView(Ui.menuRow(this, R.drawable.ic_restore,
-                "Nhận chia sẻ",
-                Store.settingString(this, "sharedClip", "").isEmpty()
-                        ? "Chưa có gì" : "Có nội dung chờ nhận",
-                v -> go.accept(this::receiveShared)));
         data.addView(Ui.divider(this));
         data.addView(Ui.menuRow(this, R.drawable.ic_save, "Sao lưu",
                 null, v -> go.accept(() -> openMain("backup", slot()))));
@@ -2620,35 +2657,21 @@ public abstract class AccountActivity extends Activity {
                 null, v -> go.accept(() -> openMain("restore", slot()))));
         content.addView(data);
 
-        content.addView(Ui.groupTitle(this, R.drawable.ic_settings, "Quản lý"));
-        LinearLayout manage = menuCard();
-        manage.addView(Ui.menuRow(this, R.drawable.ic_search,
-                "Tìm tài khoản", null, v -> go.accept(this::searchDialog)));
-        manage.addView(Ui.divider(this));
-        manage.addView(Ui.menuRow(this, R.drawable.ic_users,
-                "Quản lý tài khoản", "Đổi tên · xoá tài khoản",
-                v -> go.accept(this::manageAccountsDialog)));
-        manage.addView(Ui.divider(this));
-        manage.addView(Ui.menuRow(this, R.drawable.ic_user,
-                "Cài đặt tài khoản", null, v -> go.accept(() -> showPanel(4))));
-        manage.addView(Ui.divider(this));
-        manage.addView(Ui.menuRow(this, R.drawable.ic_settings,
+        content.addView(Ui.groupTitle(this, R.drawable.ic_settings, "Hệ thống"));
+        LinearLayout system = menuCard();
+        system.addView(Ui.menuRow(this, R.drawable.ic_settings,
                 "Cài đặt chung", null,
                 v -> go.accept(() -> openMain("settings", slot()))));
-        manage.addView(Ui.divider(this));
-        manage.addView(Ui.row(this, Ui.night(this) ? R.drawable.ic_moon
+        system.addView(Ui.divider(this));
+        system.addView(Ui.row(this, Ui.night(this) ? R.drawable.ic_moon
                         : R.drawable.ic_sun,
                 "Giao diện tối", Ui.night(this) ? "Đang bật" : "Đang tắt",
                 Ui.toggle(this, Ui.night(this), v -> {
                     if (holder[0] != null) holder[0].dismiss();
                     toggleThemeInPlace();
                 }), null));
-        manage.addView(Ui.divider(this));
-        manage.addView(Ui.row(this, R.drawable.ic_power, "Đóng tất cả",
-                null, Ui.valueChevron(this, null),
-                v -> go.accept(() -> Store.sendCloseAll(this, false)), true));
-        manage.addView(Ui.divider(this));
-        manage.addView(Ui.row(this, R.drawable.ic_zap, "Chế độ mượt",
+        system.addView(Ui.divider(this));
+        system.addView(Ui.row(this, R.drawable.ic_zap, "Chế độ mượt",
                 Store.smoothMode(this)
                         ? "Đang bật · ẩn là dừng quét trang"
                         : "Đang tắt",
@@ -2659,14 +2682,18 @@ public abstract class AccountActivity extends Activity {
                             : "Chế độ mượt: tắt",
                             Toast.LENGTH_SHORT).show();
                 }), null));
-        manage.addView(Ui.divider(this));
-        manage.addView(Ui.menuRow(this, R.drawable.ic_clock,
+        system.addView(Ui.divider(this));
+        system.addView(Ui.menuRow(this, R.drawable.ic_clock,
                 "Nhật ký hiệu năng", "Thời gian mở · chuyển acc",
                 v -> go.accept(this::perfLogDialog)));
-        manage.addView(Ui.divider(this));
-        manage.addView(Ui.menuRow(this, R.drawable.ic_info, "Giới thiệu",
-                "1.9.0", v -> go.accept(() -> openMain("about", slot()))));
-        content.addView(manage);
+        system.addView(Ui.divider(this));
+        system.addView(Ui.menuRow(this, R.drawable.ic_info, "Giới thiệu",
+                "1.9.5", v -> go.accept(() -> openMain("about", slot()))));
+        system.addView(Ui.divider(this));
+        system.addView(Ui.row(this, R.drawable.ic_power, "Đóng tất cả",
+                null, Ui.valueChevron(this, null),
+                v -> go.accept(() -> Store.sendCloseAll(this, false)), true));
+        content.addView(system);
 
         compactMenuGrid(content);
         ScrollView scroll = new ScrollView(this);
@@ -2849,7 +2876,10 @@ public abstract class AccountActivity extends Activity {
             }, "museleha-state").start();
         }
         updateBackState();
-        tokenResumed = false; if (webView != null) webView.removeCallbacks(tokenRunnable);
+        // Open/switch to this account: refresh its token % in the
+        // background (cached <5min is kept, no reload/navigation).
+        tokenResumed = true;
+        scheduleTokenScan(1200);
         Perf.log(getFilesDir(), "resume acc" + slot(),
                 System.currentTimeMillis() - t0);
     }
@@ -2927,12 +2957,8 @@ public abstract class AccountActivity extends Activity {
     }
 
     private void updateBackState() {
-        if (backButton == null) return;
-        boolean can = popupView != null || panelIndex != 0
-                || (webView != null && webView.canGoBack());
-        backButton.setAlpha(can ? 1f : 0.45f);
-        backButton.setContentDescription(can ? "Quay lại"
-                : "Quay lại (thu nhỏ ứng dụng)");
+        // No top-bar Quay lại button since 1.9.5 (space for the
+        // account strip); system/gesture back -> goBackInstant.
     }
 
     @Override

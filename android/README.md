@@ -1,18 +1,21 @@
-# MuseLEHA 1.9.0 — mã nguồn (Android, chuyên Muse)
+# MuseLEHA 1.9.5 — mã nguồn (Android, chuyên Muse)
 
 Master UI: chỉ một hàng tab tài khoản trên cùng (avatar logo Muse +
-tên từng Muse, vòng % token + nhãn % còn lại, nút **+ Thêm** cố định,
-**Quay lại**/**Tải lại**/Menu gọn bên phải) — không thanh bên trái,
+tên từng Muse **Inter Bold**, nhãn % token còn lại tự đọc nền theo
+từng tài khoản khi mở/chuyển tab/trang tải xong, **Tải lại**/Menu gọn
+bên phải; **Quay lại** là phím/gesture hệ thống, **Thêm tài khoản**
+nằm đầu Menu → Tài khoản) — không thanh bên trái,
 không thanh tiêu đề/app-name, không nút Đội Muse trên header (Đội
-Muse nằm trong Menu → Tự động). Chạm tab chuyển ngay không load
+Muse nằm trong Menu → Đội Muse & việc). Font Inter
+Regular/SemiBold/Bold (SIL OFL 1.1, đủ dấu tiếng Việt) toàn app. Chạm tab chuyển ngay không load
 lại/giữ nháp; nhấn giữ kéo thả đổi thứ tự tab (lưu bền). Trang không
 bao giờ tự tải lại (lỗi trang/renderer dừng/đóng popup đăng nhập chỉ
 hiện lựa chọn Tải lại thủ công). Link Google Drive chạm trong chat
 tải nền ngay (chip tiến trình + thông báo, không sheet che màn hình,
 giữ tên file gốc). Mô hình đơn giản: **1 tài khoản = 1 Muse**, không
 lưu chat riêng, không thanh gợi ý. Mọi nút/menu đều có icon vector +
-nhãn tiếng Việt, menu nhóm Trang/Tự động/Dữ liệu/Quản lý dạng lưới
-2 cột gọn. Giao diện sáng/tối đổi tại chỗ không load lại trang.
+nhãn tiếng Việt đầy đủ, menu nhóm Tài khoản/Đội Muse & việc/Trang/
+Tự động & thông báo/Dữ liệu/Hệ thống dạng lưới 2 cột gọn. Giao diện sáng/tối đổi tại chỗ không load lại trang.
 Tối đa 15 tài khoản (15 tiến trình `:acc01`…`:acc15`, mỗi tài khoản thư
 mục WebView riêng); cài đè giữ nguyên đăng nhập/cài đặt/ghi chú/avatar/
 lịch. Dữ liệu cũ của tính năng đã bỏ được bỏ qua an toàn, không xoá
@@ -35,14 +38,14 @@ hình, cửa sổ riêng/PiP.
 JDK 17 tại `~/jdk`, Android SDK `~/Android/Sdk` (build-tools 35.0.0,
 platform android-34): `cd src && ./build.sh`. Keystore CN=Le Ha ở
 `../signing/` không bao giờ vào source zip. APK ở
-`../delivery/MuseLEHA-1.9.0.apk`.
+`../delivery/MuseLEHA-1.9.5.apk`.
 
-Package `com.leha.museleha`, versionName 1.9.0, versionCode 27,
+Package `com.leha.museleha`, versionName 1.9.5, versionCode 32,
 minSdk 26, targetSdk 34. by Le Ha
 
-**Xoá tài khoản**: nhấn giữ tab tài khoản hoặc Menu Quản lý > Quản lý
+**Xoá tài khoản**: nhấn giữ tab tài khoản hoặc Menu Tài khoản > Quản lý
 tài khoản > biểu tượng thùng rác để xoá hẳn tài khoản (đăng nhập/hồ
-sơ/lịch của ô đó bị xoá, ô trống được +Thêm dùng lại; xoá tài khoản
+sơ/lịch của ô đó bị xoá, ô trống được Thêm tài khoản dùng lại; xoá tài khoản
 cuối cùng giữ 1 ô trống mới).
 
 **1.8.16 chuyên Muse**: bỏ hẳn app khác (Gemini/Meta AI/ChatGPT),

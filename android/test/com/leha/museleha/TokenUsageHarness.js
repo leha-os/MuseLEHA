@@ -44,5 +44,98 @@ check('embedded remainingPercent fraction',
   run('chat', { scripts: [{ textContent: '"remainingPercent":0.42' }] }), 42);
 check('dialog portal',
   run('chat page', { dialogs: [{ innerText: 'Usage\nPower plan\n40% used\nWeekly limit resets on Jan 2\nAdditional tokens\n5% used' }] }), 60);
-console.log(`TokenUsageHarness ${pass}/${pass + fail} PASS`);
-process.exit(fail ? 1 : 0);
+
+// ---- FETCH_SCRIPT (1.9.5 background subscription fetch) ----
+const FETCH = extract('FETCH_SCRIPT');
+function runFetch(scenario) {
+  const store = Object.assign({}, scenario.store || {});
+  global.window = {};
+  global.location = { hostname: 'muse.ai', pathname: '/chat/abc',
+    href: 'https://muse.ai/chat/abc' };
+  global.localStorage = {
+    getItem: k => (k in store ? store[k] : null),
+    setItem: (k, v) => { store[k] = String(v); },
+    removeItem: k => { delete store[k]; },
+    length: 0, key: () => null,
+  };
+  global.document = {
+    body: { innerText: '' },
+    querySelectorAll: sel => sel.includes('script')
+      ? (scenario.scripts || []).map(src => ({ src }))
+      : (scenario.links || []).map(href => ({ href })),
+    getElementById: () => scenario.nextData
+      ? { textContent: JSON.stringify(scenario.nextData) } : null,
+  };
+  global.performance = { getEntriesByType: () => scenario.resources || [] };
+  const calls = [];
+  global.fetch = async (url, opts = {}) => {
+    calls.push({ url: String(url), opts });
+    const r = scenario.respond(String(url), opts);
+    return { ok: r.status >= 200 && r.status < 300, status: r.status,
+      text: async () => r.body || '' };
+  };
+  return Promise.resolve(eval(FETCH)).then(pct => ({ pct, calls, store }));
+}
+const ID1 = 'a'.repeat(48), ID2 = 'b'.repeat(48);
+(async () => {
+  // Stale cached id: POST 200 HTML (no percentUsed) must rediscover,
+  // not return final -1 (the pre-1.9.5 bug). Chunk uses
+  // createServerReference with ')' in args before the action name.
+  let r = await runFetch({
+    store: { 'museleha.subscriptionActionId': ID1 },
+    scripts: ['https://muse.ai/_next/static/chunks/main-1.js'],
+    respond: (url, opts) => {
+      if (opts.method === 'POST') {
+        return opts.headers['Next-Action'] === ID2
+          ? { status: 200, body: '1:{"percentUsed":37}' }
+          : { status: 200, body: '<html>chat</html>' };
+      }
+      if (url.endsWith('main-1.js')) return { status: 200, body:
+        'x=createServerReference("' + ID2 + '",callServer,void 0,'
+        + 'findSourceMapURL,"fetchSubscriptionAction")' };
+      return { status: 404, body: '' };
+    },
+  });
+  check('fetch stale cache rediscovers', r.pct, 63);
+  check('fetch caches new id',
+    r.store['museleha.subscriptionActionId'], ID2);
+  check('fetch posts to current route first',
+    r.calls.find(c => c.opts.method === 'POST').url, '/chat/abc');
+  check('fetch sends flight Accept header',
+    r.calls.find(c => c.opts.method === 'POST').opts.headers.Accept,
+    'text/x-component');
+
+  // Lazy Settings chunk only in _buildManifest: discovery must find it.
+  r = await runFetch({
+    scripts: ['https://muse.ai/_next/static/chunks/main-1.js'],
+    nextData: { buildId: 'BUILD9' },
+    respond: (url, opts) => {
+      if (opts.method === 'POST') return { status: 200,
+        body: '0:{"subscription":{"percentUsed":92}}' };
+      if (url.includes('_buildManifest')) return { status: 200, body:
+        'self.__BUILD_MANIFEST={"/":['
+        + '"static/chunks/settings-9.js"]} ' };
+      if (url.endsWith('settings-9.js')) return { status: 200, body:
+        'createServerReference("' + ID1 + '",s,void 0,f,'
+        + '"fetchSubscriptionAction")' };
+      if (url === '/') return { status: 200, body: '<html></html>' };
+      return { status: 404, body: '' };
+    },
+  });
+  check('fetch build-manifest discovery', r.pct, 8);
+
+  // No action anywhere: same-origin REST fallback, remainingPercent.
+  r = await runFetch({
+    respond: url => url === '/api/subscription'
+      ? { status: 200, body: '{"remainingPercent":42}' }
+      : { status: 404, body: '' },
+  });
+  check('fetch REST fallback', r.pct, 42);
+
+  // Nothing readable: honest -1, never a guessed number.
+  r = await runFetch({ respond: () => ({ status: 404, body: '' }) });
+  check('fetch unknown -> -1', r.pct, -1);
+
+  console.log(`TokenUsageHarness total ${pass}/${pass + fail} PASS`);
+  process.exit(fail ? 1 : 0);
+})();

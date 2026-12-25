@@ -32,10 +32,16 @@ function run(cmd, args, opts) {
   execFileSync(cmd, args, { cwd: ROOT, stdio: 'inherit', ...opts });
 }
 
-function runBuilder(args, env) {
-  run(process.execPath,
-    [path.join(ROOT, 'node_modules', 'electron-builder', 'out', 'cli', 'cli.js'), ...args],
-    { env });
+function runBuilder(args, opts) {
+  // Invoke electron-builder's JS entry point with the current Node.
+  // Spawning node_modules/.bin/electron-builder.cmd via execFileSync
+  // fails on Windows runners (Node refuses .cmd/.bat without a shell:
+  // spawn EINVAL), which killed the CI portable/Setup build.
+  const cli = path.join(ROOT, 'node_modules', 'electron-builder', 'cli.js');
+  if (!fs.existsSync(cli)) {
+    throw new Error('electron-builder not installed: run npm ci in desktop/');
+  }
+  run(process.execPath, [cli, ...args], opts);
 }
 
 function brandExe(exePath) {
@@ -79,12 +85,11 @@ function report(file) {
 function main() {
   fs.rmSync(DIST, { recursive: true, force: true });
   const env = { ...process.env, CSC_IDENTITY_AUTO_DISCOVERY: 'false' };
-  delete env.ELECTRON_BUILDER_ALLOW_UNRESOLVED_DEPENDENCIES;
   if (process.platform === 'win32') {
-    runBuilder(['--win', 'nsis', 'zip', '--x64', '--publish', 'never'], env);
+    runBuilder(['--win', 'nsis', 'zip', '--x64', '--publish', 'never'], { env });
   } else {
     runBuilder(['--win', 'zip', '--x64', '--publish', 'never',
-      '-c.win.signAndEditExecutable=false'], env);
+      '-c.win.signAndEditExecutable=false'], { env });
     brandExe(path.join(UNPACKED, 'MuseLEHA.exe'));
     // Portable zip with a top-level folder, rebuilt after branding.
     const folder = `MuseLEHA-${VERSION}-win64`;

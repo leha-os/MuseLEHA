@@ -36,8 +36,8 @@ import java.util.function.Consumer;
  * XML. Tokens: light bg #F5F6FA / dark bg #0F1117, card radius 23, button
  * and input radius 14, pill 999, soft elevation, no hard grey borders.
  * Every action is a vector icon + Vietnamese label; text-only buttons and
- * glyph buttons are not part of this system. Font: Plus Jakarta Sans
- * (bundled, OFL) with system fallback if loading ever fails.
+ * glyph buttons are not part of this system. Font: Inter Regular/SemiBold/Bold (bundled unmodified, SIL OFL 1.1,
+ * full Vietnamese diacritics) with system fallback if loading fails.
  */
 public final class Ui {
     private Ui() {}
@@ -206,22 +206,35 @@ public final class Ui {
     // ---------- font ----------
     private static Typeface fontRegular;
     private static Typeface fontSemibold;
+    private static Typeface fontBold;
     private static boolean fontTried;
 
-    public static Typeface font(Context ctx, boolean semibold) {
-        if (!fontTried) {
-            fontTried = true;
-            try {
-                fontRegular = ctx.getResources().getFont(R.font.plus_jakarta_regular);
-                fontSemibold = ctx.getResources().getFont(R.font.plus_jakarta_semibold);
-            } catch (Exception ignored) {
-                fontRegular = null;
-                fontSemibold = null;
-            }
+    private static void loadFonts(Context ctx) {
+        if (fontTried) return;
+        fontTried = true;
+        try {
+            fontRegular = ctx.getResources().getFont(R.font.inter_regular);
+            fontSemibold = ctx.getResources().getFont(R.font.inter_semibold);
+            fontBold = ctx.getResources().getFont(R.font.inter_bold);
+        } catch (Exception ignored) {
+            fontRegular = null;
+            fontSemibold = null;
+            fontBold = null;
         }
+    }
+
+    /** Inter Regular (false) / SemiBold (true: headings, row titles). */
+    public static Typeface font(Context ctx, boolean semibold) {
+        loadFonts(ctx);
         Typeface f = semibold ? fontSemibold : fontRegular;
         if (f != null) return f;
         return semibold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT;
+    }
+
+    /** Inter Bold: Muse account names, token badge, key numbers. */
+    public static Typeface fontBold(Context ctx) {
+        loadFonts(ctx);
+        return fontBold != null ? fontBold : Typeface.DEFAULT_BOLD;
     }
 
     // ---------- shapes ----------

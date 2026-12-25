@@ -75,3 +75,46 @@ test('background fetch uses the Usage subscription action, no navigation', () =>
   assert.ok(TokenUsage.FETCH_SCRIPT.includes('Next-Action'));
   assert.ok(!/location\s*=|location\.href\s*=|\.reload\(/.test(TokenUsage.FETCH_SCRIPT));
 });
+
+test('flight response parsing variants (1.9.5)', () => {
+  assert.strictEqual(TokenUsage.parseFlight('1:{"percentUsed":21,"tier":"FREE"}'), 79);
+  assert.strictEqual(TokenUsage.parseFlight('{"percent_used":40}'), 60);
+  assert.strictEqual(TokenUsage.parseFlight('{"usagePercent":10}'), 90);
+  assert.strictEqual(TokenUsage.parseFlight('{"percentRemaining":55}'), 55);
+  assert.strictEqual(TokenUsage.parseFlight('\\"percentUsed\\":30'), 70);
+  // Additional/top-up meter never wins over weekly.
+  assert.strictEqual(TokenUsage.parseFlight(
+    '{"additional":{"percentUsed":0},"weekly":{"percentUsed":40}}'), 60);
+  assert.strictEqual(TokenUsage.parseFlight('{"weekly":{"percentUsed":40},' +
+    '"additional":{"percentUsed":0}}'), 60);
+  assert.strictEqual(TokenUsage.parseFlight('no usage here'), -1);
+  assert.strictEqual(TokenUsage.parseFlight(''), -1);
+});
+
+test('action id discovery variants (1.9.5)', () => {
+  const id = 'a'.repeat(40);
+  assert.strictEqual(TokenUsage.actionIdIn(
+    `createServerReference("${id}",callServer,void 0,findSourceMapURL,"fetchSubscriptionAction")`), id);
+  assert.strictEqual(TokenUsage.actionIdIn(
+    `createServerReference('${id}', x, 'fetchSubscriptionAction')`), id);
+  assert.strictEqual(TokenUsage.actionIdIn(
+    `"fetchSubscriptionAction":"${id}"`), id);
+  assert.strictEqual(TokenUsage.actionIdIn(
+    `var x={name:"fetchSubscriptionAction",id:"${id}"}`), id);
+  assert.strictEqual(TokenUsage.actionIdIn('createServerReference("' + id +
+    '",callServer,"otherAction")'), null);
+  assert.strictEqual(TokenUsage.actionIdIn('nothing'), null);
+});
+
+test('fetch script: lazy-chunk discovery + rediscovery (1.9.5)', () => {
+  const src = TokenUsage.FETCH_SCRIPT;
+  // Settings chunk is lazy: follow runtime/manifest chunk refs.
+  assert.ok(src.includes('_buildManifest'));
+  assert.ok(src.includes('chunks/'));
+  // Route-scoped POST: current route first, then "/".
+  assert.ok(src.includes('location.pathname'));
+  // Any cached-id failure rediscovers (not only 400/404/409).
+  assert.ok(!src.includes('[400,404,409]'));
+  assert.ok(src.includes("removeItem('museleha.subscriptionActionId')"));
+  assert.ok(!/location\s*=|\.reload\(/.test(src));
+});
