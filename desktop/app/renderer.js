@@ -44,61 +44,72 @@ const icon = (name) =>
    identical in the header, empty state, avatars, About and app icon. */
 const LOGO_MARK = '<img class="logo-mark" src="logo.png" alt="">';
 const ASTERISK = LOGO_MARK;
+function tokenPairOf(a) {
+  return {
+    weekly: a.tokenPercent == null ? -1 : Number(a.tokenPercent),
+    additional: a.tokenAdditionalPercent == null
+      ? -1 : Number(a.tokenAdditionalPercent),
+  };
+}
 function tokenTitle(a) {
-  const pct = (a.tokenPercent == null ? -1 : Number(a.tokenPercent));
-  if (pct < 0) {
+  const pair = tokenPairOf(a);
+  if (pair.weekly < 0 && pair.additional < 0) {
     const diag = tokenDiagText(a.slot);
-    return 'Token còn lại: ' + (diag || 'đang tự đọc nền…') +
+    return 'Token còn lại: ' + (diag || 'đang tự đọc nhẹ…') +
       ' (chuột phải tài khoản → Làm mới % token)';
   }
   const when = a.tokenAt ? ' · cập nhật ' + fmtTime(a.tokenAt) : '';
-  return 'Token còn lại: ' + TokenUsage.label(pct) + when;
+  return 'Token tuần còn ' + TokenUsage.label(pair.weekly) +
+    ' · Token bổ sung còn ' + TokenUsage.label(pair.additional) + when;
 }
 function avatarHtml(a, id) {
-  const pct = (a.tokenPercent == null ? -1 : Number(a.tokenPercent));
-  const lvl = TokenUsage.level(pct);
-  const ringPct = pct < 0 ? 0 : pct;
-  const stale = pct >= 0 && a.tokenAt && Date.now() - a.tokenAt > 6 * 3600 * 1000;
+  const pair = tokenPairOf(a);
+  const lvl = TokenUsage.level(pair.weekly);
+  const addLvl = TokenUsage.level(pair.additional);
+  const ringPct = pair.weekly < 0 ? 0 : pair.weekly;
+  const stale = (pair.weekly >= 0 || pair.additional >= 0) && a.tokenAt &&
+    Date.now() - a.tokenAt > 6 * 3600 * 1000;
+  const st = stale ? ' stale' : '';
+  // Two badges: weekly bottom-right (ring colour follows it),
+  // additional top-right with a "+" prefix so the two meters are
+  // never confused. Both always rendered ("--" when unknown).
   return `<span class="avatar" ${id ? `id="${id}"` : ''} ` +
     `style="--ring-color:${esc(a.color)};--token-pct:${ringPct}" ` +
     `title="${esc(tokenTitle(a))}">${LOGO_MARK}` +
-    `<span class="token-ring ${lvl}${stale ? ' stale' : ''}" aria-hidden="true"></span>` +
-    `<span class="token-badge ${lvl}${stale ? ' stale' : ''}">${TokenUsage.label(pct)}</span>` +
+    `<span class="token-ring ${lvl}${st}" aria-hidden="true"></span>` +
+    `<span class="token-badge weekly ${lvl}${st}">${TokenUsage.label(pair.weekly)}</span>` +
+    `<span class="token-badge additional ${addLvl}${st}">+${TokenUsage.label(pair.additional)}</span>` +
     `${a.warm ? '<span class="dot"></span>' : ''}</span>`;
 }
-/* Remaining-token badge+ring. muse.ai shows usage only in
-   Settings -> General -> Usage ("Free plan - X% used"), so the
-   percent is read in the background by TokenUsage.FETCH_SCRIPT
-   (the Usage dialog's own subscription action, run inside the
-   signed-in page: no navigation, no reload, no Settings open),
-   with the DOM scan as fallback. 1.9.5 restores AUTOMATIC reads
-   (1.9.4 made it manual-only and the badge stayed "--"): a
-   throttled, debounced scan runs when an account opens, is
-   switched to, or its page finishes loading. There is no polling
-   interval and no page reload; failures back off per account.
-   Last known value is cached per account (persisted via
-   updateAccount) and shown with its update time; unknown "--".
-   Manual fallback stays: right-click account -> Làm mới % token
-   / Mở Usage. */
-const TOKEN_FRESH_MS = 4 * 60 * 1000;   // cached % younger than this: skip
-const TOKEN_FAIL_GAP_MS = 45 * 1000;    // min gap after a failed auto read
-const tokenAttempts = new Map();        // slot -> {at, ok, fails}
-const tokenTimers = new Map();          // slot -> debounce timer
+/* Remaining-token badges + ring (weekly + additional).
+   LIGHT automatic read only: one attempt when an account opens,
+   is switched to, or its page finishes loading -- embedded
+   payload / cached subscription action / already-loaded settings
+   chunk / light DOM (see token-usage.js). No deep chunk scan, no
+   retry timers, no polling interval, no page reload/navigation.
+   A failed attempt stops; only a later open/switch/load-finish
+   after the fail gap tries again. Last known pair is cached per
+   account (persisted via updateAccount); unknown stays "--".
+   Manual fallback: right-click account -> Làm mới % token /
+   Mở Usage. */
+const TOKEN_FRESH_MS = 4 * 60 * 1000;   // cached pair younger: skip auto
+const TOKEN_FAIL_GAP_MS = 60 * 1000;    // min gap before a new trigger retries
+const tokenAttempts = new Map();        // slot -> {at, ok}
+const tokenTimers = new Map();          // slot -> debounce timer (one shot)
 const tokenDiags = new Map();           // slot -> last fetch diagnostics
-const TOKEN_RETRY_MS = [20000, 60000, 180000]; // bounded, then stop
 function tokenDiagText(slot) {
   const d = tokenDiags.get(Number(slot));
   if (!d) return '';
   if (d.ok) return 'nguồn: ' + (d.source || 'nền') +
-    (d.scanned ? ' · quét ' + d.scanned + ' chunk' : '');
+    (d.scanned ? ' · kiểm ' + d.scanned + ' chunk đã tải' : '');
   let t = d.reason || 'chưa đọc được';
-  if (d.scanned) t += ' · quét ' + d.scanned + ' chunk';
+  if (d.scanned) t += ' · kiểm ' + d.scanned + ' chunk đã tải';
   if (d.statuses && d.statuses.length) {
     t += ' · HTTP ' + d.statuses.slice(-4).join(',');
   }
   return t;
 }
-let tokenScanChain = Promise.resolve(); // scans run one at a time, queued
+let tokenScanChain = Promise.resolve(); // attempts run one at a time, queued
 function scanTokenUsage(onlySlot, force) {
   const run = () => scanTokenUsageNow(onlySlot, force);
   const result = tokenScanChain.then(run, run);
@@ -112,65 +123,60 @@ async function scanTokenUsageNow(onlySlot, force) {
     if (!a.created || (onlySlot && a.slot !== onlySlot)) continue;
     if (!force && a.tokenPercent >= 0 && a.tokenAt &&
         Date.now() - a.tokenAt < TOKEN_FRESH_MS) continue;
+    // Active tab only: the light read never walks every tab.
     const ts = tabsOf(a.slot);
-    // Active tab first, then the rest (a background tab may be the
-    // one with Settings open); up to 3 tabs, stop at first hit.
-    const ordered = [...ts.tabs].sort((x, y) =>
-      (y.id === ts.activeId) - (x.id === ts.activeId));
-    let attempted = false;
-    for (const tab of ordered.slice(0, 3)) {
-      const wv = webviews.get(a.slot + ':' + tab.id);
-      if (!wv || !wv.executeJavaScript) continue;
-      try { if (wv.isLoading && wv.isLoading()) continue; } catch (_) {}
+    const tab = ts.tabs.find((t) => t.id === ts.activeId) || ts.tabs[0];
+    const wv = tab && webviews.get(a.slot + ':' + tab.id);
+    if (!wv || !wv.executeJavaScript) continue;
+    try { if (wv.isLoading && wv.isLoading()) continue; } catch (_) {}
+    try {
+      const url = wv.getURL ? wv.getURL() : '';
+      if (url && !/^https:\/\/(?:[^/]+\.)?muse\.ai(?:\/|$)/i.test(url)) continue;
+    } catch (_) {}
+    let pair = { weekly: -1, additional: -1 };
+    try {
+      pair = TokenUsage.normalizePair(
+        await wv.executeJavaScript(TokenUsage.FETCH_SCRIPT));
       try {
-        const url = wv.getURL ? wv.getURL() : '';
-        if (url && !/^https:\/\/(?:[^/]+\.)?muse\.ai(?:\/|$)/i.test(url)) continue;
+        const diagJson = await wv.executeJavaScript(TokenUsage.DIAG_SCRIPT);
+        if (diagJson) tokenDiags.set(a.slot, JSON.parse(diagJson));
       } catch (_) {}
-      attempted = true;
-      try {
-        let pct = await wv.executeJavaScript(TokenUsage.FETCH_SCRIPT);
-        try {
-          const diagJson = await wv.executeJavaScript(TokenUsage.DIAG_SCRIPT);
-          if (diagJson) tokenDiags.set(a.slot, JSON.parse(diagJson));
-        } catch (_) {}
-        if (pct == null || Number(pct) < 0) {
-          pct = await wv.executeJavaScript(TokenUsage.SCRIPT);
-          if (pct != null && Number(pct) >= 0) {
+      if (pair.weekly < 0 || pair.additional < 0) {
+        // Light DOM fills whichever meter the fetch missed (e.g.
+        // the Usage dialog is open right now).
+        const dom = TokenUsage.normalizePair(
+          await wv.executeJavaScript(TokenUsage.SCRIPT));
+        TokenUsage.mergePair(pair, dom);
+        if ((dom.weekly >= 0 || dom.additional >= 0) &&
+            pair.weekly >= 0) {
+          const d = tokenDiags.get(a.slot);
+          if (!d || !d.ok) {
             tokenDiags.set(a.slot, { ok: true, source: 'Usage trên trang' });
           }
         }
-        if (pct != null && Number(pct) >= 0) {
-          found[a.slot] = Math.round(Number(pct));
-          a.tokenPercent = found[a.slot];
-          a.tokenAt = Date.now();
-          window.api.updateAccount(a.slot,
-            { tokenPercent: a.tokenPercent, tokenAt: a.tokenAt });
-          renderStrip();
-          break;
-        }
-      } catch (_) {}
-    }
-    if (attempted) {
-      const prev = tokenAttempts.get(a.slot);
-      const ok = found[a.slot] != null;
-      const fails = ok ? 0 : ((prev && prev.fails) || 0) + 1;
-      tokenAttempts.set(a.slot, { at: Date.now(), ok, fails });
-      // Bounded retry with backoff after a failed automatic read
-      // (previously one failure at load left "--" until the user
-      // switched accounts or reloaded). Stops after 3 retries;
-      // the next open/switch/load-finish re-arms it. No polling.
-      if (!ok && !force && fails <= TOKEN_RETRY_MS.length) {
-        clearTimeout(tokenTimers.get(a.slot));
-        tokenTimers.set(a.slot, setTimeout(() => {
-          tokenTimers.delete(a.slot);
-          scanTokenUsage(a.slot, false);
-        }, TOKEN_RETRY_MS[fails - 1]));
       }
+    } catch (_) {}
+    const ok = pair.weekly >= 0 || pair.additional >= 0;
+    tokenAttempts.set(a.slot, { at: Date.now(), ok });
+    if (ok) {
+      // Never erase a known meter with an unknown one.
+      if (pair.weekly >= 0) a.tokenPercent = pair.weekly;
+      if (pair.additional >= 0) a.tokenAdditionalPercent = pair.additional;
+      a.tokenAt = Date.now();
+      found[a.slot] = tokenPairOf(a);
+      window.api.updateAccount(a.slot, {
+        tokenPercent: a.tokenPercent,
+        tokenAdditionalPercent: a.tokenAdditionalPercent,
+        tokenAt: a.tokenAt,
+      });
+      renderStrip();
     }
+    // No retry scheduling here, ever: a failed light attempt is
+    // final until the next open/switch/load-finish trigger.
   }
   return found;
 }
-/* Automatic background read for one account, debounced and
+/* Automatic light read for one account, debounced (one shot) and
    throttled. Called on account open/switch and page load-finish
    only -- never on a timer loop, never reloading the page. */
 function scheduleTokenRefresh(slot, delayMs) {
@@ -182,9 +188,6 @@ function scheduleTokenRefresh(slot, delayMs) {
       Date.now() - a.tokenAt < TOKEN_FRESH_MS) return;
   const last = tokenAttempts.get(slot);
   if (last && !last.ok && Date.now() - last.at < TOKEN_FAIL_GAP_MS) return;
-  if (last && !last.ok && last.fails > TOKEN_RETRY_MS.length) {
-    tokenAttempts.set(slot, { at: 0, ok: false, fails: 0 });
-  }
   clearTimeout(tokenTimers.get(slot));
   tokenTimers.set(slot, setTimeout(() => {
     tokenTimers.delete(slot);
@@ -201,7 +204,7 @@ async function refreshTokenUsage(slot, openUsage) {
     await new Promise((r) => setTimeout(r, 1600));
   }
   let found = await scanTokenUsage(slot, true);
-  if (found[slot] == null && openUsage) {
+  if (!found[slot] && openUsage) {
     const ts = tabsOf(slot);
     const wv = webviews.get(slot + ':' + ts.activeId);
     if (wv && wv.executeJavaScript) {
@@ -210,8 +213,10 @@ async function refreshTokenUsage(slot, openUsage) {
       found = await scanTokenUsage(slot, true);
     }
   }
-  if (found[slot] != null) {
-    toast('Token còn lại của ' + a.name + ': ' + found[slot] + '%');
+  if (found[slot]) {
+    toast('Token của ' + a.name + ': tuần còn ' +
+      TokenUsage.label(found[slot].weekly) + ' · bổ sung còn ' +
+      TokenUsage.label(found[slot].additional));
   } else if (openUsage) {
     toast('Chưa đọc được % token' +
       (tokenDiagText(slot) ? ' (' + tokenDiagText(slot) + ')' : '') +
@@ -1353,7 +1358,7 @@ function renderStrip() {
   const sig = JSON.stringify([state && state.activeSlot,
     activeApp, sidebarFilter,
     (state && state.accounts || []).map((a) =>
-      [a.slot,a.name,a.color,a.created,a.active,a.warm,a.tokenPercent,a.tokenAt]),
+      [a.slot,a.name,a.color,a.created,a.active,a.warm,a.tokenPercent,a.tokenAdditionalPercent,a.tokenAt]),
     (state && state.apps || []).map((a) =>
       [a.id,a.name,(a.accounts||[]).map((x)=>[x.id,x.name])])]);
   if (sig === stripSignature && $('#strip').childElementCount) {
@@ -2034,8 +2039,8 @@ function panelMenu(body, acc) {
   // in the toolbar; add-account lives here and in the right-click
   // menus since its chrome button was removed).
   const tokenSub = acc
-    ? 'Còn ' + TokenUsage.label(
-        acc.tokenPercent == null ? -1 : Number(acc.tokenPercent)) +
+    ? 'Tuần ' + TokenUsage.label(tokenPairOf(acc).weekly) +
+      ' · Bổ sung ' + TokenUsage.label(tokenPairOf(acc).additional) +
       (tokenDiagText(acc.slot) ? ' · ' + tokenDiagText(acc.slot) : '')
     : '';
   body.innerHTML = `
@@ -2664,7 +2669,7 @@ function panelSettings(body, acc) {
     <div class="group">
       <div class="group-title">Giao diện</div>
       <div class="row-item"><span class="grow">Chủ đề</span></div>
-      <div class="segmented">${seg('themeName', 'mono', 'Mono', s.themeName || 'mono')}${seg('themeName', 'warm', 'Warm', s.themeName || 'mono')}${seg('themeName', 'midnight', 'Midnight', s.themeName || 'mono')}</div>
+      <div class="segmented">${seg('themeName', 'default', 'Mặc định', s.themeName || 'default')}${seg('themeName', 'mono', 'Mono', s.themeName || 'default')}${seg('themeName', 'warm', 'Warm', s.themeName || 'default')}${seg('themeName', 'midnight', 'Midnight', s.themeName || 'default')}</div>
       <div class="row-item"><span class="grow">Chế độ sáng/tối</span></div>
       <div class="segmented">${seg('theme', 'light', 'Sáng', s.theme || 'system')}${seg('theme', 'dark', 'Tối', s.theme || 'system')}${seg('theme', 'system', 'Hệ thống', s.theme || 'system')}</div>
       <div class="row-item"><span class="grow">Ngôn ngữ</span></div>
@@ -3030,14 +3035,16 @@ function renderPanel() {
 function applyAppearance() {
   const s = (state && state.settings) || {};
   const theme = ['light', 'dark', 'system'].includes(s.theme) ? s.theme : 'system';
-  const themeName = ['mono', 'warm', 'midnight'].includes(s.themeName)
-    ? s.themeName : 'mono';
+  // Default palette = unified Android tokens (teal accent);
+  // Mono/Warm/Midnight remain selectable, stored choices kept.
+  const themeName = ['default', 'mono', 'warm', 'midnight'].includes(s.themeName)
+    ? s.themeName : 'default';
   const dark = theme === 'dark' ||
     (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   document.documentElement.dataset.themePref = theme;
   document.documentElement.dataset.themeName = themeName;
-  const themeNameLabel = { mono: 'Mono', warm: 'Warm', midnight: 'Midnight' }[themeName];
+  const themeNameLabel = { default: 'Mặc định', mono: 'Mono', warm: 'Warm', midnight: 'Midnight' }[themeName];
   const tl = $('#theme-label');
   if (tl) tl.textContent = theme === 'dark' ? 'Tối' : theme === 'light' ? 'Sáng' : 'Hệ thống';
   const themeBtn = $('#btn-theme');

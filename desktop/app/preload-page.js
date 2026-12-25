@@ -140,7 +140,8 @@ try {
 // the shell's scanner; it makes no requests of its own.
 // 1.9.4: token observer REMOVED. Wrapping fetch/XHR and cloning
 // /api/ responses (incl. streaming chat) interfered with the page
-// and looked like constant reloading. 1.9.5: token % is read in
-// the background by the shell via FETCH_SCRIPT (throttled, on
-// account open/switch/load-finish) -- no observer, no polling,
+// and looked like constant reloading. Token % (weekly +
+// additional badges) is read by the shell via the LIGHT
+// FETCH_SCRIPT on account open/switch/load-finish only --
+// no observer, no deep chunk scan, no retry, no polling,
 // no navigation or reload.

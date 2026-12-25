@@ -1,36 +1,36 @@
 'use strict';
 /* Copyright 2026 Le Ha. SPDX-License-Identifier: Apache-2.0 */
 /**
- * Remaining-token percent reader (option 1 badge + option 2 ring).
+ * Remaining-token percent reader: TWO meters, light automatic read.
  *
- * Where the number actually lives on muse.ai (verified against the
- * documented UI, 2026-12-23): there is no standalone /usage page and
- * the chat chrome shows no percent. Usage is only inside the
- * Settings dialog: Settings -> General -> Usage, rendered as two
- * meters, e.g. "Free plan - 21% used / Weekly limit resets on ..."
- * and "Additional tokens - 0% used (31B tokens left)". The badge
- * tracks the weekly plan meter, never the additional-tokens meter.
+ * muse.ai Settings -> General -> Usage shows two meters, e.g.
+ * "Free plan - 21% used / Weekly limit resets on ..." and
+ * "Additional tokens - 0% used (31B tokens left)". Both are read
+ * and shown as two badges: weekly (tokenPercent, ring colour) and
+ * additional (tokenAdditionalPercent, "+" badge). Unknown stays
+ * unknown (-1 -> "--"); values are never invented or merged.
  *
- * So a passive scan of header/nav (the 1.8.13 approach) almost never
- * sees a number and the badge stayed "--". Reads, in order:
- *  1. BACKGROUND FETCH (FETCH_SCRIPT, 1.9.5): the shell runs it
- *     automatically, throttled, when an account opens / is switched
- *     to / finishes loading. It calls the same subscription server
- *     action the Usage dialog calls, inside the signed-in page:
- *     no navigation, no reload, no Settings open, no polling loop.
- *     (1.9.4 regressed this to manual-only, so the badge stayed
- *     "--" until the user right-clicked; the fetch/XHR observer
- *     from 1.8.16 stays removed because cloning page responses
- *     interfered with streaming chat.)
- *  2. DOM: dialog/menu/chrome text plus usage-labelled text nodes
- *     (covers the Settings dialog whenever it is open), progress
- *     bars near usage text, and usage-like web-storage keys.
- *  3. Manual fallback in the shell UI: right-click an account ->
- *     "Làm mới % token" rescans, and "Mở Usage" opens
- *     Settings -> General -> Usage in that account's tab
- *     (OPEN_USAGE_SCRIPT) and rescans. Unknown stays unknown
- *     (-1 -> "--" badge); the last known value is cached per
- *     account by the shell and shown with its update time.
+ * LIGHT automatic read only (post-1.9.6 direction): no deep chunk
+ * scan, no HTML/RSC seeding fetches, no /api probing, no retry
+ * timers, no polling, no page reload/navigation. One automatic
+ * attempt, triggered by account open/switch/page load-finish,
+ * does at most:
+ *  1. Parse payloads already embedded in the page
+ *     (__NEXT_DATA__ / RSC flight) -- zero network.
+ *  2. One POST to the Usage dialog's own subscription action
+ *     (fetchSubscriptionAction) when its id is already cached
+ *     from an earlier successful read.
+ *  3. If no cached id: check at most 6 already-loaded
+ *     settings/subscription/usage chunks (browser cache) for the
+ *     action id, then one POST per candidate (max 2).
+ *  4. Light DOM read of dialog/menu/header/nav text only
+ *     (covers the Usage dialog whenever it is open).
+ * A failed attempt simply stops; the next open/switch/load-finish
+ * (after a short fail gap) may try again. Manual fallback stays:
+ * right-click account -> "Làm mới % token" / "Mở Usage" (opens
+ * Settings -> General -> Usage, which also loads the settings
+ * chunk so the action id can be cached for later light reads).
+ * The last known pair is cached per account by the shell.
  */
 (function (root, factory) {
   const api = factory();
@@ -45,18 +45,18 @@
     return parseFloat(String(s).replace(',', '.'));
   }
   /**
-   * Remaining percent from UI text, or -1. Weekly/plan meter wins;
-   * an "Additional tokens" meter alone is not the weekly allowance
-   * and returns -1 rather than a misleading badge.
+   * Remaining percents from UI text: {weekly, additional}, -1 when
+   * a meter is absent. The nearest meter label before each match
+   * decides which badge it belongs to, so the additional meter is
+   * never mistaken for weekly (and vice versa).
    */
-  function parseText(text) {
+  function parseTextPair(text) {
     const s = String(text || '').replace(/\s+/g, ' ');
+    const out = { weekly: -1, additional: -1 };
     if (!s || s.indexOf('%') < 0 && !/tokens?\s*(left|remaining)/i.test(s)) {
-      // Ratio form has no % either; fall through only for it.
-      if (!/[\d.,]+\s*(?:\/|of|trên)\s*[\d.,]+\s*(tokens?|credits?)/i.test(s)) return -1;
+      if (!/[\d.,]+\s*(?:\/|of|trên)\s*[\d.,]+\s*(tokens?|credits?)/i.test(s)) return out;
     }
     const patterns = [
-      // [regex, kind, groupIndexOfNumber]
       [/(\d{1,3}(?:[.,]\d+)?)\s*%\s*(?:used|đã dùng|đã sử dụng)/gi, 'used', 1],
       [/(?:used|đã dùng|đã sử dụng)\D{0,20}?(\d{1,3}(?:[.,]\d+)?)\s*%/gi, 'used', 1],
       [/(\d{1,3}(?:[.,]\d+)?)\s*%\s*(?:of|trên|của)\s+[^.]{0,48}?(?:limit|allowance|quota|giới hạn|hạn mức)/gi, 'used', 1],
@@ -65,7 +65,7 @@
       [/(?:remaining|left|còn lại|còn)\D{0,20}?(\d{1,3}(?:[.,]\d+)?)\s*%/gi, 'remaining', 1],
       [/([\d.,]+)\s*(?:\/|of|trên)\s*([\d.,]+)\s*(?:tokens?|credits?|lượt|tin nhắn)/gi, 'ratio', 0],
     ];
-    let best = null;
+    let bestWeekly = null, bestAdditional = null;
     for (const [re, kind, gi] of patterns) {
       let m;
       while ((m = re.exec(s)) !== null) {
@@ -82,12 +82,8 @@
         }
         if (pct < 0) continue;
         const before = s.slice(Math.max(0, m.index - 90), m.index + m[0].length);
-        // The nearest meter label wins: in "Free plan - 21% used ...
-        // Additional tokens - 0% used" the second match belongs to
-        // the additional meter even though "weekly" is still within
-        // the look-back window.
-        const lastIdx = (re) => {
-          let idx = -1, mm; const g = new RegExp(re.source, 'gi');
+        const lastIdx = (re2) => {
+          let idx = -1, mm; const g = new RegExp(re2.source, 'gi');
           while ((mm = g.exec(before)) !== null) idx = mm.index;
           return idx;
         };
@@ -95,38 +91,49 @@
         const weekIdx = Math.max(
           lastIdx(/weekly|giới hạn hàng tuần|hàng tuần/),
           lastIdx(/\b(free|power|maximum)\s+plan\b|gói\s+(miễn phí|power|maximum)/));
-        let score = 0;
-        if (addIdx > weekIdx && addIdx >= 0) score -= 6;
-        else {
-          if (weekIdx >= 0) score += 4;
-          if (/usage|sử dụng|allowance|quota|hạn mức/i.test(before)) score += 1;
+        if (addIdx > weekIdx && addIdx >= 0) {
+          if (!bestAdditional) bestAdditional = { pct, score: 4 };
+          continue;
         }
-        if (!best || score > best.score) best = { pct, score };
+        let score = 0;
+        if (weekIdx >= 0) score += 4;
+        if (/usage|sử dụng|allowance|quota|hạn mức/i.test(before)) score += 1;
+        if (!bestWeekly || score > bestWeekly.score) bestWeekly = { pct, score };
       }
     }
-    if (!best || best.score < -2) return -1;
-    return best.pct;
+    if (bestWeekly && bestWeekly.score > -2) out.weekly = bestWeekly.pct;
+    if (bestAdditional) out.additional = bestAdditional.pct;
+    return out;
   }
+  function parseText(text) { return parseTextPair(text).weekly; }
   /**
-   * Remaining percent from a usage/subscription JSON payload the
-   * page itself loaded, or -1. Only usage-context fields count;
-   * "additional/top-up" meters are skipped in favour of weekly.
+   * Remaining percents from a usage/subscription JSON payload the
+   * page itself loaded: {weekly, additional}. Only usage-context
+   * fields count; additional/top-up context feeds the additional
+   * badge, everything else usage-like feeds weekly.
    */
-  function parseObject(rootObj) {
-    let best = null;
+  function parseObjectPair(rootObj) {
+    const out = { weekly: -1, additional: -1 };
+    let bestWeekly = null, bestAdditional = null;
     const consider = (pct, ctx) => {
       if (pct == null || pct < 0) return;
+      if (/additional|top.?up|bonus|extra/i.test(ctx)) {
+        if (!bestAdditional) bestAdditional = { pct: clamp(pct), score: 4 };
+        return;
+      }
       let score = 0;
       if (/weekly/i.test(ctx)) score += 4;
       if (/subscription|allowance|quota|plan/i.test(ctx)) score += 2;
-      if (/additional|top.?up|bonus|extra/i.test(ctx)) score -= 6;
-      if (!best || score > best.score) best = { pct: clamp(pct), score };
+      if (!bestWeekly || score > bestWeekly.score) {
+        bestWeekly = { pct: clamp(pct), score };
+      }
     };
     const asPct = (v) => {
       const n = Number(v);
       if (!Number.isFinite(n) || n < 0) return -1;
       return n <= 1 ? n * 100 : (n <= 100 ? n : -1);
     };
+    const CTX = /usage|weekly|allowance|quota|subscription|token|limit|plan|additional|top.?up/i;
     const walk = (o, ctx, depth) => {
       if (!o || depth > 8 || typeof o !== 'object') return;
       const keys = Object.keys(o);
@@ -137,26 +144,27 @@
         if (typeof v === 'number' && Number.isFinite(v)) {
           const usedKey = /(percent|percentage|pct)[_-]?(used|usage|utili[sz]ation)|^(used|usage|utili[sz]ation)[_-]?(percent|percentage|pct)$|usage[_-]?percent/i.test(key);
           const remKey = /(percent|percentage|pct)[_-]?(remaining|left)|^(remaining|left)[_-]?(percent|percentage|pct)$/i.test(key);
-          const usageCtx = /usage|weekly|allowance|quota|subscription|token|limit|plan/i.test(kctx);
-          if (usedKey && usageCtx) { const p = asPct(v); if (p >= 0) consider(100 - p, kctx); }
-          else if (remKey && usageCtx) { const p = asPct(v); if (p >= 0) consider(p, kctx); }
+          if (usedKey && CTX.test(kctx)) { const p = asPct(v); if (p >= 0) consider(100 - p, kctx); }
+          else if (remKey && CTX.test(kctx)) { const p = asPct(v); if (p >= 0) consider(p, kctx); }
           if (/^(used|usage|consumed|spent)$/i.test(key)) used = v;
           if (/^(limit|total|allowance|quota|cap|maximum)$/i.test(key)) total = v;
-        } else if (typeof v === 'string' && /usage|weekly|allowance|quota/i.test(kctx)) {
-          const p = parseText(v);
-          if (p >= 0) consider(p, kctx);
+        } else if (typeof v === 'string' && CTX.test(kctx)) {
+          const pair = parseTextPair(v);
+          if (pair.weekly >= 0) consider(pair.weekly, kctx);
+          if (pair.additional >= 0) consider(pair.additional, kctx + ' additional');
         }
       }
-      if (used != null && total > 0 && used <= total &&
-          /usage|weekly|allowance|quota|subscription|token|limit|plan/i.test(ctx)) {
+      if (used != null && total > 0 && used <= total && CTX.test(ctx)) {
         consider(100 - used / total * 100, ctx);
       }
       for (const key of keys) walk(o[key], ctx + ' ' + key, depth + 1);
     };
     try { walk(rootObj, '', 0); } catch (e) { /* fall through */ }
-    if (!best || best.score < -2) return -1;
-    return best.pct;
+    if (bestWeekly && bestWeekly.score > -2) out.weekly = bestWeekly.pct;
+    if (bestAdditional) out.additional = bestAdditional.pct;
+    return out;
   }
+  function parseObject(rootObj) { return parseObjectPair(rootObj).weekly; }
   function level(pct) {
     if (pct == null || pct < 0) return 'unknown';
     if (pct < 20) return 'low';
@@ -168,42 +176,76 @@
   }
 
   /**
-   * Remaining percent from a server-action (RSC flight) response, or
-   * -1. Accepts the percentUsed shape the Usage dialog renders plus
-   * renamed/escaped variants, then falls back to the generic JSON
-   * and text parsers. The additional-tokens meter never wins: a
-   * percentUsed that only appears after an "additional" label in
-   * the same payload is skipped in favour of an earlier one.
+   * Remaining percents from a server-action (RSC flight) response:
+   * {weekly, additional}. Accepts the percentUsed shape the Usage
+   * dialog renders plus renamed/escaped variants (including
+   * additionalPercentUsed-style keys), then falls back to the
+   * generic JSON and text parsers, filling only missing meters.
    */
-  function parseFlight(text) {
+  function parseFlightPair(text) {
     const t = String(text || '');
-    if (!t) return -1;
-    const usedRe = /\\?"(percentUsed|percent_used|usedPercent|usagePercent|usage_percent|percentUsage)\\?"\s*:\s*(\d{1,3}(?:\.\d+)?)/g;
-    const remRe = /\\?"(percentRemaining|percent_remaining|remainingPercent|percentLeft)\\?"\s*:\s*(\d{1,3}(?:\.\d+)?)/g;
-    let m, firstUsed = null, firstRem = null;
-    while ((m = usedRe.exec(t)) !== null) {
-      let v = parseFloat(m[2]);
-      if (!Number.isFinite(v) || v < 0 || v > 100) continue;
-      if (v > 0 && v < 1) v *= 100; // fraction form 0.21 = 21%
-      const before = t.slice(Math.max(0, m.index - 160), m.index);
-      const add = Math.max(before.toLowerCase().lastIndexOf('additional'),
-        before.toLowerCase().lastIndexOf('topup'),
-        before.toLowerCase().lastIndexOf('top-up'));
-      const week = Math.max(before.toLowerCase().lastIndexOf('weekly'),
-        before.toLowerCase().lastIndexOf('subscription'),
-        before.toLowerCase().lastIndexOf('plan'));
-      if (add > week && add >= 0) continue; // top-up meter, not weekly
-      firstUsed = v; break;
+    const out = { weekly: -1, additional: -1 };
+    if (!t) return out;
+    const classify = (key, index) => {
+      if (/additional|top.?up/i.test(key)) return 'additional';
+      if (/weekly/i.test(key)) return 'weekly';
+      const before = t.slice(Math.max(0, index - 160), index).toLowerCase();
+      const add = Math.max(before.lastIndexOf('additional'),
+        before.lastIndexOf('topup'), before.lastIndexOf('top-up'));
+      const week = Math.max(before.lastIndexOf('weekly'),
+        before.lastIndexOf('subscription'), before.lastIndexOf('plan'));
+      return add > week && add >= 0 ? 'additional' : 'weekly';
+    };
+    const scan = (re, isUsed) => {
+      let m;
+      while ((m = re.exec(t)) !== null) {
+        let v = parseFloat(m[2]);
+        if (!Number.isFinite(v) || v < 0 || v > 100) continue;
+        if (v > 0 && v < 1) v *= 100; // fraction form 0.21 = 21%
+        const meter = classify(m[1], m.index);
+        if (out[meter] >= 0) continue; // first value per meter wins
+        out[meter] = clamp(isUsed ? 100 - v : v);
+      }
+    };
+    scan(/\\?"((?:additional|topup|weekly)?[Pp]ercentUsed|percent_used|additional_percent_used|usedPercent|usagePercent|usage_percent|percentUsage)\\?"\s*:\s*(\d{1,3}(?:\.\d+)?)/g, true);
+    scan(/\\?"((?:additional|topup|weekly)?[Pp]ercentRemaining|percent_remaining|additional_percent_remaining|remainingPercent|percentLeft)\\?"\s*:\s*(\d{1,3}(?:\.\d+)?)/g, false);
+    if (out.weekly >= 0 && out.additional >= 0) return out;
+    try {
+      const p = parseObjectPair(JSON.parse(t));
+      if (out.weekly < 0) out.weekly = p.weekly;
+      if (out.additional < 0) out.additional = p.additional;
+    } catch (e) {}
+    if (out.weekly < 0 || out.additional < 0) {
+      const p = parseTextPair(t.slice(0, 20000));
+      if (out.weekly < 0) out.weekly = p.weekly;
+      if (out.additional < 0) out.additional = p.additional;
     }
-    if (firstUsed != null) return clamp(100 - firstUsed);
-    while ((m = remRe.exec(t)) !== null) {
-      let v = parseFloat(m[2]);
-      if (v > 0 && v < 1) v *= 100;
-      if (Number.isFinite(v) && v >= 0 && v <= 100) { firstRem = v; break; }
+    return out;
+  }
+  function parseFlight(text) { return parseFlightPair(text).weekly; }
+  /** Coerce a script result (number | JSON string | object) to a pair. */
+  function normalizePair(v) {
+    const out = { weekly: -1, additional: -1 };
+    if (v == null) return out;
+    if (typeof v === 'number') { out.weekly = clamp(v); return out; }
+    let o = v;
+    if (typeof v === 'string') {
+      try { o = JSON.parse(v); } catch (e) { return out; }
     }
-    if (firstRem != null) return clamp(firstRem);
-    try { const p = parseObject(JSON.parse(t)); if (p >= 0) return p; } catch (e) {}
-    return parseText(t.slice(0, 20000));
+    if (o && typeof o === 'object') {
+      const w = o.weekly != null ? o.weekly : o.tokenPercent;
+      const a = o.additional != null ? o.additional : o.tokenAdditionalPercent;
+      if (w != null && Number(w) >= 0) out.weekly = clamp(w);
+      if (a != null && Number(a) >= 0) out.additional = clamp(a);
+    }
+    return out;
+  }
+  /** Fill missing meters of `into` from `from`; returns `into`. */
+  function mergePair(into, from) {
+    const f = normalizePair(from);
+    if (into.weekly < 0) into.weekly = f.weekly;
+    if (into.additional < 0) into.additional = f.additional;
+    return into;
   }
   /**
    * Server-action id for fetchSubscriptionAction inside a JS chunk,
@@ -243,167 +285,57 @@
   }
   const shared = 'var clamp=' + clamp.toString() + ';\n' +
     'var num=' + num.toString() + ';\n' +
+    'var parseTextPair=' + parseTextPair.toString() + ';\n' +
     'var parseText=' + parseText.toString() + ';\n' +
-    'var parseObject=' + parseObject.toString() + ';\n';
-  // Self-contained page script: resolves remaining percent or -1.
+    'var parseObjectPair=' + parseObjectPair.toString() + ';\n' +
+    'var parseObject=' + parseObject.toString() + ';\n' +
+    'var parseFlightPair=' + parseFlightPair.toString() + ';\n' +
+    'var normalizePair=' + normalizePair.toString() + ';\n' +
+    'var mergePair=' + mergePair.toString() + ';\n';
+  // Light DOM read: dialog/menu/header/nav text + progress bars
+  // only. No full-page text walk, no storage scan. Resolves a JSON
+  // pair string {"weekly":n,"additional":n} (-1 = unknown).
   const SCRIPT = '(function(){try{\n' + shared + `
-    if (typeof window.__muselehaUsagePct === 'number' &&
-        window.__muselehaUsagePct >= 0 &&
+    var pair = { weekly: -1, additional: -1 };
+    if (window.__muselehaUsagePair &&
         Date.now() - (window.__muselehaUsageAt || 0) < 15 * 60 * 1000) {
-      return clamp(window.__muselehaUsagePct);
+      mergePair(pair, window.__muselehaUsagePair);
     }
     var KW = /(usage|weekly limit|allowance|quota|additional tokens|token bổ sung|giới hạn hàng tuần|mức sử dụng|hạn mức|đã dùng)/i;
-    var texts = [];
     var roots = document.querySelectorAll(
       '[role="dialog"],[role="menu"],dialog,aside,header,nav,' +
       '[role="banner"],[role="navigation"],[role="complementary"]');
     roots.forEach(function (el) {
       var t = el.innerText || '';
-      if (t && t.length < 20000) texts.push(t);
-      el.querySelectorAll('[aria-label],[title]').forEach(function (x) {
-        texts.push(x.getAttribute('aria-label') || '');
-        texts.push(x.getAttribute('title') || '');
-      });
+      if (t && t.length < 20000 && KW.test(t)) mergePair(pair, parseTextPair(t));
     });
-    // Usage-labelled text anywhere else (Settings dialog portals are
-    // not always role=dialog), but never chat message content.
-    try {
-      var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-      var node, seen = 0;
-      while ((node = walker.nextNode()) && seen < 4000) {
-        if (!/%|đã dùng/i.test(node.nodeValue || '')) continue;
-        seen++;
-        var el = node.parentElement;
-        if (!el || el.closest('[data-message],[data-testid*="message"],article')) continue;
-        var ctx = '', n = el;
-        for (var k = 0; k < 4 && n; k++) {
-          ctx = (n.innerText || n.textContent || '');
-          if (ctx.length > 40 && KW.test(ctx)) break;
-          n = n.parentElement;
+    if (pair.weekly < 0 || pair.additional < 0) {
+      var bars = document.querySelectorAll('[role="progressbar"],progress');
+      for (var j = 0; j < bars.length; j++) {
+        var b = bars[j], ctx2 = '', n2 = b;
+        for (var k2 = 0; k2 < 5 && n2; k2++) {
+          ctx2 += ' ' + ((n2.getAttribute && (n2.getAttribute('aria-label') || '')) || '') +
+            ' ' + (n2.innerText || '');
+          n2 = n2.parentElement;
         }
-        if (ctx && ctx.length < 2000 && KW.test(ctx)) texts.push(ctx);
-      }
-    } catch (e) {}
-    var best = -1, bestScore = -99;
-    texts.forEach(function (t, i) {
-      var p = parseText(t);
-      if (p < 0) return;
-      var score = i < roots.length ? 2 : 0;
-      if (/weekly|hàng tuần/i.test(t)) score += 2;
-      if (score > bestScore) { bestScore = score; best = p; }
-    });
-    if (best >= 0) return best;
-    var bars = document.querySelectorAll('[role="progressbar"],progress');
-    for (var j = 0; j < bars.length; j++) {
-      var b = bars[j], ctx2 = '', n2 = b;
-      for (var k2 = 0; k2 < 5 && n2; k2++) {
-        ctx2 += ' ' + ((n2.getAttribute && (n2.getAttribute('aria-label') || '')) || '') +
-          ' ' + (n2.innerText || '');
-        n2 = n2.parentElement;
-      }
-      if (!KW.test(ctx2) || /additional|bổ sung/i.test(ctx2)) continue;
-      var now = parseFloat(b.getAttribute('aria-valuenow') || b.value);
-      var max = parseFloat(b.getAttribute('aria-valuemax') || b.max || 100);
-      if (isFinite(now) && max > 0) {
-        var usedPct = now / max * 100;
-        return clamp(/remaining|left|còn lại/i.test(ctx2) ? usedPct : 100 - usedPct);
+        if (!KW.test(ctx2)) continue;
+        var meter = /additional|bổ sung/i.test(ctx2) ? 'additional' : 'weekly';
+        if (pair[meter] >= 0) continue;
+        var now = parseFloat(b.getAttribute('aria-valuenow') || b.value);
+        var max = parseFloat(b.getAttribute('aria-valuemax') || b.max || 100);
+        if (isFinite(now) && max > 0) {
+          var usedPct = now / max * 100;
+          pair[meter] = clamp(/remaining|left|còn lại/i.test(ctx2) ? usedPct : 100 - usedPct);
+        }
       }
     }
-    [window.localStorage, window.sessionStorage].forEach(function (store) {
-      if (best >= 0 || !store) return;
-      try {
-        for (var s2 = 0; s2 < store.length; s2++) {
-          var lk = store.key(s2);
-          if (!/(usage|subscription|allowance|quota|weekly)/i.test(lk || '')) continue;
-          var raw = store.getItem(lk) || '';
-          var p2 = parseText(raw);
-          if (p2 < 0) { try { p2 = parseObject(JSON.parse(raw)); } catch (e) {} }
-          if (p2 >= 0) { best = p2; return; }
-        }
-      } catch (e) {}
-    });
-    return best;
-  } catch (e) { return -1; } })()`;
-  /**
-   * Main-world observer installed by the preload before page scripts.
-   * Wraps fetch/XHR only to read usage-like JSON responses the page
-   * itself requested; keeps just the percent. Any failure leaves the
-   * page exactly as it was.
-   */
-  const OBSERVER = '(function(){try{\n' +
-    'if (window.__muselehaUsageObserver) return;\n' +
-    'if (!/(^|\\.)muse\\.ai$/i.test(location.hostname)) return;\n' +
-    'window.__muselehaUsageObserver = true;\n' + shared + `
-    var URL_KW = /(usage|subscription|allowance|quota|billing|entitlement|weekly|plan|account|profile|graphql|\\/api\\/)/i;
-    function inspect(url, text) {
-      try {
-        if (!text || text.length > 2000000) return;
-        if (!/percent|usage|allowance|quota|weekly/i.test(text.slice(0, 200000))) return;
-        var pct = -1;
-        try { pct = parseObject(JSON.parse(text)); } catch (e) {}
-        if (pct < 0 && URL_KW.test(String(url || ''))) pct = parseText(text.slice(0, 20000));
-        if (pct >= 0) {
-          window.__muselehaUsagePct = pct;
-          window.__muselehaUsageAt = Date.now();
-        }
-      } catch (e) {}
+    if (pair.weekly >= 0 || pair.additional >= 0) {
+      window.__muselehaUsagePair = pair;
+      window.__muselehaUsagePct = pair.weekly;
+      window.__muselehaUsageAt = Date.now();
     }
-    if (window.fetch && !window.fetch.__muselehaWrapped) {
-      var origFetch = window.fetch;
-      var wrapped = function () {
-        var args = arguments;
-        var p = origFetch.apply(this, args);
-        try {
-          var url = '';
-          try { url = String((args[0] && args[0].url) || args[0] || ''); } catch (e) {}
-          if (URL_KW.test(url)) {
-            p.then(function (res) {
-              try {
-                var ct = (res.headers && res.headers.get('content-type')) || '';
-                if (/json|text/i.test(ct) && res.clone) {
-                  res.clone().text().then(function (t) { inspect(url, t); }, function () {});
-                }
-              } catch (e) {}
-            }, function () {});
-          }
-        } catch (e) {}
-        return p;
-      };
-      wrapped.__muselehaWrapped = true;
-      window.fetch = wrapped;
-    }
-    if (window.XMLHttpRequest && !window.XMLHttpRequest.__muselehaWrapped) {
-      var XHR = window.XMLHttpRequest;
-      var origOpen = XHR.prototype.open;
-      var origSend = XHR.prototype.send;
-      XHR.prototype.open = function (method, url) {
-        try { this.__muselehaUrl = String(url || ''); } catch (e) {}
-        return origOpen.apply(this, arguments);
-      };
-      XHR.prototype.send = function () {
-        try {
-          var self = this;
-          if (URL_KW.test(self.__muselehaUrl || '')) {
-            self.addEventListener('load', function () {
-              try {
-                if (!self.responseType || self.responseType === 'text') {
-                  inspect(self.__muselehaUrl, self.responseText || '');
-                } else if (self.responseType === 'json' && self.response) {
-                  var pct = parseObject(self.response);
-                  if (pct >= 0) {
-                    window.__muselehaUsagePct = pct;
-                    window.__muselehaUsageAt = Date.now();
-                  }
-                }
-              } catch (e) {}
-            });
-          }
-        } catch (e) {}
-        return origSend.apply(this, arguments);
-      };
-      XHR.__muselehaWrapped = true;
-    }
-  } catch (e) {} })()`;
+    return JSON.stringify(pair);
+  } catch (e) { return JSON.stringify({ weekly: -1, additional: -1 }); } })()`;
   /**
    * Manual fallback: open Settings -> General -> Usage in the
    * account tab so the percent is on screen and scannable. Clicks
@@ -462,50 +394,31 @@
   } catch (e) { return 'error'; } })()`;
 
   /**
-   * Background fetch: call the same subscription server action the
-   * Settings -> General -> Usage dialog itself calls
-   * (fetchSubscriptionAction), from inside the signed-in page, so
-   * the percent updates without opening Settings, navigating, or
-   * reloading. One in-flight request per page; a fresh in-page
-   * result (<60s) is returned without a new request. Resolves
-   * remaining percent or -1, and always leaves a diagnostics
-   * record on window.__muselehaTokenDiag (read via DIAG_SCRIPT,
-   * shown in the Token menu) so a "--" badge says WHY: not signed
-   * in, action not found in N chunks, POST status, 200 without
-   * percentUsed, timeout. Fallback order, each bounded:
-   *  1. Embedded __NEXT_DATA__ / RSC flight (self.__next_f).
-   *  2. Cached action id (dropped + rediscovered on any failure).
-   *  3. Server HTML + RSC flight of this route and "/" (seeds
-   *     chunk references; payload may carry the subscription).
-   *  4. Chunk scan: script/link/performance seeds, inline scripts,
-   *     build manifests, explicit chunk refs, then webpack
-   *     runtime-map pair urls LAST (they are the only map to the
-   *     lazy Settings chunk but mostly unrelated -- scanning them
-   *     first exhausted the old budget before the real chunk).
-   *     Candidate ids are tried as soon as found; failures resume
-   *     the scan for more candidates. 45s deadline, per-fetch
-   *     timeouts, priority batches.
-   *  5. Same-origin /api/... endpoints discovered in page/chunks,
-   *     then known subscription/usage shapes (GET only).
-   * The same core runs on Android (TokenUsage.FETCH_SCRIPT);
-   * keep the two in sync.
+   * Light background fetch: resolves a JSON pair string, leaves a
+   * diagnostics record on window.__muselehaTokenDiag. At most:
+   * embedded payload parse (no network), one POST with the cached
+   * subscription action id, or -- with no cached id -- checking
+   * <=6 already-loaded settings/subscription/usage chunks from
+   * cache for the id and one POST per candidate (max 2). No deep
+   * chunk scan, no HTML/RSC seeding, no endpoint probing, no
+   * retry, no navigation/reload. One in-flight run per page; a
+   * fresh in-page pair (<60s) returns without any request.
    */
   const FETCH_SCRIPT = '(async function(){try{\n' +
     'if (!/(^|\\.)muse\\.ai$/i.test(location.hostname)) {' +
     ' window.__muselehaTokenDiag = { at: Date.now(), ok: false,' +
     ' source: "", reason: "không phải muse.ai", scanned: 0,' +
-    ' queued: 0, candidates: 0, statuses: [], endpoints: 0,' +
-    ' path: location.pathname || "" }; return -1; }\n' +
-    'if (typeof window.__muselehaUsagePct === "number" && window.__muselehaUsagePct >= 0 &&\n' +
-    '    Date.now() - (window.__muselehaUsageAt || 0) < 60000) return window.__muselehaUsagePct;\n' +
+    ' statuses: [], path: location.pathname || "" };' +
+    ' return JSON.stringify({ weekly: -1, additional: -1 }); }\n' +
+    'if (window.__muselehaUsagePair &&\n' +
+    '    Date.now() - (window.__muselehaUsageAt || 0) < 60000) {\n' +
+    '  return JSON.stringify(window.__muselehaUsagePair); }\n' +
     'if (window.__muselehaUsageFetch) return window.__muselehaUsageFetch;\n' +
     shared +
-    'var parseFlight=' + parseFlight.toString() + ';\n' +
     'var actionIdsIn=' + actionIdsIn.toString() + ';\n' +
     'var run = (async function(){\n' + `
     var diag = { at: Date.now(), ok: false, source: '', reason: '',
-      scanned: 0, queued: 0, candidates: 0, statuses: [],
-      endpoints: 0, path: '' };
+      scanned: 0, statuses: [], path: '' };
     try { diag.path = location.pathname || ''; } catch (e) {}
     function saveDiag() {
       try { window.__muselehaTokenDiag = diag; } catch (e) {}
@@ -513,12 +426,13 @@
         localStorage.setItem('museleha.tokenDiag', JSON.stringify(diag));
       } catch (e) {}
     }
-    function done(pct, source) {
-      diag.ok = pct >= 0;
+    function done(pair, source) {
+      pair = normalizePair(pair);
+      diag.ok = pair.weekly >= 0 || pair.additional >= 0;
       diag.source = source || diag.source;
-      diag.reason = pct >= 0 ? '' : diag.reason;
+      diag.reason = diag.ok ? '' : diag.reason;
       saveDiag();
-      return pct;
+      return pair;
     }
     function fetchT(url, opts, ms) {
       opts = opts || {};
@@ -526,47 +440,26 @@
       var ctl = new AbortController();
       var timer = setTimeout(function () {
         try { ctl.abort(); } catch (e) {}
-      }, ms || 8000);
+      }, ms || 6000);
       opts.signal = ctl.signal;
       return fetch(url, opts).then(function (r) {
         clearTimeout(timer); return r;
       }, function (e) { clearTimeout(timer); throw e; });
     }
-    var deadline = Date.now() + 45000;
-    var endpoints = [], endpointSeen = {};
-    function addEndpoint(u) {
-      u = String(u || '');
-      if (!/^\\/api\\/[A-Za-z0-9._\\-\\/]+$/.test(u)) return;
-      if (!/(subscription|usage|billing|entitlement|quota|allowance|plan)/i.test(u)) return;
-      if (endpointSeen[u] || endpoints.length >= 10) return;
-      endpointSeen[u] = 1; endpoints.push(u);
-    }
-    function addEndpointsFrom(text) {
-      var re = /\\/api\\/[A-Za-z0-9._\\-\\/]+/g, m;
-      var t = String(text || '').replace(/\\\\\\//g, '/');
-      while ((m = re.exec(t)) !== null) addEndpoint(m[0].replace(/\\/$/, ''));
-    }
-    // 1) Embedded payloads already on the page: __NEXT_DATA__
-    // (pages router) and the RSC flight array self.__next_f
-    // (app router). Either may carry the subscription object.
-    var embedded = '', nextBuildId = null;
+    // 1) Embedded payloads already on the page (zero network).
+    var embedded = '';
     try {
       var nd = document.getElementById('__NEXT_DATA__');
-      if (nd && nd.textContent) {
-        embedded += nd.textContent + '\\n';
-        try {
-          nextBuildId = (JSON.parse(nd.textContent) || {}).buildId || null;
-        } catch (e) {}
-      }
+      if (nd && nd.textContent) embedded += nd.textContent + '\\n';
     } catch (e) {}
     try {
       var nf = (typeof self !== 'undefined' && self.__next_f) ||
         window.__next_f;
       if (nf && nf.length) {
-        var parts = [];
+        var parts = [], total = 0;
         (function collect(o, depth) {
-          if (parts.join('').length > 2000000 || depth > 4) return;
-          if (typeof o === 'string') { parts.push(o); return; }
+          if (total > 500000 || depth > 4) return;
+          if (typeof o === 'string') { parts.push(o); total += o.length; return; }
           if (o && typeof o === 'object') {
             for (var i = 0; i < o.length; i++) collect(o[i], depth + 1);
           }
@@ -575,275 +468,116 @@
       }
     } catch (e) {}
     if (embedded) {
-      addEndpointsFrom(embedded);
-      var ep = parseFlight(embedded);
-      if (ep >= 0) return done(ep, 'rsc/next-data');
+      var ep = parseFlightPair(embedded);
+      if (ep.weekly >= 0 || ep.additional >= 0) return done(ep, 'rsc/next-data');
     }
-    var queue = [], seenUrl = {}, scanned = 0;
-    function chunkScore(u, base) {
-      if (/(settings|subscription|usage|billing|account|profile|plan)/i.test(u)) return 0;
-      if (/(runtime|main|webpack|turbopack|manifest)/i.test(u)) return 1;
-      return base == null ? 2 : base;
-    }
-    function addChunk(u, base) {
-      try { u = new URL(u, location.href).href; } catch (e) { return; }
-      if (!/_next\\/static\\//.test(u) || !/\\.js(\\?|#|$)/.test(u)) return;
-      if (seenUrl[u] || queue.length + scanned >= 640) return;
-      seenUrl[u] = 1;
-      queue.push({ u: u, s: chunkScore(u, base) });
-      diag.queued = queue.length + scanned;
-    }
-    function addRefs(text) {
-      var t = String(text || '').replace(/\\\\\\//g, '/'), m;
-      var re1 = /_next\\/static\\/[A-Za-z0-9._\\-\\/\\[\\]]+?\\.js/g;
-      while ((m = re1.exec(t)) !== null) addChunk('/' + m[0], 2);
-      var re2 = /["']([^"']*?chunks\\/[^"']+?\\.js)["']/g;
-      while ((m = re2.exec(t)) !== null) {
-        var p = m[1];
-        if (p.indexOf('_next/') >= 0) {
-          addChunk('/' + p.replace(/^.*?(_next\\/)/, '$1'), 2);
-        } else {
-          addChunk('/_next/static/' + p.replace(/^\\.?\\//, ''), 2);
-        }
-      }
-      // Webpack runtime chunk map: 1234:"abcdef0123" entries name
-      // lazy chunks static/chunks/1234.abcdef0123.js. This is the
-      // ONLY map to a lazy Settings chunk, but most entries are
-      // unrelated, so pair-generated urls scan LAST (score 3) and
-      // never crowd out explicitly referenced chunks.
-      if (t.indexOf('static/chunks/') >= 0) {
-        var pairs = t.match(/\\d{2,6}:"[0-9a-f]{8,32}"/g) || [];
-        if (pairs.length >= 8) {
-          for (var i = 0; i < pairs.length && i < 384; i++) {
-            var pm = pairs[i].match(/(\\d{2,6}):"([0-9a-f]{8,32})"/);
-            if (pm) {
-              addChunk('/_next/static/chunks/' + pm[1] + '.' +
-                pm[2] + '.js', 3);
-            }
-          }
-        }
-      }
-    }
-    var candidates = [], candidateSeen = {};
-    function addCandidates(text) {
-      var ids = actionIdsIn(text), added = 0;
-      for (var i = 0; i < ids.length; i++) {
-        if (candidateSeen[ids[i]] || candidates.length >= 6) continue;
-        candidateSeen[ids[i]] = 1;
-        candidates.push(ids[i]);
-        added++;
-      }
-      diag.candidates = candidates.length;
-      return added;
-    }
-    if (embedded) { addRefs(embedded); addCandidates(embedded); }
-    if (nextBuildId) {
-      addChunk('/_next/static/' + nextBuildId + '/_buildManifest.js', 1);
-      addChunk('/_next/static/' + nextBuildId + '/_ssgManifest.js', 1);
-    }
-    try {
-      document.querySelectorAll('script[src]').forEach(function (sc) {
-        addChunk(sc.src, 2);
-      });
-      document.querySelectorAll('link[href]').forEach(function (l) {
-        addChunk(l.href, 2);
-      });
-      document.querySelectorAll('script:not([src])').forEach(function (sc) {
-        var t = sc.textContent || '';
-        if (!t || t.length > 2000000) return;
-        addRefs(t); addEndpointsFrom(t); addCandidates(t);
-      });
-    } catch (e) {}
-    try {
-      performance.getEntriesByType('resource').forEach(function (r) {
-        addChunk(r.name, 2);
-      });
-    } catch (e) {}
-    var posts = 0;
-    async function postAction(id, fullMatrix) {
-      var paths = [];
+    // One POST to the Usage subscription action, current route.
+    async function postAction(id) {
       try {
-        if (location.pathname) paths.push(location.pathname);
-      } catch (e) {}
-      if (paths.indexOf('/') < 0) paths.push('/');
-      var bodies = fullMatrix
-        ? ['[{"includeAgreement":false}]', '[{}]', '[]',
-           '[{"includeAgreement":true}]']
-        : ['[{"includeAgreement":false}]'];
-      for (var pi = 0; pi < paths.length; pi++) {
-        for (var bi = 0; bi < bodies.length; bi++) {
-          if (posts >= 14 || Date.now() > deadline) return -1;
-          if (pi > 0 && bi > 0 && !fullMatrix) continue;
-          posts++;
+        var res = await fetchT(location.pathname || '/', {
+          method: 'POST', credentials: 'include', cache: 'no-store',
+          headers: { 'Next-Action': id,
+            'Accept': 'text/x-component',
+            'Content-Type': 'text/plain;charset=UTF-8' },
+          body: '[{"includeAgreement":false}]' }, 6000);
+        diag.statuses.push(res.status);
+        var pair = parseFlightPair(await res.text());
+        if (pair.weekly >= 0 || pair.additional >= 0) {
           try {
-            var res = await fetchT(paths[pi], {
-              method: 'POST', credentials: 'include',
-              cache: 'no-store',
-              headers: { 'Next-Action': id,
-                'Accept': 'text/x-component',
-                'Content-Type': 'text/plain;charset=UTF-8' },
-              body: bodies[bi] }, 10000);
-            diag.statuses.push(res.status);
-            var pct = parseFlight(await res.text());
-            if (pct >= 0) return pct;
-            if (res.status === 401 || res.status === 403) return -1;
-          } catch (e) {
-            diag.statuses.push(0);
-          }
-        }
-      }
-      return -1;
-    }
-    async function tryCandidates(fromIdx) {
-      for (var i = fromIdx; i < candidates.length; i++) {
-        var pct = await postAction(candidates[i], i === fromIdx);
-        if (pct >= 0) {
-          try {
-            localStorage.setItem(
-              'museleha.subscriptionActionId', candidates[i]);
+            localStorage.setItem('museleha.subscriptionActionId', id);
           } catch (e) {}
-          return pct;
+          return pair;
         }
-        if (diag.statuses.indexOf(401) >= 0 ||
-            diag.statuses.indexOf(403) >= 0) break;
-      }
-      return -1;
+      } catch (e) { diag.statuses.push(0); }
+      return null;
     }
-    // 2) Cached action id from a previous successful read.
+    // 2) Cached action id from an earlier successful read.
     var cached = null;
     try {
       cached = localStorage.getItem('museleha.subscriptionActionId');
     } catch (e) {}
     if (cached && /^[0-9a-f]{32,64}$/i.test(cached)) {
-      candidateSeen[cached] = 1;
-      candidates.push(cached);
-      diag.candidates = candidates.length;
-      var cp = await postAction(cached, true);
-      if (cp >= 0) return done(cp, 'action-cache');
-      // Stale id: drop it and rediscover below instead of
-      // returning a final -1 (the pre-1.9.5 stuck-"--" bug).
+      var cp = await postAction(cached);
+      if (cp) return done(cp, 'action-cache');
+      if (diag.statuses.indexOf(401) >= 0 ||
+          diag.statuses.indexOf(403) >= 0) {
+        diag.reason = 'chưa đăng nhập hoặc bị chặn (401/403)';
+        return done(null, '');
+      }
+      // Stale id: drop it; the loaded-chunk check below may
+      // rediscover a current one in the same light attempt.
       try {
         localStorage.removeItem('museleha.subscriptionActionId');
       } catch (e) {}
-      candidates = [];
-      diag.candidates = 0;
     }
-    // 3) Seed from server HTML + RSC flight of this route and "/":
-    // references every chunk the shell knows, and the flight
-    // payload itself may contain the subscription object.
-    var seedUrls = [];
+    // 3) Already-loaded settings/subscription/usage chunks only
+    // (browser cache, max 6): the settings chunk is present once
+    // Settings was opened in this session. No other chunk is
+    // fetched -- that deep scan is exactly what was removed.
+    var urls = [], seenUrl = {};
+    function addUrl(u) {
+      u = String(u || '');
+      if (!/\\.js(\\?|#|$)/.test(u)) return;
+      if (!/(settings|subscription|usage|billing)/i.test(u)) return;
+      if (seenUrl[u] || urls.length >= 6) return;
+      seenUrl[u] = 1; urls.push(u);
+    }
     try {
-      if (location.pathname && location.pathname !== '/') {
-        seedUrls.push(location.pathname);
-      }
+      document.querySelectorAll('script[src]').forEach(function (sc) {
+        addUrl(sc.src);
+      });
     } catch (e) {}
-    seedUrls.push('/');
-    for (var si = 0; si < seedUrls.length; si++) {
+    try {
+      performance.getEntriesByType('resource').forEach(function (r) {
+        addUrl(r.name);
+      });
+    } catch (e) {}
+    var candidates = [];
+    for (var ui = 0; ui < urls.length && candidates.length < 2; ui++) {
+      diag.scanned++;
       try {
-        var hr = await fetchT(seedUrls[si],
-          { credentials: 'include' }, 10000);
-        var html = await hr.text();
-        addRefs(html); addEndpointsFrom(html); addCandidates(html);
-        var hp = parseFlight(html);
-        if (hp >= 0) return done(hp, 'html-rsc');
-        var bid = html.match(
-          /_next\\/static\\/([A-Za-z0-9_-]{8,})\\/(?:_buildManifest|_ssgManifest|_middlewareManifest)/) ||
-          html.match(/_next\\/static\\/((?!chunks\\/)[A-Za-z0-9_-]{8,})\\//);
-        if (bid) {
-          addChunk('/_next/static/' + bid[1] + '/_buildManifest.js', 1);
-          addChunk('/_next/static/' + bid[1] + '/_ssgManifest.js', 1);
+        var cr = await fetchT(urls[ui],
+          { credentials: 'omit', cache: 'force-cache' }, 4000);
+        if (!cr.ok) continue;
+        var ids = actionIdsIn(await cr.text());
+        for (var ii = 0; ii < ids.length && candidates.length < 2; ii++) {
+          if (candidates.indexOf(ids[ii]) < 0) candidates.push(ids[ii]);
         }
       } catch (e) {}
     }
-    try {
-      var rscUrl = (location.pathname || '/') +
-        (location.search ? location.search + '&' : '?') + '_rsc=1';
-      var rr = await fetchT(rscUrl, { credentials: 'include',
-        headers: { 'RSC': '1', 'Accept': 'text/x-component' } }, 10000);
-      var rsc = await rr.text();
-      addRefs(rsc); addEndpointsFrom(rsc); addCandidates(rsc);
-      var rp = parseFlight(rsc);
-      if (rp >= 0) return done(rp, 'rsc-flight');
-    } catch (e) {}
-    if (candidates.length) {
-      var ip = await tryCandidates(0);
-      if (ip >= 0) return done(ip, 'action-inline');
-    }
-    // 4) Scan chunks in priority batches. As soon as a chunk
-    // yields candidate ids, try them; if they fail, resume
-    // scanning for more candidates instead of giving up.
-    var triedUpTo = candidates.length;
-    while (queue.length && scanned < 480 && Date.now() < deadline) {
-      queue.sort(function (a, b) { return a.s - b.s; });
-      var batch = queue.splice(0, 12);
-      scanned += batch.length;
-      diag.scanned = scanned;
-      var texts = await Promise.all(batch.map(function (it) {
-        return fetchT(it.u, { credentials: 'omit',
-          cache: 'force-cache' }, 8000)
-          .then(function (r) { return r.ok ? r.text() : ''; })
-          .catch(function () { return ''; });
-      }));
-      var foundHere = false;
-      for (var j = 0; j < texts.length; j++) {
-        if (!texts[j]) continue;
-        if (addCandidates(texts[j]) > 0) foundHere = true;
-        addEndpointsFrom(texts[j]);
-      }
-      for (var k = 0; k < texts.length; k++) {
-        if (texts[k] && texts[k].length < 4000000) addRefs(texts[k]);
-      }
-      if (foundHere && candidates.length > triedUpTo) {
-        var bp = await tryCandidates(triedUpTo);
-        triedUpTo = candidates.length;
-        if (bp >= 0) return done(bp, 'action-chunk');
-        if (diag.statuses.indexOf(401) >= 0 ||
-            diag.statuses.indexOf(403) >= 0) break;
-      }
-    }
-    // 5) Same-origin REST endpoints: discovered in page/chunks
-    // first, then the known shapes. GET only, percent fields only.
-    ['/api/subscription', '/api/account/subscription',
-     '/api/user/subscription', '/api/usage', '/api/account/usage',
-     '/api/billing/subscription', '/api/entitlements',
-     '/api/me/subscription'].forEach(addEndpoint);
-    diag.endpoints = endpoints.length;
-    for (var ei = 0; ei < endpoints.length; ei++) {
-      if (Date.now() > deadline) break;
-      try {
-        var er = await fetchT(endpoints[ei], {
-          credentials: 'include', cache: 'no-store',
-          headers: { 'Accept': 'application/json' } }, 8000);
-        diag.statuses.push(er.status);
-        if (!er.ok) continue;
-        var xp = parseFlight(await er.text());
-        if (xp >= 0) return done(xp, 'api:' + endpoints[ei]);
-      } catch (e) { diag.statuses.push(0); }
+    for (var ci = 0; ci < candidates.length; ci++) {
+      var pp = await postAction(candidates[ci]);
+      if (pp) return done(pp, 'action-loaded-chunk');
+      if (diag.statuses.indexOf(401) >= 0 ||
+          diag.statuses.indexOf(403) >= 0) break;
     }
     if (diag.statuses.indexOf(401) >= 0 ||
         diag.statuses.indexOf(403) >= 0) {
       diag.reason = 'chưa đăng nhập hoặc bị chặn (401/403)';
-    } else if (!candidates.length) {
-      diag.reason = 'không tìm thấy fetchSubscriptionAction trong ' +
-        scanned + ' chunk';
+    } else if (!cached && !candidates.length) {
+      diag.reason = 'chưa có mã Usage đã nhớ — mở Usage một lần ' +
+        '(chuột phải tài khoản → Mở Usage) để lần sau tự đọc nhẹ';
     } else if (diag.statuses.indexOf(200) >= 0) {
-      diag.reason = 'action/API trả 200 nhưng không có percentUsed';
-    } else if (Date.now() >= deadline) {
-      diag.reason = 'quét chunk quá lâu (timeout), đã quét ' +
-        scanned + ' chunk';
+      diag.reason = 'action trả 200 nhưng không có percentUsed';
     } else {
-      diag.reason = 'action POST lỗi (' +
-        diag.statuses.join(',') + ')';
+      diag.reason = 'action POST lỗi (' + diag.statuses.join(',') + ')';
     }
-    return done(-1, '');
+    return done(null, '');
     })();
-    window.__muselehaUsageFetch = run.then(function(pct){
+    window.__muselehaUsageFetch = run.then(function(pair){
       window.__muselehaUsageFetch = null;
-      if (pct >= 0) { window.__muselehaUsagePct = pct; window.__muselehaUsageAt = Date.now(); }
-      return pct;
-    }, function(){ window.__muselehaUsageFetch = null; return -1; });
+      if (pair.weekly >= 0 || pair.additional >= 0) {
+        window.__muselehaUsagePair = pair;
+        window.__muselehaUsagePct = pair.weekly;
+        window.__muselehaUsageAt = Date.now();
+      }
+      return JSON.stringify(pair);
+    }, function(){
+      window.__muselehaUsageFetch = null;
+      return JSON.stringify({ weekly: -1, additional: -1 });
+    });
     return window.__muselehaUsageFetch;
-  } catch(e){ return -1; } })()`;
+  } catch(e){ return JSON.stringify({ weekly: -1, additional: -1 }); } })()`;
   /** Last background-fetch diagnostics as JSON ('' when none). */
   const DIAG_SCRIPT = `(function(){try{
     if (window.__muselehaTokenDiag) {
@@ -852,5 +586,8 @@
     return localStorage.getItem('museleha.tokenDiag') || '';
   } catch(e){ return ''; } })()`;
 
-  return { clamp, parseText, parseObject, parseFlight, actionIdIn, actionIdsIn, level, label, SCRIPT, FETCH_SCRIPT, DIAG_SCRIPT, OBSERVER, OPEN_USAGE_SCRIPT };
+  return { clamp, parseText, parseTextPair, parseObject, parseObjectPair,
+    parseFlight, parseFlightPair, normalizePair, mergePair,
+    actionIdIn, actionIdsIn, level, label,
+    SCRIPT, FETCH_SCRIPT, DIAG_SCRIPT, OPEN_USAGE_SCRIPT };
 });

@@ -10,7 +10,7 @@
  * cannot read Muse replies, so it never claims a check passed: the
  * cross-check prompt demands a verdict, later rounds tell the worker
  * to fix what the checker reported, and an optional owner gate keeps
- * the final step disabled until Ha approves it.
+ * the final step disabled until you approve it.
  */
 
 const ROLE_LABELS = { lam: 'Làm', kiem: 'Kiểm chéo', chot: 'Chốt final' };
@@ -92,7 +92,7 @@ function stepPrompt(workflow, step, round) {
   }
   return head + 'Bước CHỐT FINAL\n' + task +
     '\nTổng hợp bản final từ kết quả Làm và các vòng Kiểm chéo. Nếu còn lỗi chưa sửa được, liệt kê rõ ở cuối.' +
-    (workflow.haGate ? '\nBản final này chờ Ha duyệt trước khi dùng chính thức.' : '');
+    (workflow.haGate ? '\nBản final này chờ duyệt trước khi dùng chính thức.' : '');
 }
 
 function pad(n) { return String(n).padStart(2, '0'); }
