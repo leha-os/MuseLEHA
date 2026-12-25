@@ -6,6 +6,15 @@ versioning for the Android app (`android/version.properties`).
 
 <!-- CHANGELOG:INSERT -->
 
+## [1.9.7] - 2026-12-25
+
+Android (versionCode 34, install-over) + Desktop, shared version.
+Light token auto only: no deep chunk scan, retry timers, polling, or
+reload; one cached subscription-action read on open/switch/load.
+Two token badges per account (weekly + additional). Compact left
+account bar on Desktop, compact one-page menu, unified Inter UI
+tokens across settings/schedule/add/menu on both platforms.
+
 ## [1.9.6] - 2026-12-25
 
 Android (versionCode 33, install-over) + Desktop, shared version.
