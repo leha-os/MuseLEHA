@@ -55,13 +55,14 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
       - name: Install SDK platform and build-tools
         shell: bash
         run: |
-          SDKMANAGER="$(command -v sdkmanager || find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}" -name sdkmanager -type f 2>/dev/null | head -1)"
-          echo "sdkmanager: $SDKMANAGER"
-          yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" "platforms;android-34" "build-tools;35.0.0"
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-34" "build-tools;35.0.0"
 
       - name: Unit tests
         shell: bash
@@ -108,6 +109,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "20"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
 
       - name: Install desktop dependencies
         shell: bash
@@ -125,23 +128,21 @@ jobs:
         working-directory: desktop
         run: npm test --if-present
 
-      - name: Ensure zip/unzip for the packaging script
-        shell: bash
-        run: |
-          if ! command -v zip >/dev/null 2>&1 || \
-             ! command -v unzip >/dev/null 2>&1; then
-            choco install zip unzip -y --no-progress
-          fi
-
       - name: Build Windows executable
         shell: bash
         working-directory: desktop
         env:
           WINDOWS_CERT: ${{ secrets.WINDOWS_CERT }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: npm run dist:win
+
+      - name: Verify Setup and portable artifacts
+        shell: bash
         run: |
-          unset ELECTRON_BUILDER_ALLOW_UNRESOLVED_DEPENDENCIES
-          npm run dist:win
+          set -euo pipefail
+          ls -l desktop/dist
+          test -n "$(find desktop/dist -name 'MuseLEHA-Setup-*.exe' -print -quit)"
+          test -n "$(find desktop/dist -name 'MuseLEHA-*-win64.zip' -print -quit)"
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
@@ -182,7 +183,8 @@ jobs:
           find release-assets -name '*.exe' -exec cp {} release-files/ \;
           ls -l release-files
           test -n "$(find release-files -name '*.apk' -print -quit)"
-          test -n "$(find release-files \( -name '*.zip' -o -name '*.exe' \) -print -quit)"
+          test -n "$(find release-files -name 'MuseLEHA-Setup-*.exe' -print -quit)"
+          test -n "$(find release-files -name 'MuseLEHA-*-win64.zip' -print -quit)"
           (cd release-files && sha256sum * > SHA256SUMS.txt)
           PREV_TAG="$(git tag --sort=-v:refname | grep -vx "$GITHUB_REF_NAME" | head -1 || true)"
           if [ -n "$PREV_TAG" ]; then RANGE="$PREV_TAG..$GITHUB_REF_NAME"; else RANGE="$GITHUB_REF_NAME"; fi
@@ -199,14 +201,10 @@ jobs:
               | grep -v '\[skip ci\]' || true
             echo
           } > release-notes.md
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" release-files/* --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" release-files/* \
-              --title "MuseLEHA $VERSION" \
-              --notes-file release-notes.md \
-              --verify-tag
-          fi
+          gh release create "$GITHUB_REF_NAME" release-files/* \
+            --title "MuseLEHA $VERSION" \
+            --notes-file release-notes.md \
+            --verify-tag
 
       - name: Update README version and CHANGELOG, commit back
         shell: bash
