@@ -2014,7 +2014,7 @@ function aboutModal() {
       <li>Tự duyệt, tự tải file và lịch gửi việc theo từng tài khoản</li>
     </ul>
     <div class="about-info">
-      <div class="about-row"><span>Phiên bản</span><b>1.9.8</b></div>
+      <div class="about-row"><span>Phiên bản</span><b>1.9.9</b></div>
       <div class="about-row"><span>Ngày phát hành</span><b>26/12/2026</b></div>
       <div class="about-row"><span>Phát triển bởi</span><b>Le Ha</b></div>
       <div class="about-row"><span>Copyright</span><b>© 2026 Le Ha</b></div>
@@ -3670,7 +3670,7 @@ window.api.onEvent((ev) => {
   } else if (ev.type === 'loading' && state && ev.slot === state.activeSlot) {
     $('#progress-bar').style.width = ev.loading ? '70%' : '0';
   } else if (ev.type === 'download') {
-    /* Silent downloads (1.9.8): started/completed/interrupted are
+    /* Silent downloads (1.9.9): started/completed/interrupted are
        reported only by the OS notification/download panel, never
        by an in-app toast. History stays in File đã tải. */
   } else if (ev.type === 'auto-approve') {
