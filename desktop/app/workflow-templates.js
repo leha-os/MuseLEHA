@@ -145,7 +145,7 @@
   /** Eligible = created, not Off, not 0% on both meters. An
    *  unknown meter is not treated as 0%. */
   function eligible(a) {
-    if (!a || !a.created || a.off) return false;
+    if (!a || !a.created || a.off || a.sleepMode) return false;
     const w = weeklyOf(a); const add = additionalOf(a);
     if (a.tokenAdditionalUnlimited) return true;
     if (add > 0 || w > 0) return true;
@@ -164,11 +164,13 @@
   }
   function reasonOf(a) {
     const w = weeklyOf(a); const add = additionalOf(a);
-    const parts = [
-      'token bổ sung ' + (add >= 0 ? add + '%'
-        : a.tokenAdditionalUnlimited ? '∞' : '--')
-        + (a.tokenAdditionalUnlimited ? ' · vô hạn' : ''),
-      'hạn mức tuần ' + (w >= 0 ? w + '%' : '--')];
+    const parts = [];
+    if (add >= 0 || a.tokenAdditionalUnlimited) {
+      parts.push('token bổ sung ' + (add >= 0 ? add + '%' : '∞')
+        + (a.tokenAdditionalUnlimited ? ' · vô hạn' : ''));
+    }
+    if (w >= 0) parts.push('hạn mức tuần ' + w + '%');
+    if (!parts.length) parts.push('token chưa đọc');
     if (!a.active && !a.warm) parts.push('đang rảnh');
     return parts.join(' · ');
   }
@@ -194,7 +196,7 @@
     }).filter(Boolean);
     const excluded = list.filter((a) => !eligible(a)).map((a) => ({
       slot: a.slot, name: a.name || ('Tài khoản ' + a.slot),
-      reason: a.off ? 'Off — ẩn, tắt nền, vẫn đăng nhập'
+      reason: (a.off || a.sleepMode) ? 'Ngủ đông — tắt nền, vẫn đăng nhập'
         : '0% cả hai chỉ số token',
       additional: additionalOf(a),
       additionalUnlimited: !!a.tokenAdditionalUnlimited,

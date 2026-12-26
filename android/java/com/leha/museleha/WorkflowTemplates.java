@@ -239,16 +239,22 @@ public final class WorkflowTemplates {
         return s;
     }
 
-    /** Badge line, additional/infinite FIRST then weekly. */
+    /** Badge line: supplementary only when it exists, FIRST;
+     *  otherwise weekly alone (1.9.11, no "--" placeholder). */
     public static String tokenLine(AccountInfo a) {
-        // Both slots always visible, supplementary FIRST;
-        // "--" when never read, never hidden/fake 0%.
-        String add = a.additional >= 0 ? a.additional + "%"
-                : a.additionalUnlimited ? "∞" : "--";
-        String week = a.weekly >= 0 ? a.weekly + "%" : "--";
-        return "Token bổ sung " + add
-                + (a.additionalUnlimited ? " · không hết hạn" : "")
-                + " · Hạn mức tuần " + week;
+        StringBuilder sb = new StringBuilder();
+        if (a.additional >= 0 || a.additionalUnlimited) {
+            sb.append("Token bổ sung ")
+                    .append(a.additional >= 0
+                            ? a.additional + "%" : "∞")
+                    .append(a.additionalUnlimited
+                            ? " · không hết hạn" : "");
+        }
+        if (a.weekly >= 0) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append("Hạn mức tuần ").append(a.weekly).append("%");
+        }
+        return sb.length() > 0 ? sb.toString() : "Token chưa đọc";
     }
 
     private static String reasonOf(AccountInfo a) {
@@ -264,7 +270,7 @@ public final class WorkflowTemplates {
                 if (a == null || !a.used) continue;
                 if (eligible(a)) ranked.add(a);
                 else out.excluded.add(new Excluded(a, a.off
-                        ? "Off — ẩn, tắt nền, vẫn đăng nhập"
+                        ? "Ngủ đông — tắt nền, vẫn đăng nhập"
                         : "0% cả hai chỉ số token"));
             }
         }

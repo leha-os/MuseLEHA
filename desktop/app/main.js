@@ -7,7 +7,7 @@
  * queue, team coordination workflows, backup/restore, auto-download,
  * auto-approve and scheduled tasks running from the tray.
  */
-const { app, BrowserWindow, session, ipcMain, dialog, shell, Tray, Menu, Notification, nativeImage, nativeTheme, webContents } = require('electron');
+const { app, BrowserWindow, session, ipcMain, dialog, shell, Tray, Menu, Notification, nativeImage, nativeTheme, webContents, safeStorage, clipboard } = require('electron');
 const { pathToFileURL } = require('url');
 const fs = require('fs');
 const path = require('path');
@@ -26,6 +26,15 @@ const identity = require('./identity');
 const stateRecovery = require('./state-recovery');
 const teamModel = require('./team-model');
 const navLog = require('./nav-log');
+const accountState = require('./account-state');
+const sandbox = require('./sandbox');
+const profiles = require('./profiles'); // 1.9.14 Hồ sơ hierarchy
+const adblock = require('./adblock'); // 1.9.15 EasyList-style
+const pinLock = require('./pin-lock'); // 1.9.15 profile PIN
+const wireguard = require('./wireguard'); // 1.9.15 WG config
+const pageEditor = require('./page-editor'); // 1.9.15 local editor
+const media = require('./media'); // 1.9.15 media logic
+const mediaDownload = require('./media-download'); // queue/resume
 const crypto = require('crypto');
 
 const HOME_URL = 'https://muse.ai/';
@@ -60,6 +69,13 @@ const views = new Map(); // slot -> {wc, lastUsed}
 let connectorOpenId = '';
 const tabWc = new Map(); // slot:tabId -> webContents
 const appWc = new Map(); // appId:accountId -> webContents (cross-app team)
+// 1.9.12 sandbox runtime state, keyed per account slot/session
+// only: blocked-request counts, last applied proxy rules, and
+// which slot a session belongs to (apps/vault/default: no slot,
+// so they always keep the plain default identity).
+const blockedBySlot = new Map();
+const lastProxyRulesBySlot = new Map();
+const sessionSlot = new WeakMap(); // session -> slot
 let pendingRestore = null; // {zipPath, tmpDir, summary}
 let schedulerTimer = null;
 const runningJobs = new Set();
@@ -69,11 +85,13 @@ const configPath = () => path.join(app.getPath('userData'), 'museleha-config.jso
 function defaultAccount(slot) {
   return {
     slot, name: '', color: COLORS[(slot - 1) % COLORS.length], created: false,
-    // 1.9.7 Off: hidden from rail + background paused, login kept.
-    off: false,
+    // 1.9.11 Ngủ đông: 0 awake, 1 gray-visible, 2 hidden;
+    // off derived (mode != 0), login/session always kept.
+    off: false, sleepMode: 0,
     tokenPercent: -1, tokenWeeklyPercent: -1,
     tokenAdditionalPercent: -1, tokenAdditionalUnlimited: false,
     tokenAdditionalLeft: '', tokenAt: 0, tokenUpdatedAt: 0,
+    profileId: profiles.DEFAULT_PROFILE_ID, // 1.9.14 Hồ sơ
     lastUrl: '', lastOpened: 0, tabs: [], activeTabId: '', tabNames: {}, drafts: {},
     settings: {
       autoDownload: { on: true, types: ['documents', 'images', 'videos', 'audio'], onlyNew: true },
@@ -81,6 +99,10 @@ function defaultAccount(slot) {
       autoApproveSilent: false,
       keepAlive: false,
       zoom: 100,
+      // 1.9.12 per-profile sandbox: identity/proxy/privacy/
+      // blocker/page tools, all off by default (back-compatible).
+      sandbox: sandbox.defaultSandbox(),
+      sandboxOverride: false, // false = Theo hồ sơ, true = Riêng
     },
   };
 }
@@ -88,6 +110,7 @@ function defaultConfig() {
   return {
     version: 1,
     accounts: [defaultAccount(1)],
+    profiles: [profiles.defaultProfile()], // 1.9.14 Hồ sơ
     jobs: [],
     settings: { warmLimit: 10, closeToTray: true, autoStart: false, startMinimized: false, theme: 'system', themeName: 'mono', panelPinned: false, language: 'vi', sidebarCollapsed: false, collapsedLayout: 'single', updateRepo: '', uiScale: 100, enterToSend: true,
       autoBackup: { enabled: false, frequency: 'daily', time: '02:00', day: 1, destination: '', retention: 7 } },
@@ -109,6 +132,7 @@ function defaultConfig() {
     seenDownloads: {},
     runState: {},
     lastSchedulerCheck: 0,
+    mediaDownloadedIds: [], // 1.9.15 channel-batch dedupe
   };
 }
 let config = defaultConfig();
@@ -158,11 +182,14 @@ function loadConfig() {
       config[key] = Array.isArray(raw[key]) ? raw[key] : [];
     }
     config.mainApproverSlot = Number(raw.mainApproverSlot) || 0;
+    config.mediaDownloadedIds = Array.isArray(raw.mediaDownloadedIds)
+      ? raw.mediaDownloadedIds.map(String).slice(-5000) : [];
     config.teamChat = (Array.isArray(raw.teamChat) ? raw.teamChat : [])
       .slice(-300).map((m) => teamModel.normalizeMessage(m, m && m.time));
     config.activeApp = (raw.activeApp && raw.activeApp.appId)
       ? { appId: String(raw.activeApp.appId),
           accountId: String(raw.activeApp.accountId || '') } : null;
+    config.profiles = profiles.normalizeProfiles(raw.profiles);
     const rawAccounts = Array.isArray(raw.accounts) && raw.accounts.length
       ? raw.accounts : base.accounts;
     config.accounts = rawAccounts.map((rawAcc, i) => {
@@ -170,7 +197,10 @@ function loadConfig() {
       const d = defaultAccount(slot);
       const { note: _legacy, ...a } = rawAcc;
       return { ...d, ...a, slot,
-        off: a.off === true,
+        profileId: config.profiles.some((pr) => pr.id === a.profileId)
+          ? a.profileId : profiles.DEFAULT_PROFILE_ID,
+        sleepMode: accountState.normalizeSleepMode(a.sleepMode, a.off),
+        off: accountState.normalizeSleepMode(a.sleepMode, a.off) !== 0,
         tokenPercent: (Number(a.tokenPercent) >= 0 && Number(a.tokenPercent) <= 100) ? Math.round(Number(a.tokenPercent)) : -1,
         tokenWeeklyPercent: (Number(a.tokenWeeklyPercent ?? a.tokenPercent) >= 0 && Number(a.tokenWeeklyPercent ?? a.tokenPercent) <= 100) ? Math.round(Number(a.tokenWeeklyPercent ?? a.tokenPercent)) : -1,
         tokenAdditionalPercent: (Number(a.tokenAdditionalPercent) >= 0 && Number(a.tokenAdditionalPercent) <= 100) ? Math.round(Number(a.tokenAdditionalPercent)) : -1,
@@ -178,8 +208,8 @@ function loadConfig() {
         tokenAdditionalLeft: String(a.tokenAdditionalLeft || ''),
         tokenAt: Number(a.tokenAt) || 0,
         tokenUpdatedAt: Number(a.tokenUpdatedAt || a.tokenAt) || 0,
-        tabs: stateRecovery.sanitizeTabs(a.tabs, a.activeTabId,
-          'https://muse.ai/').tabs,
+        tabs: profiles.sanitizeAccountTabs(a.tabs, a.activeTabId,
+          'https://muse.ai/').tabs.map(({ loaded, ...t }) => t),
         activeTabId: a.activeTabId || '',
         drafts: (a.drafts && typeof a.drafts === 'object' && !Array.isArray(a.drafts))
           ? Object.fromEntries(Object.entries(a.drafts).slice(0, 100)
@@ -201,6 +231,12 @@ function loadConfig() {
           autoApproveSilent: approvePolicy.normalizeAutoApproveSilent(
             (a.settings || {}).autoApproveSilent),
           keepAlive: !!((a.settings || {}).keepAlive),
+          sandbox: sandbox.normalizeSandbox((a.settings || {}).sandbox),
+          // 1.9.14 migration: legacy custom sandbox -> Riêng
+          // override (effective unchanged); default -> Theo hồ sơ.
+          sandboxOverride: typeof (a.settings || {}).sandboxOverride === 'boolean'
+            ? a.settings.sandboxOverride
+            : !profiles.isDefaultSandbox((a.settings || {}).sandbox),
           zoom: Math.min(200, Math.max(50, Number((a.settings || {}).zoom) || 100)) } };
     });
     // Unlimited accounts: drop never-created legacy slots, keep one
@@ -281,6 +317,227 @@ function logNav(event, fields) {
       new Date().toISOString(), event, fields));
   } catch (_) {}
 }
+
+/* ---- 1.9.15: profile PIN, WireGuard, adblock, media, burn ----
+ * PIN is a UI lock (PBKDF2 record, never plaintext; desktop has
+ * no biometric prompt). WireGuard conf is stored encrypted
+ * (safeStorage/DPAPI, else AES-256-GCM with a local key file)
+ * and the tunnel is NOT run by this app -- status is stated
+ * honestly, never faked as connected. */
+const unlockedProfiles = new Set(); // session only, never saved
+function profileById(id) {
+  return profiles.normalizeProfiles(config.profiles)
+    .find((pr) => pr.id === id) || null;
+}
+function storedProfile(id) {
+  config.profiles = profiles.normalizeProfiles(config.profiles);
+  return config.profiles.find((pr) => pr.id === id) || null;
+}
+function wgKeyFile() {
+  return path.join(app.getPath('userData'), 'wireguard.key');
+}
+function wgKey() {
+  try {
+    const raw = fs.readFileSync(wgKeyFile());
+    if (raw.length === 32) return raw;
+  } catch (_) {}
+  const key = crypto.randomBytes(32);
+  fs.writeFileSync(wgKeyFile(), key, { mode: 0o600 });
+  return key;
+}
+function encryptSecret(text) {
+  try {
+    if (safeStorage.isEncryptionAvailable()) {
+      return 'ss1:' + safeStorage.encryptString(text)
+        .toString('base64');
+    }
+  } catch (_) {}
+  return wireguard.encryptConfig(text, wgKey());
+}
+function decryptSecret(stored) {
+  const v = String(stored || '');
+  if (v.startsWith('ss1:')) {
+    return safeStorage.decryptString(
+      Buffer.from(v.slice(4), 'base64'));
+  }
+  return wireguard.decryptConfig(v, wgKey());
+}
+function wireguardSummary(pr) {
+  if (!pr || !pr.wireguardEnc) return '';
+  try {
+    const parsed = wireguard.parse(decryptSecret(pr.wireguardEnc));
+    return parsed.ok ? wireguard.summary(parsed.config) : '';
+  } catch (_) { return ''; }
+}
+/** Renderer-safe profile: no PIN record, no encrypted conf. */
+function publicProfile(pr) {
+  const { pinRecord, wireguardEnc, ...rest } = pr;
+  return { ...rest,
+    pinSet: pinLock.hasRecord(pinRecord),
+    pinLocked: pinLock.isLocked(pr, unlockedProfiles),
+    wireguardSet: !!wireguardEnc,
+    wireguardSummary: wireguardSummary(pr),
+    wireguardStatus: wireguard.NOT_CONNECTED_LABEL };
+}
+function accountProfileLocked(slot) {
+  const a = account(slot);
+  if (!a) return null;
+  const pr = profileById(a.profileId);
+  return pr && pinLock.isLocked(pr, unlockedProfiles) ? pr : null;
+}
+/* Adblock matcher cache per slot: bundled rules + optional
+ * https update list (cached on disk, 5 MB cap, fetched lazily
+ * only when adblock is on and a URL is set). */
+const matcherBySlot = new Map(); // slot -> {key, matcher}
+const adblockFetchAt = new Map();
+function adblockCacheFile(url) {
+  const h = crypto.createHash('sha256').update(url)
+    .digest('hex').slice(0, 16);
+  return path.join(app.getPath('userData'),
+    'adblock-' + h + '.txt');
+}
+function matcherFor(slot) {
+  const cfg = sandboxOf(slot);
+  const allow = adblock.parseAllowlist(cfg.adblockAllowlist);
+  const url = adblock.validUpdateUrl(cfg.adblockUpdateUrl)
+    ? cfg.adblockUpdateUrl.trim() : '';
+  const key = [...allow].sort().join(',') + '|' + url;
+  const hit = matcherBySlot.get(slot);
+  if (hit && hit.key === key) return hit.matcher;
+  let rulesText = adblock.BUNDLED_RULES;
+  if (url) {
+    try {
+      const cached = fs.readFileSync(adblockCacheFile(url), 'utf8');
+      if (cached) rulesText += '\n' + cached;
+    } catch (_) {}
+    const last = adblockFetchAt.get(url) || 0;
+    if (Date.now() - last > 6 * 3600 * 1000) {
+      adblockFetchAt.set(url, Date.now());
+      fetch(url).then(async (res) => {
+        if (!res.ok) return;
+        if (Number(res.headers.get('content-length'))
+            > 5 * 1024 * 1024) return;
+        const text = (await res.text()).slice(0, 5 * 1024 * 1024);
+        fs.writeFileSync(adblockCacheFile(url), text);
+        matcherBySlot.delete(slot); // rebuilt on next request
+      }).catch(() => {});
+    }
+  }
+  const matcher = adblock.createMatcher(
+    adblock.parse(rulesText), allow);
+  matcherBySlot.set(slot, { key, matcher });
+  return matcher;
+}
+/* Passive media sniff (per account, memory only, capped).
+ * YouTube hosts are never recorded: no YouTube downloader. */
+const sniffedBySlot = new Map(); // slot -> Map(url -> item)
+function noteSniffed(slot, url, resourceType) {
+  if (!slot || media.isYouTubeUrl(url)) return;
+  const kind = media.classify(url);
+  if (kind === 'other') return;
+  if (resourceType && !['media', 'image', 'xhr', 'fetch', 'other']
+      .includes(resourceType)) return;
+  let map = sniffedBySlot.get(slot);
+  if (!map) { map = new Map(); sniffedBySlot.set(slot, map); }
+  if (!map.has(url)) {
+    map.set(url, { url, kind, label: '', watermarked:
+      /watermark/i.test(url), at: Date.now() });
+    while (map.size > 80) map.delete(map.keys().next().value);
+  }
+}
+/* Media queue (parallel, Range resume, pause/cancel/retry). */
+let mediaQueue = null;
+function mediaDestDir(sub) {
+  const dir = path.join(app.getPath('downloads'), 'MuseLEHA',
+    'Media', ...(sub ? [sub] : []));
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+async function cookieHeader(slot, url) {
+  if (!slot) return '';
+  try {
+    const ses = session.fromPartition(partitionOf(slot));
+    const cookies = await ses.cookies.get({ url });
+    return cookies.map((c) => c.name + '=' + c.value).join('; ');
+  } catch (_) { return ''; }
+}
+async function mediaHeaders(slot, url, referer) {
+  const headers = { 'User-Agent': uaForSlot(slot) };
+  const cookie = await cookieHeader(slot, url);
+  if (cookie) headers.Cookie = cookie;
+  if (referer) headers.Referer = referer;
+  return headers;
+}
+function getMediaQueue() {
+  if (mediaQueue) return mediaQueue;
+  mediaQueue = mediaDownload.createQueue({
+    parallel: 3,
+    onUpdate: (items) => sendUi({ type: 'media-queue', items }),
+    onDone: (it) => {
+      addLog('downloads', { slot: it.slot || 0,
+        account: it.accountName || 'Media',
+        filename: path.basename(it.dest), path: it.dest,
+        state: 'completed' });
+      if (it.channelId) {
+        config.mediaDownloadedIds = [...new Set(
+          [...(config.mediaDownloadedIds || []), it.channelId])]
+          .slice(-5000);
+        saveConfig();
+      }
+      notify('MuseLEHA — đã tải media', path.basename(it.dest),
+        it.slot || 0);
+      pushState();
+    },
+    onFailed: (it) => {
+      addLog('downloads', { slot: it.slot || 0,
+        account: it.accountName || 'Media',
+        filename: path.basename(it.dest), path: '',
+        state: 'failed', detail: it.error });
+      pushState();
+    },
+    downloadOne: async (it, signal, report) => {
+      const headers = await mediaHeaders(it.slot, it.url,
+        it.referer);
+      return mediaDownload.downloadFile({
+        url: it.url, dest: it.dest, headers, signal,
+        segments: it.segments, doneSegments: it.doneSegments,
+        onProgress: report,
+        onSegment: (n) => { it.doneSegments = n; } });
+    },
+  });
+  return mediaQueue;
+}
+function mediaFilename(item, fallbackExt) {
+  const raw = String(item.title || item.label || '')
+    .replace(/[\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim()
+    .slice(0, 80);
+  let ext = '';
+  try {
+    const m = /\.([a-z0-9]{2,5})$/i.exec(
+      new URL(item.url).pathname);
+    if (m) ext = '.' + m[1].toLowerCase();
+  } catch (_) {}
+  if (!ext || ext === '.m3u8' || ext === '.mpd') {
+    ext = fallbackExt || (item.audioOnly ? '.m4a'
+      : item.kind === 'image' ? '.jpg'
+      : item.kind === 'audio' ? '.mp3' : '.mp4');
+  }
+  return (raw || 'media-' + Date.now().toString(36)) + ext;
+}
+async function fetchText(slot, url) {
+  const gate = media.downloadGate(url);
+  if (gate) return { ok: false, error: gate };
+  const res = await fetch(url, {
+    headers: await mediaHeaders(slot, url), redirect: 'follow' });
+  const stop = media.stopReason(res.status);
+  if (stop) return { ok: false, error: stop, status: res.status };
+  if (!res.ok) {
+    return { ok: false, status: res.status,
+      error: 'Máy chủ trả HTTP ' + res.status + '.' };
+  }
+  return { ok: true, status: res.status,
+    text: (await res.text()).slice(0, 8 * 1024 * 1024) };
+}
 function publicState() {
   // Invariant: accounts exist => activeSlot is a created account.
   // A reload-triggered state push must never blank the main page
@@ -303,12 +560,22 @@ function publicState() {
       const member = { warm: views.has(a.slot), loading, working,
         waitingApproval };
       return { ...a, warm: member.warm, loading, working,
+        sandboxBlocked: blockedBySlot.get(a.slot) || 0,
+        adblockExceptions: (matcherBySlot.get(a.slot)
+          && matcherBySlot.get(a.slot).matcher
+            .allowedByException) || 0,
         presence: teamModel.presenceOf(member),
         presenceLabel: teamModel.statusLabel(member),
         active: a.slot === activeSlot };
     }),
+    profiles: profiles.normalizeProfiles(config.profiles)
+      .map(publicProfile),
     jobs: config.jobs.map((j) => ({ ...j, nextRun: j.enabled ? (schedule.nextRun(j, new Date()) || null) : null })),
-    settings: config.settings,
+    settings: { ...config.settings,
+      autoBackup: { ...(config.settings.autoBackup || {}),
+        passEnc: undefined,
+        hasPassword: !!(config.settings.autoBackup
+          && config.settings.autoBackup.passEnc) } },
     logs: config.logs,
     activeSlot,
     version: require('./package.json').version,
@@ -330,6 +597,7 @@ function publicState() {
     library: config.library || { version: 0, approvalGate: true, style: {}, items: [], pending: [], history: [], synced: {} },
     appPresets: appsCatalog.PRESETS,
     lastBackup: config.lastBackup || null,
+    mediaQueue: mediaQueue ? mediaQueue.snapshot() : [],
   };
 }
 let lastStateJson = '';
@@ -357,14 +625,44 @@ function cleanUA() {
   return identity.cleanUA(process.versions.chrome, process.platform);
 }
 const headerConfigured = new WeakSet();
-function configureSessionIdentity(ses) {
-  ses.setUserAgent(cleanUA(), 'vi-VN,vi,en-US,en');
+function sandboxOf(slot) {
+  const a = slot ? account(slot) : null;
+  // 1.9.14: override (Riêng) ?? profile (Theo hồ sơ) ?? default.
+  return profiles.effectiveSandbox(a, config.profiles);
+}
+function uaForSlot(slot) {
+  return slot ? sandbox.effectiveUA(sandboxOf(slot), cleanUA(),
+    process.versions.chrome) : cleanUA();
+}
+function uaForWc(wc) {
+  try {
+    const slot = slotByWcId(wc.id)
+      || (wc.session && sessionSlot.get(wc.session)) || 0;
+    return uaForSlot(slot);
+  } catch (_) { return cleanUA(); }
+}
+function configureSessionIdentity(ses, slot) {
+  const owner = slot || sessionSlot.get(ses) || 0;
+  if (owner) sessionSlot.set(ses, owner);
+  ses.setUserAgent(uaForSlot(owner), 'vi-VN,vi,en-US,en');
   try { ses.setSpellCheckerEnabled(false); } catch (_) {} // no red underlines, permanently
   if (headerConfigured.has(ses)) return;
   headerConfigured.add(ses);
   ses.webRequest.onBeforeSendHeaders((details, cb) => {
-    cb({ requestHeaders: identity.normalizeRequestHeaders(
-      details.requestHeaders, process.versions.chrome, process.platform) });
+    // Base clean-Chrome identity first, then THIS session's
+    // account sandbox (UA preset, DNT/Sec-GPC, third-party
+    // cookie stripping) read live, so a settings change applies
+    // to the next request of that partition only.
+    const base = identity.normalizeRequestHeaders(
+      details.requestHeaders, process.versions.chrome,
+      process.platform);
+    const ownerSlot = sessionSlot.get(ses) || 0;
+    cb({ requestHeaders: ownerSlot
+      ? sandbox.applySandboxHeaders(base, sandboxOf(ownerSlot), {
+          url: details.url, referrer: details.referrer,
+          defaultUA: cleanUA(),
+          chromeVersion: process.versions.chrome })
+      : base });
   });
   // 1.8.9: one permission policy for account/app/connector/popup
   // sessions. Previously account sessions only allowed muse.ai,
@@ -403,6 +701,166 @@ function configureSessionIdentity(ses) {
         (details && details.origin) || ''));
   } catch (_) {}
 }
+
+/* ---- 1.9.12 per-profile sandbox: session application ----
+ * Every hook below is installed on ONE account partition and
+ * reads that slot's config live. Apps, the connector vault and
+ * the default session never get these hooks. */
+const sandboxHooked = new Set();
+let blockedPushTimer = null;
+function noteBlocked(slot) {
+  blockedBySlot.set(slot, (blockedBySlot.get(slot) || 0) + 1);
+  // Throttled: the settings UI shows the count, but pushing
+  // state per blocked request would flicker the shell.
+  if (blockedPushTimer) return;
+  blockedPushTimer = setTimeout(() => {
+    blockedPushTimer = null;
+    pushState();
+  }, 1500);
+}
+function installSandboxHooks(ses, slot) {
+  if (sandboxHooked.has(slot)) return;
+  sandboxHooked.add(slot);
+  // Ad/tracker blocker + no-images. Main frame and protected
+  // hosts (muse.ai/anthropic/auth) are never cancelled --
+  // see sandbox.shouldBlockRequest/shouldBlockImage.
+  ses.webRequest.onBeforeRequest((details, cb) => {
+    const cfg = sandboxOf(slot);
+    noteSniffed(slot, details.url, details.resourceType);
+    let pageUrl = details.referrer || '';
+    if (!pageUrl && details.webContentsId) {
+      const owner = webContents.fromId(details.webContentsId);
+      if (owner && !owner.isDestroyed()) pageUrl = owner.getURL();
+    }
+    if (sandbox.shouldBlockRequest(cfg, details.url,
+        details.resourceType, pageUrl,
+        cfg.adblock ? matcherFor(slot) : null)) {
+      noteBlocked(slot);
+      cb({ cancel: true });
+      return;
+    }
+    if (sandbox.shouldBlockImage(cfg, details.url,
+        details.resourceType)) {
+      cb({ cancel: true });
+      return;
+    }
+    cb({});
+  });
+  // Block third-party cookies, response side: drop Set-Cookie
+  // when the response host is unrelated to the page host.
+  // Honest limit: with no referrer we cannot attribute the
+  // response, so it is treated as first-party and kept.
+  ses.webRequest.onHeadersReceived((details, cb) => {
+    const cfg = sandboxOf(slot);
+    if (cfg.blockThirdPartyCookies
+        && sandbox.isThirdParty(details.url, details.referrer)) {
+      cb({ responseHeaders:
+        sandbox.stripSetCookie(details.responseHeaders) });
+      return;
+    }
+    cb({});
+  });
+}
+async function applySandboxCss(wc, cfg, slot) {
+  let cosmetic = '';
+  if (cfg.adblock && slot) {
+    try {
+      cosmetic = matcherFor(slot).cosmeticCss(
+        new URL(wc.getURL()).hostname);
+    } catch (_) {}
+  }
+  const jobs = [
+    ['__sbDarkKey', cfg.darkPages ? sandbox.DARK_CSS : ''],
+    ['__sbNoImgKey', cfg.noImages ? sandbox.NO_IMAGES_CSS : ''],
+    ['__sbCosmeticKey', cosmetic],
+  ];
+  for (const [prop, css] of jobs) {
+    if (wc[prop]) {
+      try { await wc.removeInsertedCSS(wc[prop]); } catch (_) {}
+      wc[prop] = '';
+    }
+    if (css && !wc.isDestroyed()) {
+      try { wc[prop] = await wc.insertCSS(css); } catch (_) {}
+    }
+  }
+}
+async function applySandboxTimezone(wc, cfg) {
+  // CDP Emulation.setTimezoneOverride, fully guarded. Limit:
+  // the override lives with the debugger session, so another
+  // CDP user detaching (e.g. file attach) can reset it; it is
+  // re-applied on dom-ready and on every settings change.
+  if (!cfg.timezone && !wc.__sbTimezone) return;
+  let attachedHere = false;
+  try {
+    if (!wc.debugger.isAttached()) {
+      wc.debugger.attach('1.3');
+      attachedHere = true;
+    }
+    await wc.debugger.sendCommand('Emulation.setTimezoneOverride',
+      { timezoneId: cfg.timezone || '' });
+    wc.__sbTimezone = cfg.timezone;
+  } catch (_) { /* timezone override is best-effort */ }
+  if (attachedHere) {
+    try { wc.debugger.detach(); } catch (_) {}
+  }
+}
+function applySandboxToWc(slot, wc) {
+  if (!wc || wc.isDestroyed()) return;
+  const cfg = sandboxOf(slot);
+  try { wc.setUserAgent(uaForSlot(slot)); } catch (_) {}
+  try {
+    wc.setWebRTCIPHandlingPolicy(cfg.hideWebrtcIp
+      ? 'disable_non_proxied_udp' : 'default');
+  } catch (_) {}
+  applySandboxCss(wc, cfg, slot).catch(() => {});
+  applySandboxTimezone(wc, cfg).catch(() => {});
+}
+function wcsOfSlot(slot) {
+  const out = new Set();
+  const rec = views.get(slot);
+  if (rec && rec.wc) out.add(rec.wc);
+  for (const [k, wc] of tabWc) {
+    if (k.startsWith(slot + ':') && wc) out.add(wc);
+  }
+  return [...out].filter((wc) => !wc.isDestroyed());
+}
+/** Apply one account's sandbox to its partition + open tabs,
+ *  live. Other accounts' sessions are untouched. */
+function applySandboxSession(slot) {
+  slot = Number(slot);
+  if (!account(slot)) return { ok: false };
+  const ses = session.fromPartition(partitionOf(slot));
+  sessionSlot.set(ses, slot);
+  configureSessionIdentity(ses, slot);
+  installSandboxHooks(ses, slot);
+  const cfg = sandboxOf(slot);
+  matcherBySlot.delete(slot); // allowlist/URL may have changed
+  const rules = sandbox.buildProxyRules(cfg.proxy);
+  if (lastProxyRulesBySlot.get(slot) !== rules) {
+    lastProxyRulesBySlot.set(slot, rules);
+    // Empty rules = proxy off/invalid: force direct so a stale
+    // proxy from earlier settings never lingers.
+    ses.setProxy(rules ? { proxyRules: rules } : { mode: 'direct' })
+      .catch(() => {});
+  }
+  for (const wc of wcsOfSlot(slot)) applySandboxToWc(slot, wc);
+  return { ok: true };
+}
+// Proxy authentication: Chromium asks via the app 'login'
+// event. Answer only for the account that owns the requesting
+// webContents/session and only with that account's credentials.
+// (SOCKS5 username/password may not be offered by Chromium;
+// http/https proxy auth is the supported path.)
+app.on('login', (event, wc, _details, authInfo, callback) => {
+  if (!authInfo || !authInfo.isProxy || !wc) return;
+  const slot = slotByWcId(wc.id)
+    || (wc.session && sessionSlot.get(wc.session)) || 0;
+  const cfg = slot ? sandboxOf(slot) : null;
+  if (cfg && cfg.proxy.enabled && cfg.proxy.username) {
+    event.preventDefault();
+    callback(cfg.proxy.username, cfg.proxy.password || '');
+  }
+});
 try { app.userAgentFallback = cleanUA(); } catch (_) {}
 // No automation surface: pages must not see navigator.webdriver.
 // (preload-page.js also scrubs userAgentData brands in the page.)
@@ -425,7 +883,7 @@ function installPopupHandler(wc) {
   if (!wc || wc.__muselehaPopupHandler) return;
   wc.__muselehaPopupHandler = true;
   if (wc.getType && wc.getType() !== 'window') {
-    try { wc.setUserAgent(cleanUA()); } catch (_) {}
+    try { wc.setUserAgent(uaForWc(wc)); } catch (_) {}
   }
   wc.setWindowOpenHandler(({ url, features }) => {
     // File/Drive link (target=_blank / window.open): background
@@ -477,7 +935,7 @@ function installPopupHandler(wc) {
   wc.on('did-create-window', (child) => {
     try { child.removeMenu(); } catch (_) {}
     try { child.setMenuBarVisibility(false); } catch (_) {}
-    try { child.webContents.setUserAgent(cleanUA()); } catch (_) {}
+    try { child.webContents.setUserAgent(uaForWc(wc)); } catch (_) {}
     // Same session object as the opener (set in the popup options):
     // cookies land in the opener's partition. Re-assert identity on
     // that session and tell the shell when the popup closes so a
@@ -496,6 +954,15 @@ function installPopupHandler(wc) {
     if (params.linkURL && classifyDownloadUrl(params.linkURL)) items.push(
       { label: 'Tải file về máy', click: () => startBackgroundDownload(wc, params.linkURL, '') });
     if (params.linkURL) items.push(
+      // 1.9.14: open link in a new tab of the SAME account
+      // (same partition/login/sandbox); cap enforced in renderer.
+      { label: 'Mở trong thẻ mới', click: () => {
+          const slot = slotByWcId(wc.id)
+            || (wc.session && sessionSlot.get(wc.session)) || 0;
+          if (slot) sendUi({ type: 'tab-new-url', slot,
+            url: params.linkURL });
+          else shell.openExternal(params.linkURL);
+        } },
       { label: 'Open link in browser', click: () => shell.openExternal(params.linkURL) },
       { label: 'Copy link', click: () => require('electron').clipboard.writeText(params.linkURL) },
       { type: 'separator' });
@@ -542,10 +1009,14 @@ function setupVaultSession() {
 const configuredSessions = new Set();
 function setupSession(slot) {
   const ses = session.fromPartition(partitionOf(slot));
-  if (configuredSessions.has(slot)) return ses;
-  configuredSessions.add(slot);
-  configureSessionIdentity(ses); // incl. Google/WebAuthn permissions
-  ses.on('will-download', (_e, item, wc) => handleDownload(slot, item, '', wc));
+  sessionSlot.set(ses, slot);
+  if (!configuredSessions.has(slot)) {
+    configuredSessions.add(slot);
+    configureSessionIdentity(ses, slot); // incl. Google/WebAuthn permissions
+    ses.on('will-download', (_e, item, wc) => handleDownload(slot, item, '', wc));
+  }
+  // 1.9.12: this partition's sandbox (proxy/hooks/UA), live.
+  applySandboxSession(slot);
   return ses;
 }
 function uniquePath(dir, filename) {
@@ -925,7 +1396,8 @@ function attachAppWebContents(msg, wc) {
 // injection and crash recovery all live here; layout does not.
 function attachWebContents(slot, wc) {
   setupSession(slot);
-  wc.setUserAgent(cleanUA());
+  wc.setUserAgent(uaForSlot(slot));
+  applySandboxToWc(slot, wc); // WebRTC policy, dark/no-images, tz
   try { wc.setBackgroundThrottling(false); } catch (_) {}
   if (wc.__muselehaAttached) return;
   wc.__muselehaAttached = true;
@@ -954,7 +1426,11 @@ function attachWebContents(slot, wc) {
     if (isMainFrame) logNav('nav-fail', { slot, code,
       url: navLog.sanitizeUrl(url) });
   });
-  wc.on('dom-ready', () => injectAutomation(slot, wc));
+  wc.on('dom-ready', () => {
+    injectAutomation(slot, wc);
+    applySandboxToWc(slot, wc); // CSS/tz are per-document
+  });
+  wc.on('did-finish-load', () => applySandboxToWc(slot, wc));
   wc.on('render-process-gone', (_e, details) => {
     logNav('render-gone', { slot, reason: details && details.reason });
     /* manual reload only; never auto-load */
@@ -1011,9 +1487,22 @@ function lastUsedSlot() {
   if (!created.length) return 0;
   return created.slice().sort((x, y) => (y.lastOpened || 0) - (x.lastOpened || 0))[0].slot;
 }
-function openAccount(slot) {
+function openAccount(slot, opts) {
   const a = account(slot);
   if (!a || !a.created) return { ok: false, error: 'Tài khoản chưa được tạo.' };
+  const lockedPr = (opts && opts.internal)
+    ? null : accountProfileLocked(slot);
+  if (lockedPr) {
+    sendUi({ type: 'pin-required', profileId: lockedPr.id,
+      profileName: lockedPr.name, slot });
+    return { ok: false, pinRequired: true,
+      profileId: lockedPr.id,
+      error: 'Hồ sơ ' + lockedPr.name + ' đang khoá PIN.' };
+  }
+  // Sleeping accounts never load a page; wake first (1.9.11).
+  if (accountState.sleepModeOf(a) !== 0) {
+    return { ok: false, error: 'Tài khoản đang ngủ đông — đánh thức trước.' };
+  }
   setupSession(slot);
   activeSlot = slot;
   config.activeSlot = slot;
@@ -1035,6 +1524,11 @@ function openAccount(slot) {
   return { ok: true };
 }
 async function ensureViewForJob(slot) {
+  const lockedPr = accountProfileLocked(slot);
+  if (lockedPr) {
+    throw new Error('Hồ sơ ' + lockedPr.name
+      + ' đang khoá PIN — mở khoá trước khi chạy việc nền.');
+  }
   setupSession(slot);
   sendUi({ type: 'ensure-webview', slot });
   const start = Date.now();
@@ -1566,7 +2060,13 @@ async function attachToAccount(slot, files) {
 function collectEntries() {
   const userData = app.getPath('userData');
   const entries = [];
-  const meta = { app: 'MuseLEHA Desktop', version: require('./package.json').version, platform: 'win32', createdAt: new Date().toISOString() };
+  const meta = { app: 'MuseLEHA Desktop',
+    version: require('./package.json').version, platform: 'win32',
+    createdAt: new Date().toISOString(), encrypted: true,
+    includesPartitions: true,
+    warning: 'File chứa cookie/session đăng nhập của mọi '
+      + 'tài khoản — giữ như mật khẩu, khôi phục không cần '
+      + 'đăng nhập lại.' };
   entries.push({ name: 'meta.json', data: Buffer.from(JSON.stringify(meta, null, 1)) });
   entries.push({ name: 'museleha-config.json', data: Buffer.from(JSON.stringify(config, null, 1)) });
   const localState = path.join(userData, 'Local State');
@@ -1611,6 +2111,14 @@ async function flushAllSessions() {
   }
 }
 async function writeBackupTo(filePath, password) {
+  // 1.9.15: backup always encrypted (AES-256-GCM + PBKDF2
+  // passphrase, MLEHA1). It contains every partition's
+  // cookie/session so restore needs no re-login -- a plain
+  // copy would hand over every login, so there is none.
+  if (!password || String(password).length < 4) {
+    throw new Error('Sao lưu bắt buộc đặt mật khẩu mã hoá '
+      + '(ít nhất 4 ký tự) vì file chứa phiên đăng nhập.');
+  }
   // Close views + flush so every partition (Muse, apps, vault) is
   // consistent. Full backup: all partitions + config (tabs, team
   // workflows, apps) + jobs.
@@ -1627,16 +2135,15 @@ async function writeBackupTo(filePath, password) {
     const entries = collectEntries();
     const res = await backup.writeZip(entries, tmpZip);
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    if (password) await backup.encryptFile(tmpZip, filePath, password);
-    else fs.copyFileSync(tmpZip, filePath);
+    await backup.encryptFile(tmpZip, filePath, password);
     config.lastBackup = { time: Date.now(), path: filePath, ok: true,
       bytes: fs.statSync(filePath).size };
     saveConfig(true);
     const back = stateRecovery.pickActiveSlot(config.accounts,
       slotBeforeBackup);
-    if (back) openAccount(back); else pushState();
+    if (back) openAccount(back, { internal: true }); else pushState();
     return { ok: true, filePath, files: res.files,
-      bytes: fs.statSync(filePath).size, encrypted: !!password };
+      bytes: fs.statSync(filePath).size, encrypted: true };
   } finally {
     try { fs.unlinkSync(tmpZip); } catch (_) {}
   }
@@ -1645,7 +2152,7 @@ async function doBackup(password) {
   const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '').replace(/(\d{8})(\d{4})/, '$1-$2');
   const { canceled, filePath } = await dialog.showSaveDialog(win, {
     title: 'Sao lưu MuseLEHA',
-    defaultPath: path.join(app.getPath('documents'), `MuseLEHA-backup-${stamp}.${password ? 'mleha' : 'zip'}`),
+    defaultPath: path.join(app.getPath('documents'), `MuseLEHA-backup-${stamp}.mleha`),
     filters: [{ name: 'MuseLEHA backup', extensions: ['mleha', 'zip'] }],
   });
   if (canceled || !filePath) return { ok: false, canceled: true };
@@ -1660,12 +2167,21 @@ async function runAutoBackup(reason) {
   try {
     const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, '')
       .replace(/(\d{8})(\d{6})/, '$1-$2');
-    const filePath = path.join(dest, `MuseLEHA-backup-${stamp}.zip`);
-    const res = await writeBackupTo(filePath, '');
+    let autoPass = '';
+    try {
+      if (ab.passEnc) autoPass = decryptSecret(ab.passEnc);
+    } catch (_) {}
+    if (!autoPass) {
+      throw new Error('Sao lưu tự động chưa có mật khẩu mã hoá '
+        + '— đặt mật khẩu trong Cài đặt → Sao lưu tự động. '
+        + 'Không tạo bản sao lưu không mã hoá chứa session.');
+    }
+    const filePath = path.join(dest, `MuseLEHA-backup-${stamp}.mleha`);
+    const res = await writeBackupTo(filePath, autoPass);
     // Retention: keep the newest N auto backups in the destination.
     const keep = Math.max(1, Math.min(100, Number(ab.retention) || 7));
     const files = fs.readdirSync(dest)
-      .filter((n) => /^MuseLEHA-backup-.*\.zip$/.test(n))
+      .filter((n) => /^MuseLEHA-backup-.*\.(zip|mleha)$/.test(n))
       .map((n) => ({ n, t: fs.statSync(path.join(dest, n)).mtimeMs }))
       .sort((a, b) => b.t - a.t);
     for (const f of files.slice(keep)) {
@@ -1725,7 +2241,12 @@ async function restorePrepare(password) {
     const extractDir = path.join(tmpDir, 'data');
     fs.mkdirSync(extractDir, { recursive: true });
     await backup.extractZip(zipPath, extractDir, allowed);
-    let summary = { files: entries.length, accounts: 0, createdAt: '' };
+    let summary = { files: entries.length, accounts: 0,
+      createdAt: '', encrypted: !!pendingRestore.encrypted,
+      partitions: entries.filter(
+        (e) => e.name.startsWith('Partitions/')).length,
+      warning: 'Bản sao lưu chứa cookie/session — khôi phục '
+        + 'xong dùng tiếp, không đăng nhập lại.' };
     try {
       const cfg = JSON.parse(fs.readFileSync(path.join(extractDir, 'museleha-config.json'), 'utf8'));
       summary.accounts = (cfg.accounts || []).filter((a) => a.created).length;
@@ -1829,7 +2350,7 @@ function registerIpc() {
     return { maximized: win.isMaximized() };
   });
   ipcMain.handle('open-account', (_e, slot) => openAccount(slot));
-  ipcMain.handle('create-account', (_e, slot, name) => {
+  ipcMain.handle('create-account', (_e, slot, name, profileId) => {
     const addT0 = Date.now();
     let a = account(slot);
     if (!a || a.created) {
@@ -1840,7 +2361,10 @@ function registerIpc() {
     }
     a.created = true;
     a.off = false;
+    a.sleepMode = 0;
     a.name = (name || '').trim() || 'Muse ' + slot;
+    if (profileId && profiles.normalizeProfiles(config.profiles)
+        .some((pr) => pr.id === profileId)) a.profileId = profileId;
     // Debounced save (openAccount saves too): no double
     // whole-config fsync on the add-account tap path.
     saveConfig();
@@ -1851,9 +2375,36 @@ function registerIpc() {
   });
   ipcMain.handle('update-account', (_e, slot, patch) => {
     const a = account(slot);
+    // 1.9.12 sandbox: merge + validate BEFORE mutating anything,
+    // so an invalid proxy rejects the whole save honestly.
+    let sandboxPatch = null;
+    if (patch.settings && patch.settings.sandbox) {
+      sandboxPatch = sandbox.mergeSandbox(
+        a.settings && a.settings.sandbox, patch.settings.sandbox);
+      const v = sandbox.validateProxy(sandboxPatch.proxy);
+      if (!v.ok) return { ok: false, error: v.errors.join(' ') };
+      if (sandboxPatch.adblockUpdateUrl
+          && !adblock.validUpdateUrl(
+            sandboxPatch.adblockUpdateUrl)) {
+        return { ok: false, error: 'URL cập nhật danh sách '
+          + 'chặn quảng cáo phải là https hợp lệ.' };
+      }
+    }
+    if (patch.profileId !== undefined) {
+      const mv = profiles.moveAccount(config.accounts,
+        config.profiles, slot, patch.profileId);
+      if (!mv.ok) return { ok: false, error: mv.error };
+      a.profileId = patch.profileId;
+    }
     if (patch.name !== undefined) a.name = String(patch.name).trim() || a.name;
     if (patch.color) a.color = patch.color;
-    if (patch.off !== undefined) a.off = patch.off === true;
+    if (patch.sleepMode !== undefined) {
+      a.sleepMode = accountState.normalizeSleepMode(patch.sleepMode, false);
+      a.off = a.sleepMode !== 0;
+    } else if (patch.off !== undefined) {
+      a.off = patch.off === true;
+      a.sleepMode = a.off ? 2 : 0; // legacy Off -> hidden
+    }
     // Token meters: unknown (-1) never erases a known stored value.
     const pctOk = (v) => Number(v) >= 0 && Number(v) <= 100;
     if (patch.tokenPercent !== undefined && pctOk(patch.tokenPercent)) {
@@ -1893,6 +2444,11 @@ function registerIpc() {
       if (patch.settings.zoom !== undefined) {
         a.settings.zoom = Math.min(200, Math.max(50, Math.round(Number(patch.settings.zoom) || 100)));
       }
+      if (patch.settings.sandboxOverride !== undefined) {
+        a.settings.sandboxOverride =
+          patch.settings.sandboxOverride === true;
+      }
+      if (sandboxPatch) a.settings.sandbox = sandboxPatch;
     }
     const tokenKeys = ['tokenPercent', 'tokenWeeklyPercent',
       'tokenAdditionalPercent', 'tokenAdditionalUnlimited',
@@ -1900,10 +2456,26 @@ function registerIpc() {
     const tokenOnly = Object.keys(patch).length > 0 &&
       Object.keys(patch).every((k) => tokenKeys.includes(k));
     if (tokenOnly) { saveConfig(); return { ok: true }; }
+    if (a.off) {
+      // Sleeping: unload page/process, session kept on disk.
+      destroyView(slot);
+      if (activeSlot === slot) {
+        const awake = config.accounts.find((x) => x.created
+          && accountState.sleepModeOf(x) === 0);
+        if (awake) { saveConfig(true); return openAccount(awake.slot); }
+        activeSlot = 0; config.activeSlot = 0;
+      }
+    }
     if (a.created && !a.off && a.settings.keepAlive && !views.has(slot)) ensureViewForJob(slot).catch(() => {});
     enforceWarmLimit();
     saveConfig(true);
-    if (patch.settings || patch.off !== undefined) injectAutomation(slot, null, true);
+    if (patch.settings || patch.off !== undefined || patch.sleepMode !== undefined) injectAutomation(slot, null, true);
+    // Live-apply to this account's partition/tabs only.
+    if (sandboxPatch || patch.profileId !== undefined
+        || (patch.settings
+          && patch.settings.sandboxOverride !== undefined)) {
+      applySandboxSession(slot);
+    }
     pushState();
     buildTrayMenu();
     return { ok: true };
@@ -1933,6 +2505,9 @@ function registerIpc() {
     config.connectorGrants = config.connectorGrants.filter((g) => g.slot !== slot);
     if (config.mainApproverSlot === slot) config.mainApproverSlot = 0;
     delete config.seenDownloads[slot];
+    blockedBySlot.delete(Number(slot));
+    lastProxyRulesBySlot.delete(Number(slot));
+    sandboxHooked.delete(Number(slot));
     saveConfig(true);
     const next = wasActive
       ? stateRecovery.pickActiveSlot(config.accounts, 0) : activeSlot;
@@ -1943,6 +2518,412 @@ function registerIpc() {
   };
   ipcMain.handle('delete-account', deleteAccount);
   ipcMain.handle('delete-account-data', deleteAccount);
+  // 1.9.14 Hồ sơ: create/rename/delete/move + profile sandbox.
+  // Deleting a profile moves accounts to Mặc định, never deletes
+  // accounts/logins. Profile sandbox edits live-apply to every
+  // inheriting (Theo hồ sơ) account in that profile.
+  const applyProfileAccounts = (profileId) => {
+    for (const a of config.accounts) {
+      if (a.created && a.profileId === profileId
+          && !(a.settings && a.settings.sandboxOverride)) {
+        applySandboxSession(a.slot);
+      }
+    }
+  };
+  ipcMain.handle('profile-create', (_e, name) => {
+    const r = profiles.createProfile(config.profiles, name,
+      () => 'p' + Date.now().toString(36)
+        + Math.random().toString(36).slice(2, 6));
+    if (!r.ok) return { ok: false, error: r.error };
+    config.profiles = r.profiles;
+    saveConfig(true); pushState();
+    return { ok: true, profile: r.profile };
+  });
+  ipcMain.handle('profile-rename', (_e, id, name) => {
+    const r = profiles.renameProfile(config.profiles, id, name);
+    if (!r.ok) return { ok: false, error: r.error };
+    config.profiles = r.profiles;
+    saveConfig(true); pushState();
+    return { ok: true };
+  });
+  ipcMain.handle('profile-delete', (_e, id) => {
+    const r = profiles.deleteProfile(config.profiles,
+      config.accounts, id);
+    if (!r.ok) return { ok: false, error: r.error };
+    config.profiles = r.profiles;
+    config.accounts = r.accounts;
+    saveConfig(true);
+    applyProfileAccounts(profiles.DEFAULT_PROFILE_ID);
+    pushState();
+    return { ok: true, moved: r.moved };
+  });
+  ipcMain.handle('profile-move-account', (_e, slot, profileId) => {
+    const r = profiles.moveAccount(config.accounts,
+      config.profiles, slot, profileId);
+    if (!r.ok) return { ok: false, error: r.error };
+    config.accounts = r.accounts;
+    saveConfig(true);
+    applySandboxSession(Number(slot));
+    pushState();
+    return { ok: true };
+  });
+  ipcMain.handle('profile-set-sandbox', (_e, id, patch) => {
+    if (patch && patch.adblockUpdateUrl
+        && !adblock.validUpdateUrl(patch.adblockUpdateUrl)) {
+      return { ok: false, error: 'URL cập nhật danh sách '
+        + 'chặn quảng cáo phải là https hợp lệ.' };
+    }
+    const r = profiles.setProfileSandbox(config.profiles, id, patch);
+    if (!r.ok) return { ok: false, error: r.error };
+    config.profiles = r.profiles;
+    saveConfig(true);
+    applyProfileAccounts(id);
+    pushState();
+    return { ok: true, sandbox: r.sandbox };
+  });
+
+  /* ---- 1.9.15 profile PIN (PBKDF2, UI lock, no biometric
+   * prompt on desktop) ---- */
+  ipcMain.handle('profile-pin-set', (_e, id, pin, currentPin) => {
+    const pr = storedProfile(id);
+    if (!pr) return { ok: false, error: 'Không tìm thấy hồ sơ.' };
+    if (pinLock.hasRecord(pr.pinRecord)
+        && !unlockedProfiles.has(id)
+        && !pinLock.verify(pr.pinRecord, currentPin || '')) {
+      return { ok: false,
+        error: 'Nhập PIN hiện tại để đổi/xoá PIN.' };
+    }
+    if (!pin) {
+      pr.pinRecord = ''; pr.pinFailures = 0;
+      pr.pinLockedUntilMs = 0;
+      unlockedProfiles.delete(id);
+    } else {
+      if (!pinLock.validPin(pin)) {
+        return { ok: false,
+          error: 'PIN gồm 4–12 chữ số.' };
+      }
+      pr.pinRecord = pinLock.createRecord(pin);
+      pr.pinFailures = 0; pr.pinLockedUntilMs = 0;
+      unlockedProfiles.add(id);
+    }
+    saveConfig(true); pushState();
+    return { ok: true, pinSet: !!pr.pinRecord };
+  });
+  ipcMain.handle('profile-unlock', (_e, id, pin) => {
+    const pr = storedProfile(id);
+    if (!pr) return { ok: false, error: 'Không tìm thấy hồ sơ.' };
+    const r = pinLock.attempt(pr, pin, Date.now());
+    pr.pinFailures = r.failures;
+    pr.pinLockedUntilMs = r.lockedUntilMs;
+    if (r.ok) unlockedProfiles.add(id);
+    saveConfig(true); pushState();
+    return { ok: r.ok, error: r.error };
+  });
+  ipcMain.handle('profile-lock', (_e, id) => {
+    unlockedProfiles.delete(id);
+    for (const a of config.accounts) {
+      if (a.profileId === id) destroyView(a.slot);
+    }
+    pushState();
+    return { ok: true };
+  });
+  /* ---- 1.9.15 WireGuard config per profile: import/validate/
+   * encrypted storage, honest not-connected status. The tunnel
+   * itself runs in the official WireGuard app, not here. ---- */
+  ipcMain.handle('profile-wireguard-set',
+      (_e, id, name, text) => {
+        const pr = storedProfile(id);
+        if (!pr) return { ok: false, error: 'Không tìm thấy hồ sơ.' };
+        if (!text) {
+          pr.wireguardEnc = ''; pr.wireguardName = '';
+          saveConfig(true); pushState();
+          return { ok: true, cleared: true,
+            status: wireguard.NOT_CONNECTED_LABEL };
+        }
+        const parsed = wireguard.parse(text);
+        if (!parsed.ok) return { ok: false, error: parsed.error };
+        pr.wireguardEnc = encryptSecret(String(text));
+        pr.wireguardName = String(name || '').slice(0, 120);
+        saveConfig(true); pushState();
+        return { ok: true,
+          summary: wireguard.summary(parsed.config),
+          fullTunnel: wireguard.isFullTunnel(parsed.config),
+          status: wireguard.NOT_CONNECTED_LABEL };
+      });
+  ipcMain.handle('profile-wireguard-export', async (_e, id) => {
+    const pr = storedProfile(id);
+    if (!pr || !pr.wireguardEnc) {
+      return { ok: false, error: 'Hồ sơ chưa có cấu hình WireGuard.' };
+    }
+    let text = '';
+    try { text = decryptSecret(pr.wireguardEnc); }
+    catch (_) {
+      return { ok: false,
+        error: 'Không giải mã được cấu hình đã lưu trên máy này.' };
+    }
+    const picked = await dialog.showSaveDialog(win, {
+      title: 'Xuất cấu hình WireGuard (.conf)',
+      defaultPath: path.join(app.getPath('documents'),
+        (pr.wireguardName || 'museleha-wireguard') + '.conf'),
+      filters: [{ name: 'WireGuard', extensions: ['conf'] }],
+    });
+    if (picked.canceled || !picked.filePath) {
+      return { ok: false, canceled: true };
+    }
+    fs.writeFileSync(picked.filePath, text, { mode: 0o600 });
+    return { ok: true, path: picked.filePath,
+      status: wireguard.NOT_CONNECTED_LABEL };
+  });
+  /* ---- 1.9.15 Burn: really clear cookie/cache/history/storage
+   * for one account partition, or one incognito partition. ---- */
+  ipcMain.handle('burn-data', async (_e, input) => {
+    const opts = input || {};
+    const storages = [];
+    if (opts.cookies) storages.push('cookies');
+    if (opts.cache) storages.push('cachestorage', 'shadercache');
+    if (opts.history) {
+      storages.push('localstorage', 'indexdb', 'websql',
+        'serviceworkers', 'filesystem');
+    }
+    if (!storages.length && !opts.cache) {
+      return { ok: false, error: 'Chọn ít nhất một loại dữ liệu.' };
+    }
+    let ses = null;
+    if (opts.incognitoTab) {
+      ses = session.fromPartition('incognito-'
+        + Number(opts.slot) + '-'
+        + String(opts.incognitoTab).replace(/[^a-z0-9-]/gi, ''));
+    } else if (opts.slot) {
+      ses = session.fromPartition(partitionOf(Number(opts.slot)));
+    } else {
+      return { ok: false, error: 'Chưa chọn tài khoản.' };
+    }
+    try {
+      if (storages.length) {
+        await ses.clearStorageData({ storages });
+      }
+      if (opts.cache) await ses.clearCache();
+      if (opts.cookies) await ses.cookies.flushStore();
+    } catch (e) {
+      return { ok: false, error: 'Đốt dữ liệu thất bại: '
+        + e.message };
+    }
+    return { ok: true, cleared: storages };
+  });
+  /* ---- 1.9.15 media downloader ---- */
+  ipcMain.handle('media-list', async (_e, slot) => {
+    const sniffed = [...(sniffedBySlot.get(Number(slot))
+      || new Map()).values()];
+    let extracted = [];
+    const rec = views.get(Number(slot));
+    const wc = rec && rec.wc;
+    if (wc && !wc.isDestroyed()
+        && !media.isYouTubeUrl(wc.getURL())) {
+      try {
+        const json = await wc.executeJavaScript(
+          media.extractionScript(), true);
+        extracted = JSON.parse(json || '[]');
+      } catch (_) {}
+    }
+    const merged = media.dedupe(
+      [...extracted, ...sniffed].filter(
+        (it) => !media.downloadGate(it.url)), 80)
+      .map((it) => ({ ...it,
+        kind: it.kind || media.classify(it.url),
+        watermarkLabel: media.watermarkLabel(it) }));
+    return { ok: true, items: merged,
+      pageUrl: wc && !wc.isDestroyed() ? wc.getURL() : '',
+      youtubeNoted: !!(wc && !wc.isDestroyed()
+        && media.isYouTubeUrl(wc.getURL()))
+        ? media.YOUTUBE_NOTED_ONLY : '' };
+  });
+  ipcMain.handle('media-probe', async (_e, slot, url) => {
+    const gate = media.downloadGate(url);
+    if (gate) return { ok: false, error: gate };
+    const kind = media.classify(url);
+    if (kind !== 'hls' && kind !== 'dash') {
+      return { ok: true, variants: [{ url, kind,
+        label: 'Mặc định', audioOnly: kind === 'audio' }] };
+    }
+    const got = await fetchText(Number(slot), url);
+    if (!got.ok) return got;
+    if (kind === 'hls') {
+      const parsed = media.parseHls(got.text, url);
+      if (parsed.encrypted) {
+        return { ok: false, error: 'Luồng HLS có mã hoá/DRM '
+          + '— không tải, không phá DRM.' };
+      }
+      if (parsed.live) {
+        return { ok: false,
+          error: 'Luồng trực tiếp (live) chưa hỗ trợ tải.' };
+      }
+      const variants = parsed.master
+        ? media.sortByQuality(parsed.variants)
+        : [{ url, kind, label: 'Mặc định', audioOnly: false }];
+      return { ok: true, variants };
+    }
+    const parsed = media.parseDash(got.text, url);
+    if (parsed.drm) {
+      return { ok: false, error: 'Luồng DASH có DRM '
+        + '(ContentProtection) — không tải, không phá DRM.' };
+    }
+    return { ok: true,
+      variants: media.sortByQuality(parsed.representations) };
+  });
+  ipcMain.handle('media-enqueue', async (_e, input) => {
+    const it = input || {};
+    const gate = media.downloadGate(it.url);
+    if (gate) return { ok: false, error: gate };
+    const slot = Number(it.slot) || 0;
+    const acc = slot ? account(slot) : null;
+    let segments = null;
+    let url = it.url;
+    const kind = it.kind || media.classify(url);
+    if (kind === 'hls' || kind === 'dash') {
+      const got = await fetchText(slot, url);
+      if (!got.ok) return got;
+      if (kind === 'hls') {
+        const parsed = media.parseHls(got.text, url);
+        if (parsed.encrypted) {
+          return { ok: false,
+            error: 'Luồng HLS có mã hoá/DRM — không tải.' };
+        }
+        if (parsed.master) {
+          const pick = it.audioOnly
+            ? media.pickAudioOnly(parsed.variants)
+            : media.pickHighest(parsed.variants);
+          if (!pick) return { ok: false, error: 'Không có luồng.' };
+          return enqueueResolved(pick.url, 'hls', it, slot, acc);
+        }
+        segments = [...(parsed.initSegment
+          ? [parsed.initSegment] : []), ...parsed.segments];
+      } else {
+        const parsed = media.parseDash(got.text, url);
+        if (parsed.drm) {
+          return { ok: false,
+            error: 'Luồng DASH có DRM — không tải.' };
+        }
+        const pick = it.audioOnly
+          ? media.pickAudioOnly(parsed.representations)
+          : media.pickHighest(parsed.representations);
+        if (!pick) return { ok: false, error: 'Không có luồng.' };
+        const segKey = Object.keys(parsed.segments).find(
+          (k) => k.startsWith(pick.url + '|'));
+        segments = (segKey && parsed.segments[segKey].length)
+          ? parsed.segments[segKey] : null;
+        url = pick.url;
+      }
+    }
+    const dir = mediaDestDir(it.channelFolder
+      ? media.channelFolder(it.channelFolder) : '');
+    const dest = uniquePath(dir, mediaFilename(
+      { ...it, url, kind }, it.audioOnly ? '.m4a' : ''));
+    return getMediaQueue().add({ url, kind, dest, slot,
+      title: it.title || '', label: it.label || '',
+      audioOnly: !!it.audioOnly, segments,
+      referer: it.referer || '',
+      channelId: it.channelId || '',
+      watermarked: !!it.watermarked,
+      accountName: acc ? acc.name : 'Media' });
+    async function enqueueResolved(variantUrl, vKind, orig,
+        vSlot, vAcc) {
+      return ipcEnqueueVariant(variantUrl, vKind, orig, vSlot, vAcc);
+    }
+  });
+  async function ipcEnqueueVariant(url, kind, orig, slot, acc) {
+    const got = await fetchText(slot, url);
+    if (!got.ok) return got;
+    const parsed = media.parseHls(got.text, url);
+    if (parsed.encrypted) {
+      return { ok: false, error: 'Luồng HLS có mã hoá/DRM.' };
+    }
+    const dir = mediaDestDir(orig.channelFolder
+      ? media.channelFolder(orig.channelFolder) : '');
+    const dest = uniquePath(dir, mediaFilename(
+      { ...orig, url, kind }, orig.audioOnly ? '.m4a' : ''));
+    return getMediaQueue().add({ url, kind, dest, slot,
+      title: orig.title || '', label: orig.label || '',
+      audioOnly: !!orig.audioOnly,
+      segments: [...(parsed.initSegment
+        ? [parsed.initSegment] : []), ...parsed.segments],
+      referer: orig.referer || '',
+      channelId: orig.channelId || '',
+      watermarked: !!orig.watermarked,
+      accountName: acc ? acc.name : 'Media' });
+  }
+  ipcMain.handle('media-queue-act', (_e, id, action) => {
+    if (action === 'clear-finished') {
+      return getMediaQueue().clearFinished();
+    }
+    return getMediaQueue().act(id, action);
+  });
+  ipcMain.handle('media-channel-collect',
+      async (_e, slot, pageUrl) => {
+        const gate = media.downloadGate(pageUrl);
+        if (gate) return { ok: false, error: gate };
+        const got = await fetchText(Number(slot), pageUrl);
+        if (!got.ok) return got;
+        const stop = media.stopReason(200, got.text.slice(0, 4000));
+        if (stop && !media.collectChannelItems(
+            got.text, pageUrl).length) {
+          return { ok: false, error: stop };
+        }
+        const items = media.collectChannelItems(got.text, pageUrl);
+        return { ok: true, items,
+          folder: media.channelFolder('', pageUrl) };
+      });
+  ipcMain.handle('media-channel-start', async (_e, input) => {
+    const it = input || {};
+    const gate = media.downloadGate(it.pageUrl);
+    if (gate) return { ok: false, error: gate };
+    const slot = Number(it.slot) || 0;
+    const selected = media.skipDownloaded(
+      media.select(it.items || [], it.from, it.to, it.count),
+      new Set(config.mediaDownloadedIds || []));
+    if (!selected.length) {
+      return { ok: false, error: 'Không còn mục nào để tải '
+        + '(đã tải hết hoặc khoảng chọn trống).' };
+    }
+    const folder = media.channelFolder(it.folder, it.pageUrl);
+    let queued = 0;
+    const errors = [];
+    // Sequential resolve with throttle; downloads themselves
+    // run in the parallel queue. Stop on 429/login wall.
+    for (let i = 0; i < selected.length; i++) {
+      const ci = selected[i];
+      if (i > 0) await sleep(media.throttleMs(i));
+      const got = await fetchText(slot, ci.url);
+      if (!got.ok) {
+        errors.push(ci.url + ': ' + got.error);
+        if (got.status === 429 || got.status === 401
+            || got.status === 403) break;
+        continue;
+      }
+      const found = media.extractFromHtml(got.text, ci.url)
+        .filter((x) => x.kind === 'video' || x.kind === 'hls'
+          || x.kind === 'dash');
+      const pick = media.pickHighest(found);
+      if (!pick) {
+        errors.push(ci.url + ': không thấy media công khai');
+        continue;
+      }
+      const dir = mediaDestDir(folder);
+      const dest = uniquePath(dir, mediaFilename(
+        { url: pick.url, kind: pick.kind,
+          title: ci.title || ci.id.replace(/[:/]/g, '-') }));
+      const r = getMediaQueue().add({ url: pick.url,
+        kind: pick.kind, dest, slot, title: ci.title || ci.id,
+        label: pick.label || '', referer: ci.url,
+        channelId: ci.id, watermarked: !!pick.watermarked,
+        accountName: 'Kênh ' + folder });
+      if (r.ok) queued++;
+      else errors.push(ci.url + ': ' + r.error);
+    }
+    return { ok: queued > 0, queued,
+      skipped: (it.items || []).length - selected.length,
+      errors: errors.slice(0, 10),
+      error: queued ? '' : (errors[0] || 'Không tải được mục nào.') };
+  });
   ipcMain.handle('close-account', (_e, slot) => {
     destroyView(slot);
     if (activeSlot === Number(slot)) {
@@ -1955,6 +2936,89 @@ function registerIpc() {
     }
     pushState();
     return { ok: true };
+  });
+  // 1.9.12 page tools for one account's active tab.
+  ipcMain.handle('sandbox-page-tool', async (_e, slot, tool) => {
+    const rec = views.get(Number(slot));
+    const wc = rec && rec.wc;
+    if (!wc || wc.isDestroyed()) {
+      return { ok: false,
+        error: 'Tài khoản chưa mở trang nào để dùng công cụ.' };
+    }
+    try {
+      if (tool === 'editor' || tool === 'editor-undo'
+          || tool === 'editor-reset') {
+        // Lazy: the editor script is injected only when the
+        // user opens it; it makes no network calls and edits
+        // live only in this page copy (labelled in-page).
+        if (tool === 'editor') {
+          await wc.executeJavaScript(pageEditor.SCRIPT, true);
+        } else {
+          await wc.executeJavaScript(pageEditor.command(
+            tool === 'editor-undo' ? 'undo' : 'reset'), true);
+        }
+        return { ok: true, label: pageEditor.LABEL };
+      }
+      if (tool === 'editor-shot') {
+        await wc.executeJavaScript(
+          pageEditor.command('hide-bar'), true).catch(() => {});
+        await sleep(150);
+        const img = await wc.capturePage();
+        await wc.executeJavaScript(
+          pageEditor.command('show-bar'), true).catch(() => {});
+        const dir = path.join(app.getPath('downloads'),
+          'MuseLEHA', 'Chinh-sua-trang');
+        fs.mkdirSync(dir, { recursive: true });
+        const file = path.join(dir, 'trang-'
+          + new Date().toISOString().slice(0, 19)
+            .replace(/[-:T]/g, '') + '.png');
+        fs.writeFileSync(file, img.toPNG());
+        try { clipboard.writeImage(img); } catch (_) {}
+        return { ok: true, path: file, label: pageEditor.LABEL };
+      }
+      if (tool === 'reader') {
+        const r = await wc.executeJavaScript(
+          sandbox.READER_SCRIPT, true);
+        return { ok: true, state: r };
+      }
+      if (tool === 'unlock-copy') {
+        await wc.executeJavaScript(sandbox.UNLOCK_COPY_SCRIPT, true);
+        return { ok: true };
+      }
+      if (tool === 'translate') {
+        const url = sandbox.translateUrl(wc.getURL(), 'vi');
+        if (!url) return { ok: false,
+          error: 'Trang này không dịch theo cách này được ' +
+            '(trang Muse/đăng nhập hoặc không phải http/https).' };
+        await wc.loadURL(url);
+        return { ok: true };
+      }
+      if (tool === 'print') {
+        wc.print({ silent: false, printBackground: true });
+        return { ok: true };
+      }
+      if (tool === 'pdf') {
+        const title = (wc.getTitle() || 'trang')
+          .replace(/[\\/:*?"<>|]/g, '_').slice(0, 80);
+        const picked = await dialog.showSaveDialog(win, {
+          title: 'Lưu trang thành PDF',
+          defaultPath: path.join(app.getPath('downloads'),
+            title + '.pdf'),
+          filters: [{ name: 'PDF', extensions: ['pdf'] }],
+        });
+        if (picked.canceled || !picked.filePath) {
+          return { ok: false, canceled: true };
+        }
+        const data = await wc.printToPDF(
+          { printBackground: true });
+        fs.writeFileSync(picked.filePath, data);
+        return { ok: true, path: picked.filePath };
+      }
+      return { ok: false, error: 'Công cụ không hợp lệ.' };
+    } catch (e) {
+      return { ok: false,
+        error: 'Không chạy được công cụ: ' + (e && e.message || e) };
+    }
   });
   ipcMain.handle('nav', (_e, action) => {
     activeSlot = stateRecovery.repairActiveState(
@@ -2021,15 +3085,19 @@ function registerIpc() {
   ipcMain.handle('save-tabs', (_e, slot, tabs, activeTabId, tabNames) => {
     const a = account(Number(slot));
     if (!a) return { ok: false };
-    const clean = stateRecovery.sanitizeTabs(
-      (Array.isArray(tabs) ? tabs : []).map((t) => ({
-        id: String((t && t.id) || ''),
-        url: String((t && t.url) || '').slice(0, 2000),
-        title: String((t && t.title) || '').slice(0, 200),
-        autoTitle: String((t && t.autoTitle) || '').slice(0, 120),
-        customTitle: String((t && t.customTitle) || '').slice(0, 120),
-      })), String(activeTabId || ''), 'https://muse.ai/');
-    a.tabs = clean.tabs;
+    const clean = profiles.sanitizeAccountTabs(
+      (Array.isArray(tabs) ? tabs : [])
+        .filter((t) => !(t && t.incognito))
+        .map((t) => ({
+          id: String((t && t.id) || ''),
+          url: String((t && t.url) || '').slice(0, 2000),
+          title: String((t && t.title) || '').slice(0, 200),
+          autoTitle: String((t && t.autoTitle) || '').slice(0, 120),
+          customTitle: String((t && t.customTitle) || '').slice(0, 120),
+          pinned: !!(t && t.pinned),
+          group: String((t && t.group) || '').slice(0, 40),
+        })), String(activeTabId || ''), 'https://muse.ai/');
+    a.tabs = clean.tabs.map(({ loaded, ...t }) => t);
     a.activeTabId = clean.activeId;
     if (tabNames && typeof tabNames === 'object' && !Array.isArray(tabNames)) {
       a.tabNames = Object.fromEntries(Object.entries(tabNames).slice(0, 300)
@@ -2050,7 +3118,14 @@ function registerIpc() {
     config.settings.warmLimit = Math.max(1, Math.min(50,
       Number(config.settings.warmLimit) || 3));
     if (patch.autoBackup) {
-      config.settings.autoBackup = { ...(config.settings.autoBackup || {}), ...patch.autoBackup };
+      const { password: abPassword, passEnc: _drop, ...abRest } =
+        patch.autoBackup;
+      config.settings.autoBackup = {
+        ...(config.settings.autoBackup || {}), ...abRest };
+      if (abPassword) {
+        config.settings.autoBackup.passEnc =
+          encryptSecret(String(abPassword));
+      }
     }
     config.settings.theme = identity.normalizeThemeMode(config.settings.theme);
     config.settings.themeName = identity.normalizeThemeName(config.settings.themeName);

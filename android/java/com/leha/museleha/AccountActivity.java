@@ -19,6 +19,9 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Process;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintManager;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -26,6 +29,7 @@ import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
 import android.webkit.GeolocationPermissions;
+import android.webkit.HttpAuthHandler;
 import android.webkit.PermissionRequest;
 import android.webkit.SslErrorHandler;
 import android.webkit.ValueCallback;
@@ -46,12 +50,19 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.webkit.ScriptHandler;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+
 import java.text.SimpleDateFormat;
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * One Muse account. Each slot runs in its own process (:accNN) with its own
@@ -65,6 +76,16 @@ public abstract class AccountActivity extends Activity {
     private static final int REQ_WEB_PERMISSIONS = 42;
 
     private WebView webView;
+    // 1.9.14 tabs within this account: webView is always the
+    // ACTIVE tab's view; background tabs keep their own WebView
+    // (own URL/history) hidden in contentBox, same process/login/
+    // sandbox/proxy. Lazy: a tab's WebView is created on first
+    // switch, so restore loads only the active tab.
+    private TabState.State tabState;
+    private final java.util.Map<String, WebView> tabViews =
+            new java.util.LinkedHashMap<>();
+    private LinearLayout tabStripBox;
+    private HorizontalScrollView tabStripScroll;
     private ProgressBar progress;
     private LinearLayout stripBox;
     private HorizontalScrollView stripScroll;
@@ -119,6 +140,30 @@ public abstract class AccountActivity extends Activity {
     private long lastCookieFlushAt;
     private long createdAtMs;
     private boolean inPip;
+    // 1.9.12 per-profile sandbox state for THIS slot/process only.
+    private String originalUa; // stripped WebView UA, for Mặc định
+    private volatile Sandbox.Config sandboxCfg;
+    private String sandboxKeyApplied;
+    private String proxyLoggedKey;
+    // 1.9.13 document-start identity script handlers, per view.
+    private final java.util.Map<WebView, ScriptHandler> docStartHandlers =
+            new java.util.WeakHashMap<>();
+    private final java.util.Map<WebView, String> docStartKeys =
+            new java.util.WeakHashMap<>();
+    // Dedupe the "Đã tự duyệt" chip: at most once per 8s window,
+    // however many approve callbacks arrive (1.9.13 bug fix).
+    private long lastApproveChipAt;
+    private final AtomicInteger blockedPending = new AtomicInteger();
+    // 1.9.15: adblock matcher (built lazily, only when on),
+    // passive media sniff list (no polling), page editor state.
+    private volatile AdBlock.Matcher adBlockMatcher;
+    private volatile String adBlockMatcherKey = "";
+    private volatile String lastPageUrl = "";
+    private final java.util.List<MediaSniff.Item> sniffedMedia =
+            java.util.Collections.synchronizedList(new ArrayList<>());
+    private boolean editorOpen = false;
+    private boolean profileGatePending = false;
+    private volatile long lastBlockedFlushAt;
     private static final String[] PANEL_LABELS = {"", "Lịch gửi việc", "Tải về",
             "Nhật ký", "Cài đặt tài khoản"};
     private static final int[] PANEL_ICONS = {0, R.drawable.ic_calendar,
@@ -143,8 +188,15 @@ public abstract class AccountActivity extends Activity {
             catch (Exception ignored) {}
         }, "museleha-preconnect").start();
         Store.Account account = Store.loadAccount(this, slot());
+        tabState = Store.loadTabs(this, slot());
+        // 1.9.15 profile lock: locked profile asks PIN/biometric
+        // before the first page load in this process.
+        final Profiles.Profile gateProfile =
+                Store.profileOf(this, account);
+        profileGatePending = !ProfileLockUi.isUnlocked(gateProfile);
         buildUi(account);
         setupWebView(webView);
+        rebuildTabStrip();
 
         Store.saveState(this, slot(), null, null, System.currentTimeMillis());
 
@@ -152,20 +204,56 @@ public abstract class AccountActivity extends Activity {
         // instance state; only load a URL into a blank WebView (cold start
         // or process death), never reload a live page on return/switch.
         boolean restored = false;
-        if (savedInstanceState != null) {
+        if (profileGatePending) {
+            if (webView != null) webView.setVisibility(View.GONE);
+            ProfileLockUi.check(this, gateProfile, () -> {
+                profileGatePending = false;
+                if (webView != null) {
+                    webView.setVisibility(View.VISIBLE);
+                    TabState.Tab at = tabState == null ? null
+                            : tabState.active();
+                    loadUrlWithSandboxHeaders(webView, at != null
+                            ? at.url
+                            : Store.homeUrlForSlot(this, slot()));
+                }
+            });
+        } else if (savedInstanceState != null) {
             try {
                 restored = webView.restoreState(savedInstanceState) != null
                         && webView.getUrl() != null;
             } catch (Exception ignored) {
             }
         }
-        if (!restored && webView.getUrl() == null) {
+        if (!profileGatePending && !restored
+                && webView.getUrl() == null) {
             // 1 account = 1 Muse: reopen this account's last page.
             // This is the ONLY loadUrl on entry: cold start / process
             // death. Warm return/switch never reloads (onResume).
-            String startUrl = Store.homeUrlForSlot(this, slot());
+            TabState.Tab activeTab = tabState == null ? null
+                    : tabState.active();
+            String startUrl = activeTab != null
+                    ? activeTab.url
+                    : Store.homeUrlForSlot(this, slot());
             pendingDraft = Store.loadDraft(this, slot());
-            webView.loadUrl(startUrl);
+            // 1.9.13: when this account has a proxy, the first
+            // load waits for ProxyController's callback so the
+            // very first request already goes via the proxy
+            // (4s safety fallback so a stuck callback can never
+            // leave a blank account).
+            Sandbox.Config coldCfg = sandboxCfg;
+            if (SandboxProxy.needsWait(coldCfg)) {
+                final boolean[] loaded = {false};
+                Runnable firstLoad = () -> {
+                    if (loaded[0]) return;
+                    loaded[0] = true;
+                    loadUrlWithSandboxHeaders(webView, startUrl);
+                };
+                SandboxProxy.apply(coldCfg,
+                        () -> webView.post(firstLoad));
+                webView.postDelayed(firstLoad, 4000);
+            } else {
+                loadUrlWithSandboxHeaders(webView, startUrl);
+            }
             Perf.log(getFilesDir(), "cold-load acc" + slot(),
                     System.currentTimeMillis() - createdAtMs);
         }
@@ -241,6 +329,26 @@ public abstract class AccountActivity extends Activity {
         avatarRow.addView(Ui.iconButton(this, R.drawable.ic_more, "Menu",
                 Ui.text(this), v -> showMenu()));
         bar.addView(avatarRow);
+        // 1.9.14 compact tab strip for THIS account: initial +
+        // title + close per tab, + opens a new tab (cap 8).
+        LinearLayout tabRow = new LinearLayout(this);
+        tabRow.setOrientation(LinearLayout.HORIZONTAL);
+        tabRow.setGravity(Gravity.CENTER_VERTICAL);
+        tabRow.setPadding(Ui.dp(this, 6), 0, Ui.dp(this, 4),
+                Ui.dp(this, 4));
+        tabStripScroll = new HorizontalScrollView(this);
+        tabStripScroll.setHorizontalScrollBarEnabled(false);
+        tabStripScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        tabStripBox = new LinearLayout(this);
+        tabStripBox.setOrientation(LinearLayout.HORIZONTAL);
+        tabStripBox.setGravity(Gravity.CENTER_VERTICAL);
+        tabStripScroll.addView(tabStripBox);
+        tabRow.addView(tabStripScroll, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        tabRow.addView(Ui.iconButton(this, R.drawable.ic_plus,
+                "Thẻ mới", Ui.text(this),
+                v -> newTab(Store.HOME_URL)));
+        bar.addView(tabRow);
         root.addView(bar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -254,9 +362,35 @@ public abstract class AccountActivity extends Activity {
         // Content fills the rest. Panels overlay content only; the warm
         // WebViews stay alive underneath, switching never reloads.
         contentBox = new FrameLayout(this);
-        webView = new WebView(this);
-        contentBox.addView(webView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // Reuse warm tab views across chrome rebuilds (theme):
+        // only the active tab is visible, others stay hidden.
+        if (tabState == null) tabState = Store.loadTabs(this, slot());
+        TabState.Tab activeTab = tabState.active();
+        webView = activeTab == null ? null
+                : tabViews.get(activeTab.id);
+        if (webView == null) {
+            webView = new WebView(this);
+            if (activeTab != null) {
+                tabViews.put(activeTab.id, webView);
+                activeTab.loaded = true;
+            }
+        }
+        for (java.util.Map.Entry<String, WebView> e
+                : tabViews.entrySet()) {
+            WebView v = e.getValue();
+            ViewGroup parent = (ViewGroup) v.getParent();
+            if (parent != null) parent.removeView(v);
+            v.setVisibility(v == webView
+                    ? View.VISIBLE : View.GONE);
+            contentBox.addView(v, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        if (webView.getParent() == null) {
+            contentBox.addView(webView, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+        }
         panelBox = new LinearLayout(this);
         panelBox.setOrientation(LinearLayout.VERTICAL);
         panelBox.setBackgroundColor(Ui.bg(this));
@@ -290,23 +424,10 @@ public abstract class AccountActivity extends Activity {
                     android.content.res.ColorStateList.valueOf(Ui.accent(this)));
         }
         Store.Account account = Store.loadAccount(this, slot());
-        WebView keep = webView;
+        // buildUi reuses every warm tab WebView (1.9.14), so page/
+        // scroll/draft of all tabs survive the theme flip.
         buildUi(account);
-        // buildUi created one fresh blank WebView: drop only that one and
-        // swap the warm one back in, preserving page/scroll/draft exactly.
-        WebView fresh = webView;
-        if (fresh != null && fresh != keep) {
-            ViewGroup parent = (ViewGroup) fresh.getParent();
-            if (parent != null) parent.removeView(fresh);
-            fresh.destroy();
-        }
-        webView = keep;
-        ViewGroup parent = (ViewGroup) keep.getParent();
-        if (parent != null) parent.removeView(keep);
-        keep.setVisibility(View.VISIBLE);
-        contentBox.addView(keep, 0, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
+        rebuildTabStrip();
         if (panelIndex != 0) showPanel(panelIndex);
     }
 
@@ -337,7 +458,8 @@ public abstract class AccountActivity extends Activity {
             try {
                 String url = target.getUrl();
                 if (url == null || "about:blank".equals(url)) {
-                    target.loadUrl(Store.homeUrlForSlot(this, slot()));
+                    loadUrlWithSandboxHeaders(target,
+                            Store.homeUrlForSlot(this, slot()));
                 } else {
                     target.reload();
                 }
@@ -721,6 +843,359 @@ public abstract class AccountActivity extends Activity {
         }), 1500);
     }
 
+    /** Apply a sleep mode: background off both modes, session
+     *  kept; wake restores exactly, no re-login. */
+    private void applySleepMode(Store.Account a, int mode) {
+        a.setSleepMode(mode);
+        Store.saveAccount(this, a);
+        if (a.sleeping()) {
+            Scheduler.stopKeepAlive(this, a.slot);
+            if (a.slot == slot() && webView != null) {
+                webView.removeCallbacks(tokenRunnable);
+                // 1.9.14: hibernation sleeps ALL tabs; wake
+                // restores the active tab (list persisted).
+                syncActiveTabFromView();
+                if (tabState != null) {
+                    tabState = TabState.sleepAll(tabState);
+                    persistTabs();
+                }
+                for (WebView v : tabViews.values()) {
+                    AutoEngine.setPageActive(v, false);
+                    try { v.onPause(); } catch (Exception ignored) {}
+                }
+            }
+        }
+        if (a.slot == slot() && webView != null && bridge != null) {
+            AutoEngine.attachAndInject(webView, bridge, slot());
+        }
+        rebuildStrip();
+        if (a.sleeping() && a.slot == slot()) {
+            // Own account asleep: leave its page for an awake one
+            // (WebView/process not kept loaded while sleeping).
+            for (Store.Account other : Store.orderedAccounts(this)) {
+                if (other.used() && !other.sleeping()
+                        && other.slot != slot()) {
+                    Store.openSlot(this, other.slot);
+                    break;
+                }
+            }
+        }
+    }
+
+    private void wakeDialog(final Store.Account a) {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(a.displayName() + " đang ngủ đông")
+                .setMessage(a.sleepLabel()
+                        + " · vẫn đăng nhập, chạy nền đang tắt.")
+                .setPositiveButton("Đánh thức", (d, w) -> {
+                    applySleepMode(a, 0);
+                    if (a.slot != slot()) Store.openSlot(this, a.slot);
+                })
+                .setNegativeButton("Để ngủ tiếp", null)
+                .show();
+    }
+
+    // ---------- 1.9.14 tabs within this account ----------
+
+    private void persistTabs() {
+        if (tabState != null) Store.saveTabs(this, slot(), tabState);
+    }
+
+    private void syncActiveTabFromView() {
+        if (tabState == null || webView == null) return;
+        TabState.Tab t = tabState.active();
+        if (t == null) return;
+        String url = webView.getUrl();
+        if (url != null && url.startsWith("http")) t.url = url;
+        String title = webView.getTitle();
+        if (title != null && !title.trim().isEmpty()) t.title = title;
+    }
+
+    private boolean activeIncognito() {
+        return tabState != null && tabState.active() != null
+                && tabState.active().incognito;
+    }
+
+    /** Persist last URL/title — never for an incognito tab. */
+    private void saveStateGuarded(String url, String title) {
+        if (activeIncognito()) return;
+        Store.saveState(this, slot(), url, title, 0);
+    }
+
+    private String incognitoProfileName() {
+        return "incognito-" + Store.suffix(slot());
+    }
+
+    private WebView ensureTabView(TabState.Tab tab, boolean load) {
+        WebView v = tabViews.get(tab.id);
+        if (v != null) return v;
+        v = new WebView(this);
+        if (tab.incognito) {
+            // Isolated Chromium profile for incognito tabs where
+            // the WebView provider supports multi-profile; wiped
+            // on close/burn. Unsupported: no-cache + honest note,
+            // cookies then share the account profile (stated).
+            if (Burn.multiProfileSupported()) {
+                try {
+                    WebViewCompat.setProfile(v, incognitoProfileName());
+                } catch (Exception ignored) {}
+            } else {
+                Toast.makeText(this, "Máy này chưa hỗ trợ hồ sơ ẩn "
+                        + "danh riêng — thẻ ẩn danh chỉ tắt bộ nhớ đệm, "
+                        + "cookie vẫn chung tài khoản",
+                        Toast.LENGTH_LONG).show();
+            }
+        }
+        tabViews.put(tab.id, v);
+        v.setVisibility(View.GONE);
+        if (contentBox != null) {
+            int idx = panelBox == null ? contentBox.getChildCount()
+                    : contentBox.indexOfChild(panelBox);
+            contentBox.addView(v, Math.max(0, idx),
+                    new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        setupWebView(v);
+        if (tab.incognito) {
+            try {
+                v.getSettings().setCacheMode(
+                        WebSettings.LOAD_NO_CACHE);
+            } catch (Exception ignored) {}
+        }
+        if (load) {
+            tab.loaded = true;
+            loadUrlWithSandboxHeaders(v, tab.url);
+        }
+        return v;
+    }
+
+    private void switchTab(String tabId) {
+        if (tabState == null) return;
+        TabState.Result r = TabState.switchTo(tabState, tabId);
+        if (!r.ok) return;
+        syncActiveTabFromView();
+        WebView old = webView;
+        if (old != null && old != tabViews.get(tabId)) {
+            // Background tab: automation/token/auto-approve stop
+            // (page-active off + timers paused). Downloads from a
+            // background tab still notify via the download
+            // listener; nothing auto-approves silently back there.
+            AutoEngine.setPageActive(old, false);
+            try { old.onPause(); } catch (Exception ignored) {}
+            old.setVisibility(View.GONE);
+        }
+        tabState = r.state;
+        TabState.Tab tab = tabState.active();
+        boolean lazy = tabViews.get(tab.id) == null;
+        webView = ensureTabView(tab, lazy);
+        webView.setVisibility(View.VISIBLE);
+        try { webView.onResume(); } catch (Exception ignored) {}
+        AutoEngine.setPageActive(webView, true);
+        injectPageScripts(webView, true);
+        persistTabs();
+        rebuildTabStrip();
+        updateBackState();
+        scheduleTokenScan(0);
+    }
+
+    private void newTab(String url) {
+        if (tabState == null) tabState = Store.loadTabs(this, slot());
+        syncActiveTabFromView();
+        TabState.Result r = TabState.add(tabState, url);
+        if (!r.ok) {
+            Toast.makeText(this, r.error, Toast.LENGTH_LONG).show();
+            return;
+        }
+        WebView old = webView;
+        if (old != null) {
+            AutoEngine.setPageActive(old, false);
+            try { old.onPause(); } catch (Exception ignored) {}
+            old.setVisibility(View.GONE);
+        }
+        tabState = r.state;
+        webView = ensureTabView(r.tab, true);
+        webView.setVisibility(View.VISIBLE);
+        persistTabs();
+        rebuildTabStrip();
+        updateBackState();
+    }
+
+    private void newIncognitoTab(String url) {
+        if (tabState == null) tabState = Store.loadTabs(this, slot());
+        syncActiveTabFromView();
+        TabState.Result r = TabState.addIncognito(tabState, url);
+        if (!r.ok) {
+            Toast.makeText(this, r.error, Toast.LENGTH_LONG).show();
+            return;
+        }
+        WebView old = webView;
+        if (old != null) {
+            AutoEngine.setPageActive(old, false);
+            try { old.onPause(); } catch (Exception ignored) {}
+            old.setVisibility(View.GONE);
+        }
+        tabState = r.state;
+        webView = ensureTabView(r.tab, true);
+        webView.setVisibility(View.VISIBLE);
+        persistTabs(); // incognito tab itself is not persisted
+        rebuildTabStrip();
+        updateBackState();
+        Toast.makeText(this, "Thẻ ẩn danh · đóng thẻ là xoá dữ liệu "
+                + "của thẻ này", Toast.LENGTH_SHORT).show();
+    }
+
+    private void tabActionsDialog(final TabState.Tab tab) {
+        String[] labels = {
+                tab.pinned ? "Bỏ ghim thẻ" : "Ghim thẻ",
+                "Đặt nhóm thẻ",
+                "Thẻ ẩn danh mới",
+                "Đóng thẻ"};
+        int[] icons = {R.drawable.ic_star, R.drawable.ic_layers,
+                R.drawable.ic_eye, R.drawable.ic_x};
+        Ui.choiceSheet(this, R.drawable.ic_layers,
+                "Thẻ: " + tab.label(), labels, icons, -1, which -> {
+                    if (which == 0) {
+                        TabState.Result r = TabState.setPinned(
+                                tabState, tab.id, !tab.pinned);
+                        if (r.ok) {
+                            tabState = r.state;
+                            persistTabs();
+                            rebuildTabStrip();
+                        }
+                    } else if (which == 1) {
+                        groupTabDialog(tab);
+                    } else if (which == 2) {
+                        newIncognitoTab(Store.HOME_URL);
+                    } else {
+                        closeTab(tab.id);
+                    }
+                });
+    }
+
+    private void groupTabDialog(final TabState.Tab tab) {
+        final EditText input = dialogInput("Tên nhóm (trống = bỏ nhóm)",
+                tab.group);
+        Ui.sheet(this, R.drawable.ic_layers, "Nhóm thẻ", null,
+                dialogBox(input), java.util.Arrays.asList(
+                        Ui.cancelAction(),
+                        Ui.primary(R.drawable.ic_check, "Lưu nhóm", () -> {
+                            TabState.Result r = TabState.setGroup(
+                                    tabState, tab.id,
+                                    input.getText().toString());
+                            if (r.ok) {
+                                tabState = r.state;
+                                persistTabs();
+                                rebuildTabStrip();
+                            }
+                        })));
+    }
+
+    private void closeTab(String tabId) {
+        if (tabState == null) return;
+        syncActiveTabFromView();
+        boolean wasActive = tabId.equals(tabState.activeId);
+        boolean wasIncognito = false;
+        for (TabState.Tab t : tabState.tabs) {
+            if (t.id.equals(tabId)) wasIncognito = t.incognito;
+        }
+        TabState.Result r = TabState.close(tabState, tabId);
+        if (!r.ok) {
+            Toast.makeText(this, r.error, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        WebView v = tabViews.remove(tabId);
+        if (v != null) {
+            ViewGroup parent = (ViewGroup) v.getParent();
+            if (parent != null) parent.removeView(v);
+            try { v.stopLoading(); v.destroy(); }
+            catch (Exception ignored) {}
+        }
+        tabState = r.state;
+        if (wasActive) {
+            TabState.Tab tab = tabState.active();
+            boolean lazy = tabViews.get(tab.id) == null;
+            webView = ensureTabView(tab, lazy);
+            webView.setVisibility(View.VISIBLE);
+            try { webView.onResume(); } catch (Exception ignored) {}
+            AutoEngine.setPageActive(webView, true);
+        }
+        if (wasIncognito) {
+            boolean anyLeft = false;
+            for (TabState.Tab t : tabState.tabs) {
+                if (t.incognito) anyLeft = true;
+            }
+            if (!anyLeft) Burn.burnIncognitoProfile(
+                    incognitoProfileName());
+        }
+        persistTabs();
+        rebuildTabStrip();
+        updateBackState();
+    }
+
+    /** Compact tab strip: initial + title + close, active ringed. */
+    private void rebuildTabStrip() {
+        if (tabStripBox == null || tabState == null) return;
+        tabStripBox.removeAllViews();
+        java.util.List<TabState.Tab> stripTabs =
+                new ArrayList<>(tabState.tabs);
+        stripTabs.sort((a, b) -> {
+            int c = Boolean.compare(b.pinned, a.pinned);
+            if (c != 0) return c;
+            String ga = a.group == null ? "" : a.group;
+            String gb = b.group == null ? "" : b.group;
+            if (ga.isEmpty() != gb.isEmpty()) {
+                return ga.isEmpty() ? 1 : -1;
+            }
+            return ga.compareToIgnoreCase(gb);
+        });
+        for (final TabState.Tab tab : stripTabs) {
+            boolean active = tab.id.equals(tabState.activeId);
+            LinearLayout chip = new LinearLayout(this);
+            chip.setOrientation(LinearLayout.HORIZONTAL);
+            chip.setGravity(Gravity.CENTER_VERTICAL);
+            chip.setPadding(Ui.dp(this, 8), Ui.dp(this, 4),
+                    Ui.dp(this, 2), Ui.dp(this, 4));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(0, 0, Ui.dp(this, 6), 0);
+            chip.setLayoutParams(lp);
+            chip.setBackground(Ui.boundedRipple(this,
+                    active ? Ui.accentSoft(this)
+                            : android.graphics.Color.TRANSPARENT, 12));
+            chip.setClickable(true);
+            chip.setContentDescription("Thẻ " + tab.label()
+                    + (active ? ", đang mở" : ""));
+            TextView initial = Ui.label(this, tab.initial(), 11,
+                    active ? Ui.accent(this) : Ui.muted(this), true);
+            chip.addView(initial);
+            String tabLabel = (tab.pinned ? "📌 " : "")
+                    + (tab.incognito ? "Ẩn danh · " : "")
+                    + (tab.group != null && !tab.group.isEmpty()
+                            ? tab.group + " · " : "")
+                    + tab.label();
+            TextView title = Ui.label(this, tabLabel, 12,
+                    active ? Ui.text(this) : Ui.muted(this), active);
+            title.setSingleLine(true);
+            title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            title.setMaxWidth(Ui.dp(this, 120));
+            title.setPadding(Ui.dp(this, 5), 0, Ui.dp(this, 2), 0);
+            chip.addView(title);
+            if (!tab.pinned) {
+                chip.addView(Ui.iconButton(this, R.drawable.ic_x,
+                        "Đóng thẻ", Ui.muted(this),
+                        v -> closeTab(tab.id)));
+            }
+            chip.setOnClickListener(v -> switchTab(tab.id));
+            chip.setOnLongClickListener(v -> {
+                tabActionsDialog(tab);
+                return true;
+            });
+            tabStripBox.addView(chip);
+        }
+    }
+
     /** Avatar strip: used accounts (+ current), active ringed with name. */
     private void rebuildStrip() {
         if (stripBox == null) return;
@@ -731,14 +1206,56 @@ public abstract class AccountActivity extends Activity {
         activeItem = null;
         java.util.List<Store.Account> stripAccounts =
                 Store.orderedAccounts(this);
+        java.util.List<Store.Account> visible = new ArrayList<>();
         for (Store.Account a : stripAccounts) {
             if (!a.used() && a.slot != slot()) continue;
-            // Off accounts are hidden from the strip; they stay in
-            // Settings/management with an easy On switch, login kept.
-            if (a.off && a.slot != slot()) continue;
-            View item = avatarItem(a);
-            stripBox.addView(item);
-            if (a.slot == slot()) activeItem = item;
+            // Hibernate-hidden accounts leave the strip; gray
+            // hibernation stays visible fully grayscale (1.9.11).
+            // Both stay in management with easy wake, login kept.
+            if (a.hiddenSleep() && a.slot != slot()) continue;
+            visible.add(a);
+        }
+        // 1.9.14: strip grouped by Hồ sơ with a compact header
+        // per profile (only when >1 profile has visible accounts).
+        java.util.Map<Integer, String> assign =
+                new java.util.LinkedHashMap<>();
+        java.util.List<Integer> order = new ArrayList<>();
+        java.util.Map<Integer, Store.Account> bySlot =
+                new java.util.HashMap<>();
+        for (Store.Account a : visible) {
+            assign.put(a.slot, a.profileId);
+            order.add(a.slot);
+            bySlot.put(a.slot, a);
+        }
+        java.util.List<Profiles.Profile> profiles =
+                Store.loadProfiles(this);
+        java.util.Map<String, java.util.List<Integer>> groups =
+                Profiles.groupSlots(profiles, assign, order);
+        boolean showHeaders = groups.size() > 1;
+        for (java.util.Map.Entry<String,
+                java.util.List<Integer>> g : groups.entrySet()) {
+            if (showHeaders) {
+                LinearLayout head = new LinearLayout(this);
+                head.setOrientation(LinearLayout.VERTICAL);
+                head.setGravity(Gravity.CENTER);
+                head.setPadding(Ui.dp(this, 6), Ui.dp(this, 2),
+                        Ui.dp(this, 2), 0);
+                TextView label = Ui.label(this,
+                        Profiles.byId(profiles, g.getKey()).name,
+                        10, Ui.muted(this), true);
+                label.setSingleLine(true);
+                label.setMaxWidth(Ui.dp(this, 72));
+                label.setEllipsize(
+                        android.text.TextUtils.TruncateAt.END);
+                head.addView(label);
+                stripBox.addView(head);
+            }
+            for (Integer slotId : g.getValue()) {
+                Store.Account a = bySlot.get(slotId);
+                View item = avatarItem(a);
+                stripBox.addView(item);
+                if (a.slot == slot()) activeItem = item;
+            }
         }
         if (activeItem != null) {
             stripScroll.post(() -> {
@@ -763,12 +1280,20 @@ public abstract class AccountActivity extends Activity {
         item.setTag(a.slot);
         Store.State aState = Store.loadState(this, a.slot);
         item.setContentDescription(a.displayName()
-                + ". Token bổ sung còn "
-                + TokenUsage.additionalLabel(
+                + (a.sleeping() ? ". " + a.sleepLabel()
+                        + ", chạm để đánh thức" : "")
+                + (TokenUsage.hasAdditional(
                         aState.tokenAdditionalPercent,
                         aState.tokenAdditionalUnlimited)
-                + ". Hạn mức tuần còn "
-                + TokenUsage.label(aState.tokenPercent)
+                        ? ". Token bổ sung còn "
+                                + TokenUsage.additionalLabel(
+                                        aState.tokenAdditionalPercent,
+                                        aState.tokenAdditionalUnlimited)
+                        : "")
+                + (aState.tokenPercent >= 0
+                        ? ". Hạn mức tuần còn "
+                                + TokenUsage.label(aState.tokenPercent)
+                        : "")
                 + ". Giữ lâu rồi kéo để sắp xếp");
 
         FrameLayout frame = new FrameLayout(this);
@@ -792,46 +1317,54 @@ public abstract class AccountActivity extends Activity {
             dot.setLayoutParams(dotLp);
             frame.addView(dot);
         }
-        { // Two token badges: additional/infinite FIRST (left),
-          // weekly second (right). One meter -> only that badge.
-          // Stored values render immediately; never disappear.
+        { // Badge rule 1.9.11: BOTH meters -> two badges,
+          // additional FIRST; no additional -> single weekly;
+          // additional-only -> single additional. No "--".
             int pct = aState.tokenPercent;
-            // Supplementary slot ALWAYS visible: "--" when not
-            // read yet (never hidden, never a fake 0%).
-            String addLabel = TokenUsage.additionalLabel(
+            boolean hasAdd = TokenUsage.hasAdditional(
                     aState.tokenAdditionalPercent,
                     aState.tokenAdditionalUnlimited);
-            {
+            boolean hasWeekly = pct >= 0;
+            boolean single = !(hasAdd && hasWeekly);
+            int grayBadge = 0xFF9AA0A6;
+            if (hasAdd) {
                 TextView add = new TextView(this);
-                add.setText(addLabel);
+                add.setText(TokenUsage.additionalLabel(
+                        aState.tokenAdditionalPercent,
+                        aState.tokenAdditionalUnlimited));
                 add.setTextSize(8.5f); add.setMinWidth(Ui.dp(this, 25));
                 add.setTypeface(Ui.fontBold(this));
                 add.setTextColor(android.graphics.Color.WHITE);
                 add.setGravity(Gravity.CENTER);
                 add.setPadding(Ui.dp(this, 3), 0, Ui.dp(this, 3), 0);
-                add.setBackground(Ui.pill(this,
-                        TokenUsage.ADDITIONAL_COLOR));
+                add.setBackground(Ui.pill(this, a.graySleep()
+                        ? grayBadge : TokenUsage.ADDITIONAL_COLOR));
                 FrameLayout.LayoutParams aLp = new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 16),
-                        Gravity.BOTTOM | Gravity.START);
-                aLp.setMargins(0, 0, 0, 0);
+                        Gravity.BOTTOM | (single
+                                ? Gravity.CENTER_HORIZONTAL
+                                : Gravity.START));
                 add.setLayoutParams(aLp);
                 frame.addView(add);
             }
-            TextView badge = new TextView(this);
-            badge.setText(TokenUsage.label(pct));
-            badge.setTextSize(8.5f); badge.setMinWidth(Ui.dp(this, 27));
-            badge.setTypeface(Ui.fontBold(this));
-            badge.setTextColor(android.graphics.Color.WHITE);
-            badge.setGravity(Gravity.CENTER);
-            badge.setPadding(Ui.dp(this, 3), 0, Ui.dp(this, 3), 0);
-            badge.setBackground(Ui.pill(this, TokenUsage.levelColor(pct)));
-            FrameLayout.LayoutParams bLp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 16),
-                    Gravity.BOTTOM | Gravity.END);
-            bLp.setMargins(0, 0, 0, 0);
-            badge.setLayoutParams(bLp);
-            frame.addView(badge);
+            if (hasWeekly) {
+                TextView badge = new TextView(this);
+                badge.setText(TokenUsage.label(pct));
+                badge.setTextSize(8.5f); badge.setMinWidth(Ui.dp(this, 27));
+                badge.setTypeface(Ui.fontBold(this));
+                badge.setTextColor(android.graphics.Color.WHITE);
+                badge.setGravity(Gravity.CENTER);
+                badge.setPadding(Ui.dp(this, 3), 0, Ui.dp(this, 3), 0);
+                badge.setBackground(Ui.pill(this, a.graySleep()
+                        ? grayBadge : TokenUsage.levelColor(pct)));
+                FrameLayout.LayoutParams bLp = new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 16),
+                        Gravity.BOTTOM | (single
+                                ? Gravity.CENTER_HORIZONTAL
+                                : Gravity.END));
+                badge.setLayoutParams(bLp);
+                frame.addView(badge);
+            }
         }
         if (a.pinned) {
             android.widget.ImageView star = Ui.icon(this,
@@ -847,15 +1380,38 @@ public abstract class AccountActivity extends Activity {
         name.setTextSize(10f);
         // Muse name always Inter Bold (active or not), full contrast.
         name.setTypeface(Ui.fontBold(this));
-        name.setTextColor(active ? Ui.accent(this) : Ui.text(this));
+        name.setTextColor(a.graySleep() ? 0xFF9AA0A6
+                : active ? Ui.accent(this) : Ui.text(this));
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         name.setGravity(Gravity.CENTER);
         name.setMaxWidth(Ui.dp(this, 72));
         name.setPadding(0, Ui.dp(this, 2), 0, Ui.dp(this, 2));
         item.addView(name);
+        if (a.graySleep()) {
+            // Whole item grayscale: avatar/icon/badges/name.
+            android.graphics.ColorMatrix cm =
+                    new android.graphics.ColorMatrix();
+            cm.setSaturation(0f);
+            android.graphics.Paint paint = new android.graphics.Paint();
+            paint.setColorFilter(
+                    new android.graphics.ColorMatrixColorFilter(cm));
+            item.setLayerType(View.LAYER_TYPE_HARDWARE, paint);
+            TextView sleep = new TextView(this);
+            sleep.setText("Ngủ đông");
+            sleep.setTextSize(8.5f);
+            sleep.setTypeface(Ui.fontBold(this));
+            sleep.setTextColor(0xFF9AA0A6);
+            sleep.setGravity(Gravity.CENTER);
+            item.addView(sleep);
+        }
         item.setOnClickListener(v -> {
-            if (suppressStripClick || a.slot == slot()) return;
+            if (suppressStripClick) return;
+            if (a.sleeping() && a.slot != slot()) {
+                wakeDialog(a); // never load page while asleep
+                return;
+            }
+            if (a.slot == slot()) return;
             v.animate().scaleX(0.92f).scaleY(0.92f).setDuration(70)
                     .withEndAction(() -> Store.openSlot(this, a.slot)).start();
         });
@@ -1290,32 +1846,33 @@ public abstract class AccountActivity extends Activity {
         content.addView(display);
 
         content.addView(Ui.groupTitle(this, R.drawable.ic_power,
-                "Tắt tài khoản (Off)"));
+                "Ngủ đông tài khoản"));
         LinearLayout offCard = Ui.card(this);
-        offCard.addView(Ui.row(this, R.drawable.ic_power,
-                "Off — ẩn và dừng chạy nền",
-                account.off ? "Đang tắt · vẫn đăng nhập, bật lại dùng tiếp"
-                        : "Ẩn khỏi thanh tài khoản, vẫn đăng nhập như cũ",
-                Ui.toggle(this, account.off, v -> {
-                    account.off = v;
-                    Store.saveAccount(this, account);
-                    if (v) {
-                        Scheduler.stopKeepAlive(this, slot());
-                        if (webView != null) {
-                            webView.removeCallbacks(tokenRunnable);
-                        }
-                    }
-                    if (webView != null && bridge != null) {
-                        AutoEngine.attachAndInject(webView, bridge, slot());
-                    }
-                    rebuildStrip();
-                    Toast.makeText(this, v
-                            ? "Đã tắt tài khoản — vẫn đăng nhập, "
-                                    + "bật lại trong Cài đặt"
-                            : "Đã bật lại tài khoản",
-                            Toast.LENGTH_SHORT).show();
-                    showPanel(4);
-                }), null));
+        String[] sleepNames = {"Đang thức", "Ngủ đông hiện xám",
+                "Ngủ đông ẩn"};
+        String[] sleepSubs = {
+                "Hoạt động bình thường",
+                "Hiện xám trên thanh tài khoản, tắt chạy nền, "
+                        + "vẫn đăng nhập",
+                "Ẩn khỏi thanh tài khoản, tắt chạy nền, "
+                        + "vẫn đăng nhập; đánh thức trong Quản lý"};
+        for (int mode = 0; mode < 3; mode++) {
+            final int m = mode;
+            if (mode > 0) offCard.addView(Ui.divider(this));
+            offCard.addView(Ui.row(this, R.drawable.ic_power,
+                    sleepNames[mode], sleepSubs[mode],
+                    Ui.valueChevron(this,
+                            account.sleepMode == mode ? "Đang chọn" : null),
+                    v -> {
+                        applySleepMode(account, m);
+                        Toast.makeText(this, m == 0
+                                ? "Đã đánh thức tài khoản"
+                                : "Đã cho tài khoản ngủ đông — "
+                                        + "vẫn đăng nhập",
+                                Toast.LENGTH_SHORT).show();
+                        showPanel(4);
+                    }));
+        }
         content.addView(offCard);
 
         content.addView(Ui.groupTitle(this, R.drawable.ic_zap, "Tự động"));
@@ -1341,6 +1898,15 @@ public abstract class AccountActivity extends Activity {
         LinearLayout other = Ui.card(this);
         other.addView(Ui.menuRow(this, R.drawable.ic_user,
                 "Cài đặt tài khoản", null, v -> openSettings(slot(), null)));
+        other.addView(Ui.divider(this));
+        other.addView(Ui.menuRow(this, R.drawable.ic_shield,
+                "Danh tính & sandbox",
+                Store.profileOf(this, account).name + " · "
+                        + Profiles.sourceLabel(account.sandboxOverride)
+                        + " · " + Sandbox.uaLabel(
+                                Store.effectiveSandbox(this, account)
+                                        .uaPreset),
+                v -> openSettings(slot(), null)));
         other.addView(Ui.divider(this));
         other.addView(Ui.menuRow(this, R.drawable.ic_save, "Sao lưu",
                 null, v -> openMain("backup", slot())));
@@ -1394,11 +1960,18 @@ public abstract class AccountActivity extends Activity {
             if (!firstHealth) box.addView(Ui.divider(this));
             firstHealth = false;
             Store.State st = Store.loadState(this, a.slot);
-            String sub = (a.off ? "Đã tắt (Off) · " : "")
-                    + "Token bổ sung " + TokenUsage.additionalLabel(
+            String sub = (a.sleeping() ? a.sleepLabel() + " · " : "")
+                    + (TokenUsage.hasAdditional(
                             st.tokenAdditionalPercent,
                             st.tokenAdditionalUnlimited)
-                    + " · Hạn mức tuần " + TokenUsage.label(st.tokenPercent)
+                            ? "Token bổ sung " + TokenUsage.additionalLabel(
+                                    st.tokenAdditionalPercent,
+                                    st.tokenAdditionalUnlimited) + " · "
+                            : "")
+                    + (st.tokenPercent >= 0
+                            ? "Hạn mức tuần "
+                                    + TokenUsage.label(st.tokenPercent)
+                            : "Token chưa đọc")
                     + " · " + (Store.hasLoginData(this, a.slot)
                     ? "Có đăng nhập" : "Chưa thấy đăng nhập")
                     + (a.keepAlive ? " · chạy nền" : "")
@@ -1512,6 +2085,12 @@ public abstract class AccountActivity extends Activity {
         box.addView(Ui.menuRow(this, R.drawable.ic_palette, "Đổi màu",
                 null, v -> go.accept(() -> colorDialog(a))));
         box.addView(Ui.divider(this));
+        box.addView(Ui.menuRow(this, R.drawable.ic_users,
+                "Hồ sơ: " + Store.profileOf(this, a).name,
+                "Sandbox " + Profiles.sourceLabel(a.sandboxOverride)
+                        + " · chạm để quản lý hồ sơ",
+                v -> go.accept(this::manageProfilesDialog)));
+        box.addView(Ui.divider(this));
         box.addView(Ui.menuRow(this, R.drawable.ic_settings,
                 "Cài đặt tài khoản", null,
                 v -> go.accept(() -> openSettings(a.slot, null))));
@@ -1529,6 +2108,21 @@ public abstract class AccountActivity extends Activity {
                     }
                 })));
         box.addView(Ui.divider(this));
+        box.addView(Ui.menuRow(this, R.drawable.ic_power,
+                a.sleeping() ? "Đánh thức tài khoản"
+                        : "Ngủ đông hiện xám",
+                a.sleeping() ? a.sleepLabel()
+                        : "Hiện xám, tắt chạy nền, vẫn đăng nhập",
+                v -> go.accept(() -> applySleepMode(a,
+                        a.sleeping() ? 0 : 1))));
+        if (!a.sleeping()) {
+            box.addView(Ui.divider(this));
+            box.addView(Ui.menuRow(this, R.drawable.ic_power,
+                    "Ngủ đông ẩn",
+                    "Ẩn khỏi thanh, tắt chạy nền, vẫn đăng nhập",
+                    v -> go.accept(() -> applySleepMode(a, 2))));
+        }
+        box.addView(Ui.divider(this));
         // Delete account (1.7.4): red icon+label, always in long-press.
         box.addView(Ui.row(this, R.drawable.ic_trash, "Xoá tài khoản",
                 "Xoá hẳn " + a.displayName() + " khỏi app",
@@ -1541,6 +2135,162 @@ public abstract class AccountActivity extends Activity {
                 java.util.Collections.singletonList(
                         new Ui.Action(R.drawable.ic_x, "Đóng",
                                 false, false, null)));
+    }
+
+    /** 1.9.14 Quản lý hồ sơ: create/rename/delete profiles,
+     *  move accounts. Deleting moves accounts to Mặc định. */
+    private void manageProfilesDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        final android.app.AlertDialog[] holder =
+                new android.app.AlertDialog[1];
+        java.util.List<Profiles.Profile> profiles =
+                Store.loadProfiles(this);
+        java.util.List<Store.Account> accounts =
+                Store.orderedAccounts(this);
+        for (final Profiles.Profile pr : profiles) {
+            int count = 0;
+            for (Store.Account a : accounts) {
+                if (a.used() && pr.id.equals(a.profileId)) count++;
+            }
+            LinearLayout trail = new LinearLayout(this);
+            trail.setOrientation(LinearLayout.HORIZONTAL);
+            trail.setGravity(Gravity.CENTER_VERTICAL);
+            trail.addView(Ui.iconButton(this, R.drawable.ic_edit,
+                    "Đổi tên hồ sơ", Ui.text(this), v -> {
+                        if (holder[0] != null) holder[0].dismiss();
+                        renameProfileDialog(pr);
+                    }));
+            if (!Profiles.DEFAULT_ID.equals(pr.id)) {
+                trail.addView(Ui.iconButton(this, R.drawable.ic_trash,
+                        "Xoá hồ sơ", Ui.danger(this), v -> {
+                            if (holder[0] != null) holder[0].dismiss();
+                            Ui.confirm(this, R.drawable.ic_trash,
+                                    "Xoá hồ sơ " + pr.name + "?",
+                                    "Tài khoản trong hồ sơ chuyển về "
+                                            + "Mặc định, không tài khoản "
+                                            + "nào bị xoá.",
+                                    R.drawable.ic_trash, "Xoá hồ sơ",
+                                    true, () -> {
+                                        Profiles.Result r =
+                                                Store.deleteProfile(
+                                                        this, pr.id);
+                                        Toast.makeText(this, r.ok
+                                                ? "Đã xoá hồ sơ, chuyển "
+                                                        + r.moved
+                                                        + " tài khoản về "
+                                                        + "Mặc định"
+                                                : r.error,
+                                                Toast.LENGTH_LONG).show();
+                                        rebuildStrip();
+                                        manageProfilesDialog();
+                                    });
+                        }));
+            }
+            box.addView(Ui.row(this, R.drawable.ic_users, pr.name,
+                    count + " tài khoản · sandbox chung cho tài khoản "
+                            + "Theo hồ sơ",
+                    trail, null));
+            box.addView(Ui.divider(this));
+        }
+        box.addView(Ui.menuRow(this, R.drawable.ic_plus,
+                "Tạo hồ sơ", null, v -> {
+                    if (holder[0] != null) holder[0].dismiss();
+                    createProfileDialog();
+                }));
+        box.addView(Ui.divider(this));
+        for (final Store.Account a : accounts) {
+            if (!a.used() && a.slot != slot()) continue;
+            box.addView(Ui.menuRow(this, R.drawable.ic_user,
+                    a.displayName(),
+                    "Hồ sơ " + Store.profileOf(this, a).name
+                            + " · chạm để chuyển hồ sơ",
+                    v -> {
+                        if (holder[0] != null) holder[0].dismiss();
+                        moveAccountProfileDialog(a);
+                    }));
+            box.addView(Ui.divider(this));
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
+        holder[0] = Ui.sheet(this, R.drawable.ic_users,
+                "Quản lý hồ sơ",
+                "Hồ sơ → tài khoản → thẻ", scroll,
+                java.util.Collections.singletonList(
+                        new Ui.Action(R.drawable.ic_x, "Đóng",
+                                false, false, null)));
+    }
+
+    private void createProfileDialog() {
+        EditText input = new EditText(this);
+        input.setHint("Tên hồ sơ, ví dụ: Khách A");
+        input.setSingleLine(true);
+        Ui.styleInput(this, input);
+        Ui.sheet(this, R.drawable.ic_users, "Tạo hồ sơ", null,
+                dialogBox(input), java.util.Arrays.asList(
+                        Ui.cancelAction(),
+                        Ui.primary(R.drawable.ic_check, "Tạo", () -> {
+                            Profiles.Result r = Profiles.create(
+                                    Store.loadProfiles(this),
+                                    input.getText().toString(),
+                                    "p" + System.currentTimeMillis());
+                            if (!r.ok) {
+                                Toast.makeText(this, r.error,
+                                        Toast.LENGTH_LONG).show();
+                                return;
+                            }
+                            Store.saveProfiles(this, r.profiles);
+                            rebuildStrip();
+                            manageProfilesDialog();
+                        })));
+    }
+
+    private void renameProfileDialog(final Profiles.Profile pr) {
+        EditText input = new EditText(this);
+        input.setText(pr.name);
+        input.setSingleLine(true);
+        Ui.styleInput(this, input);
+        Ui.sheet(this, R.drawable.ic_edit, "Đổi tên hồ sơ", null,
+                dialogBox(input), java.util.Arrays.asList(
+                        Ui.cancelAction(),
+                        Ui.primary(R.drawable.ic_check, "Lưu", () -> {
+                            Profiles.Result r = Profiles.rename(
+                                    Store.loadProfiles(this), pr.id,
+                                    input.getText().toString());
+                            if (!r.ok) {
+                                Toast.makeText(this, r.error,
+                                        Toast.LENGTH_LONG).show();
+                                return;
+                            }
+                            Store.saveProfiles(this, r.profiles);
+                            rebuildStrip();
+                            manageProfilesDialog();
+                        })));
+    }
+
+    private void moveAccountProfileDialog(final Store.Account a) {
+        java.util.List<Profiles.Profile> profiles =
+                Store.loadProfiles(this);
+        String[] names = new String[profiles.size()];
+        int[] icons = new int[profiles.size()];
+        int current = 0;
+        for (int i = 0; i < profiles.size(); i++) {
+            names[i] = profiles.get(i).name;
+            icons[i] = R.drawable.ic_users;
+            if (profiles.get(i).id.equals(a.profileId)) current = i;
+        }
+        Ui.choiceSheet(this, R.drawable.ic_users,
+                a.displayName() + " → hồ sơ", names, icons, current,
+                which -> {
+                    a.profileId = profiles.get(which).id;
+                    Store.saveAccount(this, a);
+                    rebuildStrip();
+                    Toast.makeText(this, "Đã chuyển "
+                            + a.displayName() + " sang hồ sơ "
+                            + profiles.get(which).name,
+                            Toast.LENGTH_SHORT).show();
+                    manageProfilesDialog();
+                });
     }
 
     /** Menu Quản lý > Quản lý tài khoản: every account + delete icon. */
@@ -1559,8 +2309,10 @@ public abstract class AccountActivity extends Activity {
             if (a.slot == slot()) {
                 trail.addView(Ui.statusPill(this, "Đang dùng", true));
             }
-            if (a.off) {
-                trail.addView(Ui.statusPill(this, "Off", false));
+            if (a.sleeping()) {
+                trail.addView(Ui.statusPill(this,
+                        a.graySleep() ? "Ngủ đông xám" : "Ngủ đông ẩn",
+                        false));
             }
             trail.addView(Ui.iconButton(this, R.drawable.ic_trash,
                     "Xoá", Ui.danger(this), v -> {
@@ -1569,17 +2321,15 @@ public abstract class AccountActivity extends Activity {
                     }));
             LinearLayout row = Ui.row(this, R.drawable.ic_user,
                     a.displayName(),
-                    a.off ? "Đã tắt (Off) · chạm để bật lại, vẫn đăng nhập"
-                            : a.slot == slot()
-                            ? "Chạm để ở lại tài khoản này"
-                            : "Chạm để chuyển sang tài khoản này",
+                    "Hồ sơ " + Store.profileOf(this, a).name
+                            + " · Sandbox "
+                            + Profiles.sourceLabel(a.sandboxOverride)
+                            + (a.sleeping()
+                                    ? " · " + a.sleepLabel()
+                                    : ""),
                     trail, v -> {
                         if (holder[0] != null) holder[0].dismiss();
-                        if (a.off) {
-                            a.off = false;
-                            Store.saveAccount(this, a);
-                            rebuildStrip();
-                        }
+                        if (a.sleeping()) applySleepMode(a, 0);
                         if (a.slot != slot()) Store.openSlot(this, a.slot);
                     });
             box.addView(row);
@@ -1590,6 +2340,13 @@ public abstract class AccountActivity extends Activity {
                     "Chưa có tài khoản nào", "Bấm Thêm tài khoản bên dưới.",
                     null, 0, null));
         }
+        box.addView(Ui.menuRow(this, R.drawable.ic_users,
+                "Quản lý hồ sơ",
+                "Tạo/đổi tên/xoá hồ sơ, chuyển tài khoản", v -> {
+                    if (holder[0] != null) holder[0].dismiss();
+                    manageProfilesDialog();
+                }));
+        box.addView(Ui.divider(this));
         box.addView(Ui.menuRow(this, R.drawable.ic_user_plus,
                 "Thêm tài khoản",
                 "Tối đa " + Store.SLOTS + " tài khoản", v -> {
@@ -1774,15 +2531,45 @@ public abstract class AccountActivity extends Activity {
         }
         final Store.Account target = empty;
         target.app = "muse"; // Muse-only: no app picker
-        addAccountNameDialog(target, used);
+        addAccountNameDialog(target, used, tapAt);
     }
 
-    private void addAccountNameDialog(final Store.Account target, int used) {
-        final long tapAt = System.currentTimeMillis();
+    private void addAccountNameDialog(final Store.Account target, int used,
+                                      final long tapAt) {
         String suggested = Store.appName(target.app) + " " + (used + 1);
         final EditText input = dialogInput("Tên tài khoản", suggested);
+        // 1.9.14: choose the Hồ sơ for the new account.
+        java.util.List<Profiles.Profile> profiles =
+                Store.loadProfiles(this);
+        final String[] chosenProfile = {Profiles.DEFAULT_ID};
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.addView(input);
+        final TextView profileLabel = Ui.label(this,
+                "Hồ sơ: Mặc định (chạm để đổi)", 13,
+                Ui.text(this), false);
+        profileLabel.setPadding(Ui.dp(this, 4), Ui.dp(this, 10),
+                Ui.dp(this, 4), Ui.dp(this, 4));
+        profileLabel.setClickable(true);
+        profileLabel.setOnClickListener(v -> {
+            String[] names = new String[profiles.size()];
+            int[] icons = new int[profiles.size()];
+            for (int i = 0; i < profiles.size(); i++) {
+                names[i] = profiles.get(i).name;
+                icons[i] = R.drawable.ic_users;
+            }
+            Ui.choiceSheet(this, R.drawable.ic_users,
+                    "Hồ sơ cho tài khoản mới", names, icons, 0,
+                    which -> {
+                        chosenProfile[0] = profiles.get(which).id;
+                        profileLabel.setText("Hồ sơ: "
+                                + profiles.get(which).name
+                                + " (chạm để đổi)");
+                    });
+        });
+        box.addView(profileLabel);
         Ui.sheet(this, R.drawable.ic_user_plus, "Thêm tài khoản", null,
-                dialogBox(input), java.util.Arrays.asList(
+                box, java.util.Arrays.asList(
                         Ui.cancelAction(),
                         Ui.primary(R.drawable.ic_plus, "Thêm tài khoản", () -> {
                             String name = input.getText().toString().trim();
@@ -1792,6 +2579,8 @@ public abstract class AccountActivity extends Activity {
                             // it on in menu Tự động (not auto-default).
                             target.approveMode = 0;
                             target.silentApprove = false;
+                            target.profileId = chosenProfile[0];
+                            target.sandboxOverride = false;
                             Store.saveAccount(this, target);
                             Perf.log(getFilesDir(),
                                     "add-account save+open slot"
@@ -1888,8 +2677,7 @@ public abstract class AccountActivity extends Activity {
         s.setSaveFormData(false);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(true);
-        s.setLoadsImagesAutomatically(true);
-        s.setBlockNetworkImage(false);
+        // Image loading is per-account sandbox (applySandboxToView).
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, true);
         }
@@ -1907,11 +2695,12 @@ public abstract class AccountActivity extends Activity {
             s.setSafeBrowsingEnabled(true);
         }
         // Strip the WebView markers so Google/Meta login does not block us
-        // as an "embedded webview".
-        String ua = s.getUserAgentString();
-        if (ua != null) {
-            ua = ua.replace("; wv", "").replace("Version/4.0 ", "");
-            s.setUserAgentString(ua);
+        // as an "embedded webview". This stripped UA is the account's
+        // Mặc định identity; sandbox presets replace it per account.
+        if (originalUa == null) {
+            String ua = s.getUserAgentString();
+            originalUa = ua == null ? null
+                    : ua.replace("; wv", "").replace("Version/4.0 ", "");
         }
 
         // One bridge per account activity, shared by the main view and
@@ -1920,9 +2709,17 @@ public abstract class AccountActivity extends Activity {
         if (bridge == null) {
             bridge = new AutoEngine.Bridge(this, slot());
             bridge.setDownloadUi(null); // 1.9.7 silent downloads: shade only
+            bridge.setEditorShotUi(this::editorScreenshot);
             bridge.setApproveUi(new AutoEngine.Bridge.ApproveUi() {
                 @Override public void onAutoApproved(String snippet) {
-                    showStatusChip("Đã tự duyệt", 1800);
+                    long now = System.currentTimeMillis();
+                    if (now - lastApproveChipAt < 8000) return;
+                    lastApproveChipAt = now;
+                    long nowMs = System.currentTimeMillis();
+                    if (nowMs - lastApproveChipAt >= 8000) {
+                        lastApproveChipAt = nowMs;
+                        showStatusChip("Đã tự duyệt", 1800);
+                    }
                 }
                 @Override public void onNeedsUser(String snippet) {
                     showStatusChip("Cần bạn tự duyệt · thanh toán/"
@@ -1945,7 +2742,15 @@ public abstract class AccountActivity extends Activity {
                     streamBlobInPage(popupView != null ? popupView : webView,
                             url, name));
         }
-        bridge.setUserAgent(s.getUserAgentString());
+        // Apply this slot's sandbox (UA/desktop/images/cookies/proxy)
+        // to this view only; other accounts live in other processes.
+        Sandbox.Config cfg = Store.effectiveSandbox(this,
+                Store.loadAccount(this, slot()));
+        sandboxCfg = cfg;
+        sandboxKeyApplied = cfg.key();
+        applySandboxToView(view, cfg);
+        applySandboxProxy(cfg);
+        registerDocumentStart(view, cfg);
         bridge.setTitleUi(name -> {
             if (name != null && !name.isEmpty() && stripBox != null) {
                 // Debounce: title can flap during SPA navigation;
@@ -1958,15 +2763,18 @@ public abstract class AccountActivity extends Activity {
 
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
-        cookies.setAcceptThirdPartyCookies(view, true);
+        // Third-party cookie policy is per-account sandbox, applied
+        // in applySandboxToView above.
 
         view.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageStarted(WebView view, String url,
                                       android.graphics.Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
+                if (url != null) lastPageUrl = url;
                 if (view == webView || view == popupView) { setReloading(true); updateBackState(); }
                 scrubPageIdentity(view);
+                injectSandboxScripts(view, false, url);
                 // A _blank Drive/file link opens this popup with a
                 // transport load that never passes shouldOverrideUrlLoading,
                 // so the Drive preview used to sit there and its own
@@ -1987,6 +2795,63 @@ public abstract class AccountActivity extends Activity {
                 boolean gesture = false;
                 try { gesture = request.hasGesture(); } catch (Exception ignored) {}
                 return handleUrl(view, request.getUrl(), gesture);
+            }
+
+            @Override
+            public WebResourceResponse shouldInterceptRequest(
+                    WebView view, WebResourceRequest request) {
+                // 1.9.15: EasyList-style adblock (exceptions,
+                // cosmetic, allowlist, first-party exemption) +
+                // passive media sniffing. Background thread: read
+                // cached config only, never disk (matcher rebuild
+                // reads the rules file only when its key changes,
+                // off the first request after a settings change).
+                try {
+                    if (request != null && request.getUrl() != null) {
+                        String url = request.getUrl().toString();
+                        if (!request.isForMainFrame()
+                                && Perf.shouldSniffMedia(url)) {
+                            sniffMedia(url);
+                        }
+                        Sandbox.Config cfg = sandboxCfg;
+                        if (cfg != null && cfg.adBlock
+                                && Perf.shouldBuildAdBlock(true)) {
+                            AdBlock.Matcher matcher =
+                                    adBlockMatcherFor(cfg);
+                            if (matcher != null && matcher.shouldBlock(
+                                    url, lastPageUrl,
+                                    request.isForMainFrame())) {
+                                countBlocked();
+                                return new WebResourceResponse(
+                                        "text/plain", "utf-8",
+                                        new java.io.ByteArrayInputStream(
+                                                new byte[0]));
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+                return super.shouldInterceptRequest(view, request);
+            }
+
+            @Override
+            public void onReceivedHttpAuthRequest(WebView view,
+                    HttpAuthHandler handler, String host, String realm) {
+                // Answer ONLY a proxy auth challenge from the exact
+                // configured proxy host; never leak proxy credentials
+                // to a web origin asking for HTTP auth.
+                Sandbox.Config cfg = sandboxCfg;
+                if (cfg != null && cfg.proxyEnabled
+                        && cfg.proxyUser != null
+                        && !cfg.proxyUser.trim().isEmpty()
+                        && host != null && cfg.proxyHost != null
+                        && host.equalsIgnoreCase(cfg.proxyHost.trim())) {
+                    handler.proceed(cfg.proxyUser.trim(),
+                            cfg.proxyPassword == null
+                                    ? "" : cfg.proxyPassword);
+                    return;
+                }
+                super.onReceivedHttpAuthRequest(view, handler, host, realm);
             }
 
             @Override
@@ -2088,15 +2953,23 @@ public abstract class AccountActivity extends Activity {
                 if (view == webView || view == popupView) { setReloading(false); updateBackState(); }
                 loadErrorShown = false;
                 scrubPageIdentity(view);
+                injectSandboxScripts(view, false, url);
                 long nowMs = System.currentTimeMillis();
                 if (nowMs - lastCookieFlushAt > 30000) {
                     lastCookieFlushAt = nowMs;
                     CookieManager.getInstance().flush();
                 }
-                injectPageScripts(view, true);
+                // Background tabs: no auto-approve/auto-download
+                // script injection (active tab only); their
+                // download listener still notifies the user.
+                if (view == webView || view == popupView) {
+                    injectPageScripts(view, true);
+                }
                 if (view == webView) {
-                    Store.saveState(AccountActivity.this, slot(), url,
-                            view.getTitle(), 0);
+                    saveStateGuarded(url, view.getTitle());
+                    syncActiveTabFromView();
+                    persistTabs();
+                    rebuildTabStrip();
                     restoreDraftOnce(view);
                     if (url != null && url.startsWith("http")) {
                         updateTaskDescription();
@@ -2111,7 +2984,12 @@ public abstract class AccountActivity extends Activity {
             public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
                 super.doUpdateVisitedHistory(view, url, isReload);
                 if (url != null && url.startsWith("http") && view == webView) {
-                    Store.saveState(AccountActivity.this, slot(), url, null, 0);
+                    saveStateGuarded(url, null);
+                    if (tabState != null && tabState.active() != null
+                            && !url.equals(tabState.active().url)) {
+                        tabState.active().url = url;
+                        persistTabs();
+                    }
                 }
                 // SPA route: scripts persist; never re-inject/poll.
                 updateBackState();
@@ -2296,6 +3174,35 @@ public abstract class AccountActivity extends Activity {
             }
         });
 
+        // 1.9.14 long-press a link: Mở trong thẻ mới (same
+        // account login/sandbox/proxy, cap 8 enforced in newTab).
+        view.setOnLongClickListener(v -> {
+            try {
+                WebView.HitTestResult hit = view.getHitTestResult();
+                if (hit != null
+                        && (hit.getType()
+                                == WebView.HitTestResult.SRC_ANCHOR_TYPE
+                            || hit.getType()
+                                == WebView.HitTestResult
+                                        .SRC_IMAGE_ANCHOR_TYPE)
+                        && hit.getExtra() != null
+                        && hit.getExtra().startsWith("http")) {
+                    final String link = hit.getExtra();
+                    new android.app.AlertDialog.Builder(this)
+                            .setTitle(link)
+                            .setItems(new String[]{
+                                    "Mở trong thẻ mới",
+                                    "Mở tại thẻ này"}, (d, which) -> {
+                                if (which == 0) newTab(link);
+                                else loadUrlWithSandboxHeaders(
+                                        view, link);
+                            })
+                            .show();
+                    return true;
+                }
+            } catch (Exception ignored) {}
+            return false;
+        });
         view.setDownloadListener((url, userAgent, contentDisposition,
                 mimeType, contentLength) -> {
             if (url != null && (url.startsWith("blob:")
@@ -2508,6 +3415,376 @@ public abstract class AccountActivity extends Activity {
                         .contains(first);
     }
 
+
+    // ---------- per-profile sandbox (1.9.12) ----------
+    // Boundary: this slot's own process + WebView data directory.
+    // Everything below reads/writes only this slot's config and
+    // this process's WebViews; no other account is touched.
+
+    /** Apply identity/viewport/images/cookies to one WebView. */
+    private void applySandboxToView(WebView view, Sandbox.Config cfg) {
+        if (view == null || cfg == null) return;
+        try {
+            WebSettings s = view.getSettings();
+            String ua = Sandbox.resolveUa(cfg.uaPreset, cfg.desktopSite,
+                    originalUa);
+            if (ua != null) s.setUserAgentString(ua);
+            // Desktop site: desktop UA (above) + wide viewport and
+            // overview. Both stay on when off too — that is the
+            // pre-1.9.12 layout Muse pages were tuned for; the
+            // toggle's visible change is the desktop identity.
+            s.setUseWideViewPort(true);
+            s.setLoadWithOverviewMode(true);
+            s.setBlockNetworkImage(cfg.noImages);
+            s.setLoadsImagesAutomatically(!cfg.noImages);
+            CookieManager.getInstance().setAcceptThirdPartyCookies(
+                    view, !cfg.blockThirdPartyCookies);
+            if (bridge != null && view == webView) {
+                bridge.setUserAgent(s.getUserAgentString());
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Real per-account proxy via ProxyController (1.9.13).
+     *  Process-wide override == per-account in this slot's own
+     *  process. Logs + chips the settled state once per config:
+     *  Đã áp dụng / Không hỗ trợ trên máy này / thất bại. */
+    private void applySandboxProxy(Sandbox.Config cfg) {
+        if (cfg == null) return;
+        SandboxProxy.apply(cfg, () -> {
+            if (!cfg.proxyEnabled) return;
+            String logKey = cfg.key() + "|" + SandboxProxy.state();
+            if (logKey.equals(proxyLoggedKey)) return;
+            proxyLoggedKey = logKey;
+            AutoLog.add(this, slot(), "sandbox",
+                    SandboxProxy.statusLabel() + " · "
+                            + Sandbox.proxySummary(cfg));
+            if (SandboxProxy.state()
+                    != SandboxProxy.STATE_APPLIED) {
+                runOnUiThread(() -> showStatusChip(
+                        SandboxProxy.statusLabel(), 3000));
+            }
+        });
+    }
+
+    /** Register the identity/privacy script at document start
+     *  (before the page's own scripts) where the WebView
+     *  provider supports DOCUMENT_START_SCRIPT. Re-registers
+     *  when the sandbox config changes; the onPageStarted
+     *  fallback injection stays for unsupported devices and is
+     *  idempotent where both run. */
+    private void registerDocumentStart(WebView view,
+                                       Sandbox.Config cfg) {
+        if (view == null || cfg == null) return;
+        try {
+            if (!WebViewFeature.isFeatureSupported(
+                    WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                return;
+            }
+            String ua = view.getSettings().getUserAgentString();
+            String script = Sandbox.documentStartScript(cfg, ua);
+            String key = cfg.key() + "|" + ua;
+            if (key.equals(docStartKeys.get(view))) return;
+            ScriptHandler old = docStartHandlers.remove(view);
+            if (old != null) {
+                try { old.remove(); } catch (Exception ignored) {}
+            }
+            docStartKeys.put(view, key);
+            if (script.isEmpty()) return;
+            ScriptHandler handler = WebViewCompat
+                    .addDocumentStartJavaScript(view, script,
+                            java.util.Collections.singleton("*"));
+            docStartHandlers.put(view, handler);
+        } catch (Throwable ignored) {
+            // Feature probe said yes but registration failed:
+            // fallback injection still covers identity.
+        }
+    }
+
+    /** Page-level sandbox JS: identity/userAgentData, DNT/GPC,
+     *  timezone, dark pages, unlock copying. includeOff also sends
+     *  the removal scripts (used when a toggle was just turned off
+     *  on a live page; fresh loads skip them). */
+    private void injectSandboxScripts(WebView view, boolean includeOff) {
+        injectSandboxScripts(view, includeOff,
+                view == null ? null : view.getUrl());
+    }
+
+    private void injectSandboxScripts(WebView view, boolean includeOff,
+                                      String url) {
+        Sandbox.Config cfg = sandboxCfg;
+        if (view == null || cfg == null) return;
+        if (url == null || !(url.startsWith("http://")
+                || url.startsWith("https://"))) return;
+        StringBuilder js = new StringBuilder();
+        String effectiveUa = null;
+        try {
+            effectiveUa = view.getSettings().getUserAgentString();
+        } catch (Exception ignored) {
+        }
+        js.append(Sandbox.identityScript(cfg.uaPreset, cfg.desktopSite,
+                effectiveUa));
+        js.append(Sandbox.doNotTrackScript(cfg.doNotTrack));
+        js.append(Sandbox.timezoneScript(cfg.timezoneId));
+        if (cfg.darkPages || includeOff) {
+            js.append(Sandbox.darkPagesScript(cfg.darkPages));
+        }
+        if (cfg.unlockCopy || includeOff) {
+            js.append(Sandbox.unlockCopyScript(cfg.unlockCopy));
+        }
+        if (cfg.adBlock) {
+            String css = adBlockMatcherFor(cfg)
+                    .cosmeticScript(Sandbox.hostOf(url));
+            if (css.length() <= Perf.COSMETIC_CSS_BUDGET) {
+                js.append(css);
+            }
+        }
+        if (js.length() == 0) return;
+        try {
+            view.evaluateJavascript(js.toString(), null);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Settings changed (possibly in another process): apply the new
+     *  sandbox to the live views without reloading the page. UA /
+     *  cookie / image changes take full effect on the next load;
+     *  JS-level changes apply immediately. */
+    private void refreshSandboxIfChanged() {
+        try {
+            Sandbox.Config cfg = Store.effectiveSandbox(this,
+                    Store.loadAccount(this, slot()));
+            if (cfg.key().equals(sandboxKeyApplied)) {
+                sandboxCfg = cfg;
+                return;
+            }
+            sandboxCfg = cfg;
+            sandboxKeyApplied = cfg.key();
+            for (WebView v : tabViews.values()) {
+                applySandboxToView(v, cfg);
+                registerDocumentStart(v, cfg);
+            }
+            applySandboxToView(popupView, cfg);
+            applySandboxProxy(cfg);
+            registerDocumentStart(popupView, cfg);
+            injectSandboxScripts(webView, true);
+            injectSandboxScripts(popupView, true);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Main-frame load with DNT/GPC headers when enabled. Only for
+     *  loads we initiate; reload() and subresources cannot carry
+     *  extra headers (JS navigator override covers the signal). */
+    private void loadUrlWithSandboxHeaders(WebView view, String url) {
+        if (view == null || url == null) return;
+        Sandbox.Config cfg = sandboxCfg;
+        String[][] headers = cfg == null
+                ? new String[0][]
+                : Sandbox.doNotTrackHeaders(cfg.doNotTrack);
+        if (headers.length == 0) {
+            view.loadUrl(url);
+            return;
+        }
+        Map<String, String> map = new java.util.HashMap<>();
+        for (String[] h : headers) map.put(h[0], h[1]);
+        view.loadUrl(url, map);
+    }
+
+    /** Lazy adblock matcher: bundled curated rules + downloaded
+     *  list (user URL), rebuilt only when allowlist/rules change.
+     *  Zero work when adblock is off (never called then). */
+    private volatile boolean adBlockReloading;
+
+    private AdBlock.Matcher adBlockMatcherFor(Sandbox.Config cfg) {
+        String key = (cfg.adBlockAllowlist == null ? ""
+                : cfg.adBlockAllowlist) + "|"
+                + Store.adBlockRulesFile(this).lastModified();
+        AdBlock.Matcher m = adBlockMatcher;
+        if (m != null && key.equals(adBlockMatcherKey)) return m;
+        if (m == null) {
+            // First build: bundled rules only (no disk on the
+            // intercept thread); downloaded list merges async.
+            m = new AdBlock.Matcher(
+                    AdBlock.parse(AdBlock.BUNDLED_RULES),
+                    AdBlock.parseAllowlist(cfg.adBlockAllowlist));
+            adBlockMatcher = m;
+            adBlockMatcherKey = "";
+        }
+        if (!adBlockReloading) {
+            adBlockReloading = true;
+            final String wantKey = key;
+            final String allow = cfg.adBlockAllowlist;
+            new Thread(() -> {
+                try {
+                    String custom = Store.loadAdBlockRules(
+                            AccountActivity.this);
+                    AdBlock.Rules rules = AdBlock.parse(
+                            AdBlock.BUNDLED_RULES + "\n" + custom);
+                    adBlockMatcher = new AdBlock.Matcher(rules,
+                            AdBlock.parseAllowlist(allow));
+                    adBlockMatcherKey = wantKey;
+                } finally {
+                    adBlockReloading = false;
+                }
+            }, "museleha-adblock-load").start();
+        }
+        return m;
+    }
+
+    private void sniffMedia(String url) {
+        if (MediaSniff.isYoutubeUrl(url)
+                || MediaSniff.isYoutubeUrl(lastPageUrl)) return;
+        synchronized (sniffedMedia) {
+            for (MediaSniff.Item it : sniffedMedia) {
+                if (it.url.equals(url)) return;
+            }
+            MediaSniff.Item it = new MediaSniff.Item();
+            it.url = url;
+            it.kind = MediaSniff.classify(url, null);
+            it.pageUrl = lastPageUrl;
+            sniffedMedia.add(it);
+            while (sniffedMedia.size() > 80) sniffedMedia.remove(0);
+        }
+    }
+
+    private void countBlocked() {
+        int pending = blockedPending.incrementAndGet();
+        long now = System.currentTimeMillis();
+        if (pending >= 20 || now - lastBlockedFlushAt > 30000) {
+            flushBlocked();
+        }
+    }
+
+    private void flushBlocked() {
+        int pending = blockedPending.getAndSet(0);
+        lastBlockedFlushAt = System.currentTimeMillis();
+        if (pending > 0) Store.addBlocked(this, slot(), pending);
+    }
+
+    // ---------- page tools (menu, per account) ----------
+
+    private WebView pageToolView() {
+        return popupView != null ? popupView : webView;
+    }
+
+    private void readerMode() {
+        WebView view = pageToolView();
+        if (view == null) return;
+        view.evaluateJavascript(Sandbox.readerScript(), value -> {
+            if (value != null && value.contains("empty")) {
+                Toast.makeText(this, "Trang này chưa có nội dung để đọc gọn",
+                        Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    private void printPage() {
+        WebView view = pageToolView();
+        if (view == null) return;
+        try {
+            String title = view.getTitle();
+            String jobName = "MuseLEHA"
+                    + (title == null || title.trim().isEmpty()
+                            ? "" : " - " + title.trim());
+            if (jobName.length() > 80) jobName = jobName.substring(0, 80);
+            PrintManager pm = (PrintManager) getSystemService(
+                    PRINT_SERVICE);
+            PrintDocumentAdapter adapter =
+                    view.createPrintDocumentAdapter(jobName);
+            pm.print(jobName, adapter,
+                    new PrintAttributes.Builder().build());
+        } catch (Exception e) {
+            Toast.makeText(this, "Không mở được in / lưu PDF",
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void translatePage() {
+        WebView view = pageToolView();
+        String url = view == null ? null : view.getUrl();
+        String translate = Sandbox.translateUrl(url);
+        if (translate == null) {
+            Toast.makeText(this, "Trang này không dịch được",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW,
+                    Uri.parse(translate));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Exception e) {
+            Toast.makeText(this, "Không mở được Google Dịch",
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    static void applyConfigToAccount(Store.Account a,
+                                     Sandbox.Config c) {
+        a.sandboxUaPreset = c.uaPreset;
+        a.desktopSite = c.desktopSite;
+        a.proxyEnabled = c.proxyEnabled;
+        a.proxyType = c.proxyType;
+        a.proxyHost = c.proxyHost;
+        a.proxyPort = c.proxyPort;
+        a.proxyUser = c.proxyUser;
+        a.proxyPassword = c.proxyPassword;
+        a.proxyPasswordEnc = "";
+        a.blockThirdPartyCookies = c.blockThirdPartyCookies;
+        a.doNotTrack = c.doNotTrack;
+        a.sandboxTimezone = c.timezoneId;
+        a.adBlock = c.adBlock;
+        a.adBlockAllowlist = c.adBlockAllowlist;
+        a.adBlockUpdateUrl = c.adBlockUpdateUrl;
+        a.darkPages = c.darkPages;
+        a.noImages = c.noImages;
+        a.unlockCopy = c.unlockCopy;
+    }
+
+    /** Persist one page-tool toggle on a fresh account copy, then
+     *  apply it live. Returns the updated config. */
+    private Sandbox.Config savePageToolToggle(
+            java.util.function.Consumer<Store.Account> change) {
+        Store.Account account = Store.loadAccount(this, slot());
+        if (!account.sandboxOverride) {
+            // Page tools are per-account: fork the effective
+            // (profile) config into a private override first so
+            // nothing else changes, then apply the toggle.
+            applyConfigToAccount(account,
+                    Store.effectiveSandbox(this, account));
+            account.sandboxOverride = true;
+        }
+        change.accept(account);
+        Store.saveAccount(this, account);
+        Sandbox.Config cfg = account.sandboxConfig();
+        sandboxCfg = cfg;
+        sandboxKeyApplied = cfg.key();
+        return cfg;
+    }
+
+    private void toggleDarkPages(boolean on) {
+        savePageToolToggle(a -> a.darkPages = on);
+        injectSandboxScripts(pageToolView(), true);
+    }
+
+    private void toggleNoImages(boolean on) {
+        Sandbox.Config cfg = savePageToolToggle(a -> a.noImages = on);
+        applySandboxToView(webView, cfg);
+        applySandboxToView(popupView, cfg);
+        if (on) {
+            Toast.makeText(this,
+                    "Đã tắt ảnh · ảnh đã tải vẫn hiện tới lần tải lại",
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void toggleUnlockCopy(boolean on) {
+        savePageToolToggle(a -> a.unlockCopy = on);
+        injectSandboxScripts(pageToolView(), true);
+    }
+
     /** Remove embedded-shell identity signals a page can read.
      *  navigator.webdriver is false in normal Chrome; window.process
      *  /require/module do not exist there. Honest limit: Google may
@@ -2611,6 +3888,473 @@ public abstract class AccountActivity extends Activity {
         }
     }
 
+
+    // ---------- 1.9.15 page editor / media / burn ----------
+
+    /** Playful local-only page editor; script loads only now. */
+    private void openPageEditor() {
+        WebView view = pageToolView();
+        if (view == null) return;
+        editorOpen = true;
+        // Screenshot hook used by the editor toolbar button.
+        view.evaluateJavascript(
+                "window.__muselehaEditorShot=function(){"
+                        + "if(window.MuseLEHA&&"
+                        + "window.MuseLEHA.editorScreenshot)"
+                        + "window.MuseLEHA.editorScreenshot();};",
+                null);
+        view.evaluateJavascript(PageEditor.script(), value ->
+                Toast.makeText(this, PageEditor.LABEL,
+                        Toast.LENGTH_LONG).show());
+    }
+
+    /** Capture the edited page to a PNG, save + share sheet. */
+    public void editorScreenshot() {
+        // Bridge is page-visible: only honour it while the user
+        // actually has the editor open on this account.
+        if (!editorOpen) return;
+        WebView view = pageToolView();
+        if (view == null) return;
+        view.evaluateJavascript(
+                PageEditor.command("hide-bar", ""), v ->
+                view.postDelayed(() -> {
+                    try {
+                        android.graphics.Bitmap bmp =
+                                android.graphics.Bitmap.createBitmap(
+                                        Math.max(1, view.getWidth()),
+                                        Math.max(1, view.getHeight()),
+                                        android.graphics.Bitmap.Config
+                                                .ARGB_8888);
+                        android.graphics.Canvas canvas =
+                                new android.graphics.Canvas(bmp);
+                        view.draw(canvas);
+                        File tmp = new File(getCacheDir(),
+                                "museleha-edit-" + System.currentTimeMillis()
+                                        + ".png");
+                        try (java.io.FileOutputStream out =
+                                     new java.io.FileOutputStream(tmp)) {
+                            bmp.compress(android.graphics.Bitmap
+                                    .CompressFormat.PNG, 100, out);
+                        }
+                        view.evaluateJavascript(
+                                PageEditor.command("show-bar", ""), null);
+                        Downloader.saveTempFile(this, slot(), tmp,
+                                "MuseLEHA-chinh-sua-trang.png",
+                                "image/png", null);
+                        Toast.makeText(this,
+                                "Đã chụp trang đã sửa vào Downloads",
+                                Toast.LENGTH_SHORT).show();
+                    } catch (Exception e) {
+                        view.evaluateJavascript(
+                                PageEditor.command("show-bar", ""), null);
+                        Toast.makeText(this, "Chưa chụp được trang",
+                                Toast.LENGTH_SHORT).show();
+                    }
+                }, 120));
+    }
+
+    private String currentUa() {
+        try {
+            return webView == null ? ""
+                    : webView.getSettings().getUserAgentString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** Media sheet: sniffed + page-extracted streams, quality
+     *  picker (highest first), audio-only, image batch, channel
+     *  batch, queue manager. */
+    private void openMediaSheet() {
+        WebView view = pageToolView();
+        if (view == null) return;
+        if (MediaSniff.isYoutubeUrl(view.getUrl())) {
+            Toast.makeText(this, "Tải YouTube chưa có trong bản "
+                    + "này (đã ghi nhận) — tải media trang khác "
+                    + "vẫn dùng bình thường",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        view.evaluateJavascript(MediaSniff.extractionScript(), value -> {
+            List<MediaSniff.Item> items = new ArrayList<>();
+            synchronized (sniffedMedia) {
+                items.addAll(sniffedMedia);
+            }
+            items.addAll(parseExtractedMedia(value, view.getUrl()));
+            items = MediaSniff.dedupe(items, 80);
+            showMediaList(items, view.getUrl());
+        });
+    }
+
+    private List<MediaSniff.Item> parseExtractedMedia(String json,
+                                                      String pageUrl) {
+        List<MediaSniff.Item> out = new ArrayList<>();
+        if (json == null) return out;
+        try {
+            String text = json.trim();
+            if (text.startsWith("\"")) {
+                text = new org.json.JSONArray("[" + text + "]")
+                        .optString(0, "[]");
+            }
+            org.json.JSONArray arr = new org.json.JSONArray(text);
+            for (int i = 0; i < arr.length(); i++) {
+                org.json.JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                MediaSniff.Item it = new MediaSniff.Item();
+                it.url = o.optString("url", "");
+                String kind = o.optString("kind", "");
+                it.kind = "hls".equals(kind) ? MediaSniff.Kind.HLS
+                        : "dash".equals(kind) ? MediaSniff.Kind.DASH
+                        : "audio".equals(kind) ? MediaSniff.Kind.AUDIO
+                        : "image".equals(kind) ? MediaSniff.Kind.IMAGE
+                        : MediaSniff.Kind.VIDEO;
+                it.audioOnly = it.kind == MediaSniff.Kind.AUDIO;
+                it.label = o.optString("label", "");
+                it.watermarked = o.optBoolean("watermarked", false);
+                it.pageUrl = pageUrl == null ? "" : pageUrl;
+                if (!it.url.isEmpty()) out.add(it);
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    private void showMediaList(List<MediaSniff.Item> items,
+                               String pageUrl) {
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        final android.app.AlertDialog[] holder =
+                new android.app.AlertDialog[1];
+        java.util.function.Consumer<Runnable> go = action -> {
+            if (holder[0] != null) holder[0].dismiss();
+            action.run();
+        };
+        content.addView(Ui.groupTitle(this, R.drawable.ic_download,
+                "Tải media · công khai, không phá DRM/khoá đăng nhập"));
+        LinearLayout card = Ui.card(this);
+        List<MediaSniff.Item> sorted = MediaSniff.sortByQuality(items);
+        MediaSniff.Item best = MediaSniff.pickHighest(items);
+        MediaSniff.Item audio = MediaSniff.pickAudioOnly(items);
+        List<MediaSniff.Item> images = new ArrayList<>();
+        for (MediaSniff.Item it : items) {
+            if (it.kind == MediaSniff.Kind.IMAGE) images.add(it);
+        }
+        if (best != null) {
+            final MediaSniff.Item b = best;
+            card.addView(Ui.menuRow(this, R.drawable.ic_play,
+                    "Tải nét nhất (" + b.qualityLabel() + ")",
+                    b.kind + MediaSniff.watermarkLabel(b),
+                    v -> go.accept(() -> enqueueMedia(b, pageUrl))));
+            card.addView(Ui.divider(this));
+        }
+        if (audio != null) {
+            final MediaSniff.Item a = audio;
+            card.addView(Ui.menuRow(this, R.drawable.ic_bell,
+                    "Chỉ âm thanh", a.qualityLabel()
+                            + MediaSniff.watermarkLabel(a),
+                    v -> go.accept(() -> enqueueMedia(a, pageUrl))));
+            card.addView(Ui.divider(this));
+        }
+        if (images.size() > 1) {
+            card.addView(Ui.menuRow(this, R.drawable.ic_image,
+                    "Tải tất cả ảnh (" + images.size() + ")",
+                    "Xếp hàng nền, thông báo im lặng",
+                    v -> go.accept(() -> {
+                        for (MediaSniff.Item img : images) {
+                            enqueueMedia(img, pageUrl);
+                        }
+                        Toast.makeText(this, "Đã xếp " + images.size()
+                                + " ảnh vào hàng đợi",
+                                Toast.LENGTH_SHORT).show();
+                    })));
+            card.addView(Ui.divider(this));
+        }
+        if (sorted.isEmpty()) {
+            card.addView(Ui.menuRow(this, R.drawable.ic_info,
+                    "Chưa thấy media trên trang này",
+                    "Mở video rồi thử lại — bộ ngửi chạy thụ động",
+                    v -> {}));
+        } else {
+            for (MediaSniff.Item it : sorted) {
+                final MediaSniff.Item item = it;
+                card.addView(Ui.menuRow(this,
+                        it.kind == MediaSniff.Kind.IMAGE
+                                ? R.drawable.ic_image
+                                : it.kind == MediaSniff.Kind.AUDIO
+                                ? R.drawable.ic_bell
+                                : R.drawable.ic_play,
+                        it.qualityLabel() + " · " + it.kind,
+                        (it.label == null ? "" : it.label)
+                                + MediaSniff.watermarkLabel(it),
+                        v -> go.accept(() ->
+                                enqueueMedia(item, pageUrl))));
+                card.addView(Ui.divider(this));
+            }
+        }
+        content.addView(card);
+        content.addView(Ui.groupTitle(this, R.drawable.ic_layers,
+                "Hàng loạt / hàng đợi"));
+        LinearLayout batch = Ui.card(this);
+        batch.addView(Ui.menuRow(this, R.drawable.ic_users,
+                "Tải hàng loạt kênh/profile",
+                "Trang kênh công khai · chọn tất cả/khoảng/số lượng",
+                v -> go.accept(() -> channelBatchDialog(pageUrl))));
+        batch.addView(Ui.divider(this));
+        batch.addView(Ui.menuRow(this, R.drawable.ic_list,
+                "Quản lý hàng đợi tải",
+                "Tạm dừng · tiếp tục · huỷ · thử lại · tốc độ/ETA",
+                v -> go.accept(this::queueDialog)));
+        content.addView(batch);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(content);
+        holder[0] = Ui.sheet(this, R.drawable.ic_download, "Tải media",
+                null, scroll, java.util.Collections.singletonList(
+                        new Ui.Action(R.drawable.ic_x, "Đóng",
+                                false, false, null)));
+    }
+
+    private void enqueueMedia(MediaSniff.Item it, String pageUrl) {
+        String ext = it.kind == MediaSniff.Kind.HLS ? ".ts"
+                : it.kind == MediaSniff.Kind.AUDIO ? ".m4a"
+                : it.kind == MediaSniff.Kind.IMAGE ? ".jpg" : ".mp4";
+        String base = it.label == null || it.label.trim().isEmpty()
+                ? "media-" + it.qualityLabel() : it.label.trim();
+        if (base.length() > 60) base = base.substring(0, 60);
+        String name = base.replaceAll("[\\\\/:*?\"<>|]", " ") + ext;
+        String id = MediaDownload.enqueue(this, slot(), it.url,
+                name, "", currentUa(),
+                pageUrl == null ? "" : pageUrl, "");
+        Toast.makeText(this, id == null
+                ? "Link này không tải được trong bản này"
+                : "Đã xếp vào hàng đợi nền · xem ở thanh thông báo",
+                Toast.LENGTH_SHORT).show();
+    }
+
+    private void queueDialog() {
+        List<MediaSniff.QueueItem> queue = MediaDownload.queue(this);
+        if (queue.isEmpty()) {
+            Toast.makeText(this, "Hàng đợi tải đang trống",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String[] labels = new String[queue.size()];
+        int[] icons = new int[queue.size()];
+        long now = System.currentTimeMillis();
+        for (int i = 0; i < queue.size(); i++) {
+            MediaSniff.QueueItem q = queue.get(i);
+            String speed = MediaSniff.humanSpeed(q.speedBps(now));
+            String eta = MediaSniff.humanEta(q.etaSeconds(now));
+            labels[i] = q.name + " · " + q.state
+                    + (q.percent() >= 0 ? " " + q.percent() + "%" : "")
+                    + (speed.isEmpty() ? "" : " · " + speed)
+                    + (eta.isEmpty() ? "" : " · còn " + eta)
+                    + (q.error == null || q.error.isEmpty()
+                            ? "" : " · " + q.error);
+            icons[i] = R.drawable.ic_download;
+        }
+        Ui.choiceSheet(this, R.drawable.ic_list, "Hàng đợi tải",
+                labels, icons, -1, which -> {
+                    MediaSniff.QueueItem q = queue.get(which);
+                    String[] acts = {"Tạm dừng", "Tiếp tục", "Huỷ",
+                            "Thử lại"};
+                    int[] actIcons = {R.drawable.ic_pause,
+                            R.drawable.ic_play, R.drawable.ic_x,
+                            R.drawable.ic_refresh};
+                    Ui.choiceSheet(this, R.drawable.ic_download,
+                            q.name, acts, actIcons, -1, act -> {
+                                boolean ok = act == 0
+                                        ? MediaDownload.pause(q.id)
+                                        : act == 1 ? MediaDownload
+                                                .resume(this, q.id)
+                                        : act == 2 ? MediaDownload
+                                                .cancel(q.id)
+                                        : MediaDownload.retry(this, q.id);
+                                Toast.makeText(this, ok ? "Đã áp dụng"
+                                        : "Trạng thái hiện tại không "
+                                                + "cho phép thao tác này",
+                                        Toast.LENGTH_SHORT).show();
+                            });
+                });
+    }
+
+    private void channelBatchDialog(String pageUrl) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        final EditText urlIn = dialogInput(
+                "Link kênh/profile công khai (TikTok…)",
+                pageUrl == null ? "" : pageUrl);
+        final EditText rangeIn = dialogInput(
+                "Khoảng: trống=tất cả, ví dụ 1-20 hoặc số lượng 10",
+                "");
+        box.addView(urlIn);
+        box.addView(rangeIn);
+        TextView note = Ui.label(this,
+                "Chỉ nội dung công khai. Tự dừng khi gặp 429/tường "
+                        + "đăng nhập; bỏ qua video đã tải; mỗi kênh "
+                        + "một thư mục; chất lượng cao nhất mỗi video.",
+                Ui.SECONDARY_SP, Ui.muted(this), false);
+        note.setEllipsize(null);
+        box.addView(note);
+        final android.app.AlertDialog[] holder =
+                new android.app.AlertDialog[1];
+        holder[0] = Ui.sheet(this, R.drawable.ic_users,
+                "Tải hàng loạt kênh", null, box,
+                java.util.Arrays.asList(Ui.cancelAction(),
+                        Ui.primary(R.drawable.ic_download,
+                                "Thu thập + xếp hàng", () -> {
+                                    holder[0].dismiss();
+                                    startChannelBatch(
+                                            urlIn.getText().toString()
+                                                    .trim(),
+                                            rangeIn.getText().toString()
+                                                    .trim());
+                                })));
+    }
+
+    private void startChannelBatch(String channelUrl, String range) {
+        if (MediaSniff.isYoutubeUrl(channelUrl)) {
+            Toast.makeText(this, "Tải kênh YouTube chưa có trong "
+                    + "bản này (đã ghi nhận)",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (!channelUrl.startsWith("http")) {
+            Toast.makeText(this, "Chưa có link kênh hợp lệ",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(this, "Đang thu thập danh sách video công khai…",
+                Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            try {
+                java.net.HttpURLConnection c =
+                        (java.net.HttpURLConnection) new java.net.URL(
+                                channelUrl).openConnection();
+                c.setConnectTimeout(20000);
+                c.setReadTimeout(30000);
+                c.setRequestProperty("User-Agent", currentUa());
+                try {
+                    String cookie = CookieManager.getInstance()
+                            .getCookie(channelUrl);
+                    if (cookie != null) {
+                        c.setRequestProperty("Cookie", cookie);
+                    }
+                } catch (Exception ignored) {}
+                int status = c.getResponseCode();
+                String stop = MediaSniff.stopReason(status, "");
+                if (!stop.isEmpty()) {
+                    final String msg0 = stop;
+                    runOnUiThread(() -> Toast.makeText(this, msg0,
+                            Toast.LENGTH_LONG).show());
+                    return;
+                }
+                String html;
+                try (java.io.InputStream in = c.getInputStream()) {
+                    html = new String(in.readAllBytes(),
+                            java.nio.charset.StandardCharsets.UTF_8);
+                }
+                stop = MediaSniff.stopReason(status, html);
+                if (!stop.isEmpty()) {
+                    final String msg = stop;
+                    runOnUiThread(() -> Toast.makeText(this, msg,
+                            Toast.LENGTH_LONG).show());
+                    return;
+                }
+                List<MediaSniff.ChannelItem> all =
+                        MediaSniff.collectChannelItems(html, channelUrl);
+                int from = 1, to = 0, count = 0;
+                if (range.matches("\\d+-\\d+")) {
+                    String[] parts = range.split("-");
+                    from = Integer.parseInt(parts[0]);
+                    to = Integer.parseInt(parts[1]);
+                } else if (range.matches("\\d+")) {
+                    count = Integer.parseInt(range);
+                }
+                List<MediaSniff.ChannelItem> selected =
+                        MediaSniff.select(all, from, to, count);
+                String folder = MediaSniff.channelFolder("",
+                        channelUrl);
+                runOnUiThread(() -> {
+                    if (selected.isEmpty()) {
+                        Toast.makeText(this,
+                                "Không thấy video công khai nào trên "
+                                        + "trang kênh này",
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    Toast.makeText(this, "Thấy " + all.size()
+                            + " video · xếp " + selected.size()
+                            + " vào thư mục " + folder,
+                            Toast.LENGTH_LONG).show();
+                    MediaDownload.runChannelBatch(this, slot(),
+                            selected, folder, currentUa(),
+                            new MediaDownload.BatchListener() {
+                                @Override public void onProgress(
+                                        String m) {
+                                    runOnUiThread(() ->
+                                            showStatusChip(m, 2500));
+                                }
+                                @Override public void onDone(String m) {
+                                    runOnUiThread(() ->
+                                            Toast.makeText(
+                                                    AccountActivity.this,
+                                                    m, Toast.LENGTH_LONG)
+                                                    .show());
+                                }
+                            });
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(this,
+                        "Chưa thu thập được kênh: " + e.getMessage(),
+                        Toast.LENGTH_LONG).show());
+            }
+        }, "museleha-channel-collect").start();
+    }
+
+    private void burnDialog() {
+        String[] labels = {
+                "Xoá bộ nhớ đệm (giữ đăng nhập)",
+                "Xoá lịch sử/thẻ (giữ đăng nhập)",
+                "Xoá cookie/dữ liệu trang (đăng nhập lại)",
+                "Xoá tất cả của tài khoản này"};
+        int[] icons = {R.drawable.ic_trash, R.drawable.ic_list,
+                R.drawable.ic_key, R.drawable.ic_alert};
+        Ui.choiceSheet(this, R.drawable.ic_trash,
+                "Xoá dữ liệu (Burn)", labels, icons, -1, which -> {
+                    int scopes = which == 0 ? Burn.CACHE
+                            : which == 1 ? Burn.HISTORY
+                            : which == 2 ? Burn.COOKIES
+                            : Burn.CACHE | Burn.HISTORY | Burn.COOKIES;
+                    new android.app.AlertDialog.Builder(this)
+                            .setTitle("Xoá thật?")
+                            .setMessage("Chỉ tài khoản này bị xoá. "
+                                    + ((scopes & Burn.COOKIES) != 0
+                                            ? "Cookie bị xoá nên sẽ "
+                                                    + "phải đăng nhập lại."
+                                            : "Đăng nhập được giữ."))
+                            .setPositiveButton("Xoá", (d, w) -> {
+                                List<WebView> views =
+                                        new ArrayList<>(
+                                                tabViews.values());
+                                Burn.burn(this, slot(), scopes, views,
+                                        summary -> runOnUiThread(() -> {
+                                            Toast.makeText(this,
+                                                    "Burn: " + summary,
+                                                    Toast.LENGTH_LONG)
+                                                    .show();
+                                            if ((scopes & Burn.HISTORY)
+                                                    != 0) {
+                                                tabState = Store
+                                                        .loadTabs(this,
+                                                                slot());
+                                                rebuildTabStrip();
+                                            }
+                                        }));
+                            })
+                            .setNegativeButton("Huỷ", null)
+                            .show();
+                });
+    }
+
     /**
      * Menu: compact one-page grid (see showMenu), frequent first:
      * Thường dùng -> Tài khoản & chia sẻ -> Trang & tự động ->
@@ -2648,12 +4392,18 @@ public abstract class AccountActivity extends Activity {
         frequent.addView(Ui.menuRow(this, R.drawable.ic_calendar,
                 "Lịch gửi việc", null, v -> go.accept(() -> showPanel(1))));
         frequent.addView(Ui.divider(this));
-        // Both numbers always visible, supplementary FIRST;
-        // "--" placeholder when a meter was never read.
-        String tokSub = "Bổ sung " + TokenUsage.additionalLabel(
+        // Badge rule: supplementary only when it exists, FIRST;
+        // otherwise weekly alone. Never a "--" placeholder.
+        String tokSub = (TokenUsage.hasAdditional(
                         tokState.tokenAdditionalPercent,
                         tokState.tokenAdditionalUnlimited)
-                + " · Tuần " + TokenUsage.label(tokState.tokenPercent)
+                        ? "Bổ sung " + TokenUsage.additionalLabel(
+                                tokState.tokenAdditionalPercent,
+                                tokState.tokenAdditionalUnlimited) + " · "
+                        : "")
+                + (tokState.tokenPercent >= 0
+                        ? "Tuần " + TokenUsage.label(tokState.tokenPercent)
+                        : "Chưa đọc được")
                 + (tokenDiag.isEmpty() ? "" : " · " + tokenDiag);
         frequent.addView(Ui.menuRow(this, R.drawable.ic_battery,
                 "Token", tokSub,
@@ -2711,7 +4461,8 @@ public abstract class AccountActivity extends Activity {
         LinearLayout trang = menuCard();
         trang.addView(Ui.menuRow(this, R.drawable.ic_home, "Trang chủ",
                 null, v -> go.accept(
-                        () -> webView.loadUrl(Store.appHome(curAcc.app)))));
+                        () -> loadUrlWithSandboxHeaders(webView,
+                                Store.appHome(curAcc.app)))));
         trang.addView(Ui.divider(this));
         trang.addView(Ui.menuRow(this, R.drawable.ic_copy, "Sao chép liên kết",
                 null, v -> go.accept(() -> {
@@ -2780,6 +4531,50 @@ public abstract class AccountActivity extends Activity {
                 null));
         content.addView(trang);
 
+        // 3b) Công cụ trang — reader/print/translate + per-account
+        //     page toggles (dark/no-images/unlock copy).
+        content.addView(Ui.groupTitle(this, R.drawable.ic_list,
+                "Công cụ trang"));
+        LinearLayout tools = menuCard();
+        tools.addView(Ui.menuRow(this, R.drawable.ic_list, "Đọc gọn",
+                null, v -> go.accept(this::readerMode)));
+        tools.addView(Ui.divider(this));
+        tools.addView(Ui.menuRow(this, R.drawable.ic_file, "In / lưu PDF",
+                null, v -> go.accept(this::printPage)));
+        tools.addView(Ui.divider(this));
+        tools.addView(Ui.menuRow(this, R.drawable.ic_globe, "Dịch trang",
+                null, v -> go.accept(this::translatePage)));
+        tools.addView(Ui.divider(this));
+        tools.addView(Ui.row(this, R.drawable.ic_moon, "Trang tối",
+                curAcc.darkPages ? "Đang bật" : "Đang tắt",
+                Ui.toggle(this, curAcc.darkPages,
+                        v -> toggleDarkPages(v)), null));
+        tools.addView(Ui.divider(this));
+        tools.addView(Ui.row(this, R.drawable.ic_image, "Tắt ảnh",
+                curAcc.noImages ? "Đang bật" : "Đang tắt",
+                Ui.toggle(this, curAcc.noImages,
+                        v -> toggleNoImages(v)), null));
+        tools.addView(Ui.divider(this));
+        tools.addView(Ui.row(this, R.drawable.ic_copy, "Mở khoá sao chép",
+                curAcc.unlockCopy ? "Đang bật" : "Đang tắt",
+                Ui.toggle(this, curAcc.unlockCopy,
+                        v -> toggleUnlockCopy(v)), null));
+        tools.addView(Ui.divider(this));
+        tools.addView(Ui.menuRow(this, R.drawable.ic_edit,
+                "Chỉnh sửa trang",
+                "Sửa chữ/màu/sticker · chỉ trên máy bạn",
+                v -> go.accept(this::openPageEditor)));
+        tools.addView(Ui.divider(this));
+        tools.addView(Ui.menuRow(this, R.drawable.ic_download,
+                "Tải media",
+                "Video/âm thanh/ảnh · nét nhất · hàng đợi nền",
+                v -> go.accept(this::openMediaSheet)));
+        tools.addView(Ui.divider(this));
+        tools.addView(Ui.menuRow(this, R.drawable.ic_eye,
+                "Thẻ ẩn danh mới", "Đóng thẻ là xoá dữ liệu thẻ",
+                v -> go.accept(() -> newIncognitoTab(Store.HOME_URL))));
+        content.addView(tools);
+
         // 4) Dữ liệu & hệ thống — backup/restore, settings, danger last.
         content.addView(Ui.groupTitle(this, R.drawable.ic_folder,
                 "Dữ liệu & hệ thống"));
@@ -2789,6 +4584,11 @@ public abstract class AccountActivity extends Activity {
         system.addView(Ui.divider(this));
         system.addView(Ui.menuRow(this, R.drawable.ic_restore, "Khôi phục",
                 null, v -> go.accept(() -> openMain("restore", slot()))));
+        system.addView(Ui.divider(this));
+        system.addView(Ui.menuRow(this, R.drawable.ic_trash,
+                "Xoá dữ liệu (Burn)",
+                "Cookie / bộ nhớ đệm / lịch sử của tài khoản này",
+                v -> go.accept(this::burnDialog)));
         system.addView(Ui.divider(this));
         system.addView(Ui.menuRow(this, R.drawable.ic_settings,
                 "Cài đặt chung", null,
@@ -2819,7 +4619,7 @@ public abstract class AccountActivity extends Activity {
                 v -> go.accept(this::perfLogDialog)));
         system.addView(Ui.divider(this));
         system.addView(Ui.menuRow(this, R.drawable.ic_info, "Giới thiệu",
-                "1.9.10", v -> go.accept(() -> openMain("about", slot()))));
+                "1.9.15", v -> go.accept(() -> openMain("about", slot()))));
         system.addView(Ui.divider(this));
         system.addView(Ui.row(this, R.drawable.ic_power, "Đóng tất cả",
                 null, Ui.valueChevron(this, null),
@@ -2995,7 +4795,7 @@ public abstract class AccountActivity extends Activity {
         closing = true;
         try {
             if (webView != null) {
-                Store.saveState(this, slot(), webView.getUrl(), webView.getTitle(), 0);
+                saveStateGuarded(webView.getUrl(), webView.getTitle());
             }
             CookieManager.getInstance().flush();
         } catch (Exception ignored) {
@@ -3018,10 +4818,10 @@ public abstract class AccountActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
-        if (webView != null) {
+        if (webView != null && !activeIncognito()) {
             try { webView.saveState(outState); } catch (Exception ignored) {}
         }
-        snapshotDraft();
+        if (!activeIncognito()) snapshotDraft();
     }
 
     @Override
@@ -3042,6 +4842,7 @@ public abstract class AccountActivity extends Activity {
         if (webView != null) {
             try { webView.onResume(); } catch (Exception ignored) {}
             AutoEngine.setPageActive(webView, true);
+            refreshSandboxIfChanged();
             refreshPageScriptsIfConfigChanged();
         }
         // Rebuild the strip only when account data actually changed.
@@ -3082,9 +4883,10 @@ public abstract class AccountActivity extends Activity {
                 if (Store.smoothMode(this) && !inPip) {
                     try { webView.onPause(); } catch (Exception ignored) {}
                 }
-                Store.saveState(this, slot(), webView.getUrl(),
-                        webView.getTitle(), 0);
-                snapshotDraft();
+                saveStateGuarded(webView.getUrl(), webView.getTitle());
+                syncActiveTabFromView();
+                persistTabs();
+                if (!activeIncognito()) snapshotDraft();
             }
             long nowMs = System.currentTimeMillis();
             if (nowMs - lastCookieFlushAt > 30000) {
@@ -3093,6 +4895,7 @@ public abstract class AccountActivity extends Activity {
             }
         } catch (Exception ignored) {
         }
+        flushBlocked();
         tokenResumed = false;
         if (webView != null) webView.removeCallbacks(tokenRunnable);
         AppLock.onPaused();
@@ -3115,13 +4918,16 @@ public abstract class AccountActivity extends Activity {
             try { unregisterReceiver(closeReceiver); } catch (Exception ignored) {}
             closeReceiver = null;
         }
-        if (webView != null) {
-            ViewGroup parent = (ViewGroup) webView.getParent();
-            if (parent != null) parent.removeView(webView);
-            webView.stopLoading();
-            webView.destroy();
-            webView = null;
+        syncActiveTabFromView();
+        persistTabs();
+        for (WebView v : tabViews.values()) {
+            ViewGroup parent = (ViewGroup) v.getParent();
+            if (parent != null) parent.removeView(v);
+            try { v.stopLoading(); v.destroy(); }
+            catch (Exception ignored) {}
         }
+        tabViews.clear();
+        webView = null;
         super.onDestroy();
     }
 

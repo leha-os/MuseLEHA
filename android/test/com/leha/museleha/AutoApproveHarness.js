@@ -44,6 +44,14 @@ class El {
   }
 }
 function matches(el, sel) {
+  if (sel.startsWith('select,')) {
+    // Form-control guard selector (1.9.13).
+    return el.tagName === 'SELECT' || el.tagName === 'TEXTAREA'
+      || el.attrs.role === 'switch' || el.attrs.role === 'tab'
+      || el.attrs.role === 'tablist'
+      || (el.tagName === 'INPUT' && !['checkbox', 'button', 'submit']
+        .includes(el.attrs.type));
+  }
   if (sel.includes('button')) {
     return el.tagName === 'BUTTON' || el.attrs.role === 'button'
       || (el.tagName === 'INPUT' && (el.attrs.type === 'button' || el.attrs.type === 'submit'));
@@ -161,15 +169,16 @@ function dialog(body, text, buttons) {
   eq('payment-logged-once', 1, logs.payment.length);
   eq('payment-not-approved-log', 0, logs.approve.length);
 }
-// 5. Click does not dismiss -> retry (max 3), box restored visible.
+// 5. Click does not dismiss -> retry (max 8), box restored visible.
 {
   let ref;
-  runScenario(body => {
+  const { logs } = runScenario(body => {
     ref = dialog(body, 'Muse muốn gửi file?', [['Đồng ý tiếp tục']]);
     ref.btns[0].onClick = () => {}; // stays open
     return ref;
-  }, 800);
-  eq('retry-clicks', true, ref.btns[0].clicks >= 2 && ref.btns[0].clicks <= 3);
+  }, 1300);
+  eq('retry-clicks', true, ref.btns[0].clicks >= 2 && ref.btns[0].clicks <= 8);
+  eq('retry-logged-once', 1, logs.approve.length);
   eq('box-restored-visible', '', ref.d.style.visibility);
 }
 // 6. Price elsewhere on page must not block a normal dialog.
@@ -273,6 +282,24 @@ function dialog(body, text, buttons) {
   attrBtn.onClick = () => { attrBtn.removed = true; };
   observer()([{ type: 'attributes', target: d3 }]);
   eq('attribute-reveal-approved', 1, attrBtn.clicks);
+}
+// 12. Regression (1.9.13): Muse Settings dialog (role=dialog, many
+//     buttons incl. Cho phép/Xác nhận, switches/tabs) must never be
+//     hidden, clicked, or logged as auto-approved.
+{
+  let ref;
+  const { logs } = runScenario(body => {
+    ref = dialog(body,
+      'Cài đặt Chung Tài khoản Quyền riêng tư Cho phép thông báo',
+      [['Chung'], ['Tài khoản'], ['Cho phép'], ['Xác nhận'],
+       ['Đồng ý'], ['Đóng']]);
+    const sw = ref.d.append(new El('BUTTON', '', { role: 'switch' }));
+    return ref;
+  });
+  eq('settings-not-clicked', 0,
+    ref.btns.reduce((n, b) => n + b.clicks, 0));
+  eq('settings-stays-visible', undefined, ref.d.style.visibility);
+  eq('settings-not-logged', 0, logs.approve.length);
 }
 console.log('AutoApproveHarness: ' + passed + '/' + passed + ' PASS');
 process.exit(0);

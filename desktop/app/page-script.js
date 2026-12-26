@@ -236,9 +236,17 @@ function buildPageScript(config) {
           }
         }
         var ctx = norm(ctxEl.innerText || '');
+        var rootEl = container || ctxEl;
         var decision = approveDecision({
           label: label, context: ctx, mode: mode, silent: silent,
           hasDialog: !!container,
+          buttonCount: rootEl.querySelectorAll
+            ? rootEl.querySelectorAll('button,[role="button"]').length
+            : 0,
+          hasFormControls: !!(rootEl.querySelector && rootEl.querySelector(
+            'select,textarea,[role="switch"],[role="tab"],'
+            + '[role="tablist"],input:not([type="checkbox"])'
+            + ':not([type="button"]):not([type="submit"])')),
         });
         if (decision.action === 'ignore') return;
         var key = hash(mode + '|' + silent + '|' + label + '|' + ctx.slice(0, 300));
@@ -260,8 +268,12 @@ function buildPageScript(config) {
         var prev = null;
         if (decision.hide && container) prev = hideDialog(container);
         try { btn.click(); } catch (e) {}
-        bridge('auto-approve', { label: label, snippet: ctx.slice(0, 200),
-          action: 'clicked', silent: silent, hidden: !!prev });
+        // Report once per prompt, not per retry click (1.9.13).
+        if (!att) {
+          bridge('auto-approve', { label: label,
+            snippet: ctx.slice(0, 200),
+            action: 'clicked', silent: silent, hidden: !!prev });
+        }
         setTimeout(function () {
           var stillThere = btn.isConnected && isVisible(btn);
           if (!stillThere) {

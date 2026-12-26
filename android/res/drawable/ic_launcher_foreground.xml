@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Adaptive-icon foreground (1.9.9): full-bleed logo, no white inset. -->
+<!-- Adaptive-icon foreground (1.9.15): smaller M + bold LeHa
+     wordmark (tools/make-logo.py), content padded ~21% sides /
+     ~16% top-bottom in the PNG plus 6% inset here, so launcher
+     masks never crop the wordmark and LeHa stays legible. -->
 <inset xmlns:android="http://schemas.android.com/apk/res/android"
-    android:drawable="@drawable/logo_final"
-    android:insetLeft="0%"
-    android:insetTop="0%"
-    android:insetRight="0%"
-    android:insetBottom="0%" />
+    android:drawable="@drawable/logo_foreground"
+    android:insetLeft="6%"
+    android:insetTop="6%"
+    android:insetRight="6%"
+    android:insetBottom="6%" />

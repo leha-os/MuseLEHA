@@ -84,8 +84,8 @@ test('off + badge order + add-account gates wired', () => {
   const main = read('app/main.js');
   assert.ok(renderer.indexOf('token-pill additional')
     < renderer.indexOf('token-pill weekly'), 'additional badge first');
-  assert.ok(renderer.includes('a.off && !a.active'),
-    'off hidden from rail');
+  assert.ok(renderer.includes('sleepModeOf(a) === 2 && !a.active'),
+    'hibernate-hidden off rail, gray stays');
   assert.ok(main.includes('account(job.slot).off'),
     'jobs paused while off');
   assert.ok(main.includes("a.off ? 'off' : a.settings.autoApprove"),
@@ -132,12 +132,12 @@ test('ui audit: Menu-density tokens, no oversized Android rows/titles', () => {
     assert.ok(!/label\(this, [^,]+, (1[7-9]|2[0-9])/.test(src),
       f + ': title >16sp outside tokens');
     assert.ok(!/Ui\.dp\(this, (5[0-9]|[6-9][0-9])\)/.test(
-      src.replace(/setMaxWidth\(Ui\.dp\(this, 72\)\)/, '')
+      src.replace(/setMaxWidth\(Ui\.dp\(this, \d+\)\)/g, '')
          .replace(/Ui\.dp\(this, 76\)/, '')),
       f + ': hardcoded height >49dp outside tokens');
   }
   const acc = fs.readFileSync(path.join(dir, 'AccountActivity.java'), 'utf8');
-  assert.ok(acc.includes('Supplementary slot ALWAYS visible'));
-  assert.ok(acc.includes('"Token bổ sung " + TokenUsage.additionalLabel('));
-  assert.ok(acc.includes('"Bổ sung " + TokenUsage.additionalLabel('));
+  assert.ok(acc.includes('TokenUsage.hasAdditional('),
+    'supplementary badge only when additional exists');
+  assert.ok(!acc.includes('Supplementary slot ALWAYS visible'));
 });

@@ -65,7 +65,17 @@ public final class Store {
         c.autoDownload=a.autoDownload;c.dlTypes=a.dlTypes;
         c.dlOnlyNew=a.dlOnlyNew;c.approveMode=a.approveMode;
         c.keepAlive=a.keepAlive;c.silentApprove=a.silentApprove;
-        c.app=a.app;c.note=a.note;c.pinned=a.pinned;c.sortOrder=a.sortOrder;c.off=a.off;
+        c.app=a.app;c.note=a.note;c.pinned=a.pinned;c.sortOrder=a.sortOrder;c.off=a.off;c.sleepMode=a.sleepMode;
+        c.sandboxUaPreset=a.sandboxUaPreset;c.desktopSite=a.desktopSite;
+        c.proxyEnabled=a.proxyEnabled;c.proxyType=a.proxyType;
+        c.proxyHost=a.proxyHost;c.proxyPort=a.proxyPort;
+        c.proxyUser=a.proxyUser;c.proxyPassword=a.proxyPassword;
+        c.proxyPasswordEnc=a.proxyPasswordEnc;
+        c.blockThirdPartyCookies=a.blockThirdPartyCookies;
+        c.doNotTrack=a.doNotTrack;c.sandboxTimezone=a.sandboxTimezone;
+        c.adBlock=a.adBlock;c.adBlockAllowlist=a.adBlockAllowlist;c.adBlockUpdateUrl=a.adBlockUpdateUrl;c.darkPages=a.darkPages;
+        c.noImages=a.noImages;c.unlockCopy=a.unlockCopy;
+        c.profileId=a.profileId;c.sandboxOverride=a.sandboxOverride;
         return c;
     }
 
@@ -191,7 +201,76 @@ public final class Store {
         // paused (token/auto/keep-alive/jobs), login/profile kept
         // exactly as-is for next week. Never logs out.
         public boolean off = false;
+        // 1.9.11 Ngủ đông: 0 awake, 1 hibernate visible-gray,
+        // 2 hibernate hidden. off stays derived (mode != 0) so
+        // every background gate keeps working; legacy off=true
+        // migrates to hidden (2). Login/session always kept.
+        public int sleepMode = 0;
+        public boolean sleeping() { return sleepMode != 0; }
+        public boolean graySleep() { return sleepMode == 1; }
+        public boolean hiddenSleep() { return sleepMode == 2; }
+        public void setSleepMode(int mode) {
+            sleepMode = (mode == 1 || mode == 2) ? mode : 0;
+            off = sleepMode != 0;
+        }
+        public String sleepLabel() {
+            return sleepMode == 1 ? "Ngủ đông hiện xám"
+                    : sleepMode == 2 ? "Ngủ đông ẩn" : "Đang thức";
+        }
         public int sortOrder = 0; // user drag order in the strip (0 = slot)
+        // 1.9.12 per-profile sandbox (see Sandbox.java). Every field
+        // is per slot; defaults preserve pre-1.9.12 behaviour, so an
+        // old accounts.json without these keys loads unchanged.
+        public int sandboxUaPreset = Sandbox.UA_DEFAULT;
+        public boolean desktopSite = false;
+        public boolean proxyEnabled = false;
+        public String proxyType = "http";
+        public String proxyHost = "";
+        public int proxyPort = 0;
+        public String proxyUser = "";
+        /** Plain password, memory only. Never written to disk:
+         *  saveAccounts stores proxyPasswordEnc (AndroidKeyStore
+         *  AES-GCM, see SandboxSecrets). Whoever edits the plain
+         *  password must clear proxyPasswordEnc so it re-encrypts. */
+        public String proxyPassword = "";
+        public String proxyPasswordEnc = "";
+        public boolean blockThirdPartyCookies = false;
+        public boolean doNotTrack = false;
+        public String sandboxTimezone = ""; // "" = device timezone
+        public boolean adBlock = false;
+        public String adBlockAllowlist = "";
+        public String adBlockUpdateUrl = "";
+        public boolean darkPages = false;
+        public boolean noImages = false;
+        public boolean unlockCopy = false;
+        // 1.9.14 Hồ sơ: profile this account belongs to + whether
+        // its sandbox fields above are a private override (Riêng)
+        // or inherited from the profile (Theo hồ sơ).
+        public String profileId = Profiles.DEFAULT_ID;
+        public boolean sandboxOverride = false;
+
+        /** This account's OWN sandbox fields (override values). */
+        public Sandbox.Config sandboxConfig() {
+            Sandbox.Config c = new Sandbox.Config();
+            c.uaPreset = sandboxUaPreset;
+            c.desktopSite = desktopSite;
+            c.proxyEnabled = proxyEnabled;
+            c.proxyType = proxyType;
+            c.proxyHost = proxyHost;
+            c.proxyPort = proxyPort;
+            c.proxyUser = proxyUser;
+            c.proxyPassword = proxyPassword;
+            c.blockThirdPartyCookies = blockThirdPartyCookies;
+            c.doNotTrack = doNotTrack;
+            c.timezoneId = sandboxTimezone;
+            c.adBlock = adBlock;
+            c.adBlockAllowlist = adBlockAllowlist;
+            c.adBlockUpdateUrl = adBlockUpdateUrl;
+            c.darkPages = darkPages;
+            c.noImages = noImages;
+            c.unlockCopy = unlockCopy;
+            return c;
+        }
 
         public boolean hasNote() { return note != null && !note.trim().isEmpty(); }
 
@@ -240,7 +319,54 @@ public final class Store {
                         a.note = o.optString("note", "");
                         a.pinned = o.optBoolean("pinned", false);
                         a.off = o.optBoolean("off", false);
+                        // Migrate legacy Off -> hibernate-hidden.
+                        a.setSleepMode(o.has("sleepMode")
+                                ? o.optInt("sleepMode", 0)
+                                : (a.off ? 2 : 0));
                         a.sortOrder = o.optInt("sortOrder", i);
+                        a.sandboxUaPreset = Sandbox.normalizeUaPreset(
+                                o.optInt(Sandbox.KEY_UA_PRESET,
+                                        Sandbox.UA_DEFAULT));
+                        a.desktopSite = o.optBoolean(
+                                Sandbox.KEY_DESKTOP_SITE, false);
+                        a.proxyEnabled = o.optBoolean(
+                                Sandbox.KEY_PROXY_ENABLED, false);
+                        a.proxyType = Sandbox.normalizeProxyType(
+                                o.optString(Sandbox.KEY_PROXY_TYPE, "http"));
+                        a.proxyHost = o.optString(Sandbox.KEY_PROXY_HOST, "");
+                        a.proxyPort = o.optInt(Sandbox.KEY_PROXY_PORT, 0);
+                        a.proxyUser = o.optString(Sandbox.KEY_PROXY_USER, "");
+                        a.proxyPasswordEnc = o.optString(
+                                Sandbox.KEY_PROXY_PASSWORD_ENC, "");
+                        a.proxyPassword = SandboxSecrets.decrypt(
+                                a.proxyPasswordEnc);
+                        a.blockThirdPartyCookies = o.optBoolean(
+                                Sandbox.KEY_BLOCK_3P_COOKIES, false);
+                        a.doNotTrack = o.optBoolean(
+                                Sandbox.KEY_DO_NOT_TRACK, false);
+                        String tz = o.optString(Sandbox.KEY_TIMEZONE, "");
+                        a.sandboxTimezone = Sandbox.isValidTimezone(tz)
+                                ? tz : "";
+                        a.adBlock = o.optBoolean(Sandbox.KEY_AD_BLOCK, false);
+                        a.adBlockAllowlist = o.optString(
+                                Sandbox.KEY_AD_ALLOWLIST, "");
+                        a.adBlockUpdateUrl = o.optString(
+                                Sandbox.KEY_AD_UPDATE_URL, "");
+                        a.darkPages = o.optBoolean(
+                                Sandbox.KEY_DARK_PAGES, false);
+                        a.noImages = o.optBoolean(Sandbox.KEY_NO_IMAGES, false);
+                        a.unlockCopy = o.optBoolean(
+                                Sandbox.KEY_UNLOCK_COPY, false);
+                        a.profileId = o.optString("profileId",
+                                Profiles.DEFAULT_ID);
+                        // Migration: legacy custom sandbox -> Riêng
+                        // (effective unchanged); default -> Theo hồ sơ.
+                        a.sandboxOverride = Profiles.legacyOverride(
+                                a.sandboxConfig(),
+                                o.has("sandboxOverride")
+                                        ? o.optBoolean(
+                                                "sandboxOverride", false)
+                                        : null);
                         // Legacy fields from older versions are ignored:
                         // 1 account = 1 Muse, accounts/logins untouched.
                         break;
@@ -278,7 +404,51 @@ public final class Store {
                 o.put("note", a.note == null ? "" : a.note);
                 o.put("pinned", a.pinned);
                 o.put("off", a.off);
+                o.put("sleepMode", a.sleepMode);
                 o.put("sortOrder", a.sortOrder == 0 ? a.slot : a.sortOrder);
+                o.put(Sandbox.KEY_UA_PRESET,
+                        Sandbox.normalizeUaPreset(a.sandboxUaPreset));
+                o.put(Sandbox.KEY_DESKTOP_SITE, a.desktopSite);
+                o.put(Sandbox.KEY_PROXY_ENABLED, a.proxyEnabled);
+                o.put(Sandbox.KEY_PROXY_TYPE,
+                        Sandbox.normalizeProxyType(a.proxyType));
+                o.put(Sandbox.KEY_PROXY_HOST,
+                        a.proxyHost == null ? "" : a.proxyHost.trim());
+                o.put(Sandbox.KEY_PROXY_PORT, a.proxyPort);
+                o.put(Sandbox.KEY_PROXY_USER,
+                        a.proxyUser == null ? "" : a.proxyUser.trim());
+                // Password: encrypted form only, never plain text.
+                // Reuse the loaded ciphertext when the password was
+                // not edited (editors clear proxyPasswordEnc).
+                String enc = a.proxyPasswordEnc;
+                if (enc == null || enc.isEmpty()) {
+                    enc = SandboxSecrets.encrypt(a.proxyPassword);
+                    a.proxyPasswordEnc = enc;
+                }
+                // Empty plain + non-empty enc means the ciphertext
+                // could not be decrypted on this device (restored
+                // backup): preserve it instead of silently wiping.
+                // Explicit clears (proxy dialog/clone/reset) set
+                // proxyPasswordEnc="" themselves.
+                o.put(Sandbox.KEY_PROXY_PASSWORD_ENC, enc);
+                o.put(Sandbox.KEY_BLOCK_3P_COOKIES,
+                        a.blockThirdPartyCookies);
+                o.put(Sandbox.KEY_DO_NOT_TRACK, a.doNotTrack);
+                o.put(Sandbox.KEY_TIMEZONE,
+                        a.sandboxTimezone == null ? "" : a.sandboxTimezone);
+                o.put(Sandbox.KEY_AD_BLOCK, a.adBlock);
+                o.put(Sandbox.KEY_AD_ALLOWLIST,
+                        a.adBlockAllowlist == null ? ""
+                                : a.adBlockAllowlist);
+                o.put(Sandbox.KEY_AD_UPDATE_URL,
+                        a.adBlockUpdateUrl == null ? ""
+                                : a.adBlockUpdateUrl);
+                o.put(Sandbox.KEY_DARK_PAGES, a.darkPages);
+                o.put(Sandbox.KEY_NO_IMAGES, a.noImages);
+                o.put(Sandbox.KEY_UNLOCK_COPY, a.unlockCopy);
+                o.put("profileId", a.profileId == null
+                        ? Profiles.DEFAULT_ID : a.profileId);
+                o.put("sandboxOverride", a.sandboxOverride);
                 arr.put(o);
             }
             JSONObject root = new JSONObject();
@@ -304,7 +474,28 @@ public final class Store {
         a.note = "";
         a.pinned = false;
         a.off = false;
+        a.sleepMode = 0;
         a.sortOrder = a.slot;
+        a.sandboxUaPreset = Sandbox.UA_DEFAULT;
+        a.desktopSite = false;
+        a.proxyEnabled = false;
+        a.proxyType = "http";
+        a.proxyHost = "";
+        a.proxyPort = 0;
+        a.proxyUser = "";
+        a.proxyPassword = "";
+        a.proxyPasswordEnc = "";
+        a.blockThirdPartyCookies = false;
+        a.doNotTrack = false;
+        a.sandboxTimezone = "";
+        a.adBlock = false;
+        a.adBlockAllowlist = "";
+        a.adBlockUpdateUrl = "";
+        a.darkPages = false;
+        a.noImages = false;
+        a.unlockCopy = false;
+        a.profileId = Profiles.DEFAULT_ID;
+        a.sandboxOverride = false;
     }
 
     public static void saveAccount(Context ctx, Account updated) {
@@ -400,6 +591,167 @@ public final class Store {
         String n = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFD);
         return n.replaceAll("\\p{M}+", "").replace('\u0111', 'd').replace('\u0110', 'D')
                 .toLowerCase(java.util.Locale.ROOT);
+    }
+
+    // ---------- Hồ sơ (1.9.14 profiles.json) ----------
+
+    private static JSONObject sandboxToJson(Sandbox.Config c,
+                                            String passwordEnc) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put(Sandbox.KEY_UA_PRESET,
+                    Sandbox.normalizeUaPreset(c.uaPreset));
+            o.put(Sandbox.KEY_DESKTOP_SITE, c.desktopSite);
+            o.put(Sandbox.KEY_PROXY_ENABLED, c.proxyEnabled);
+            o.put(Sandbox.KEY_PROXY_TYPE,
+                    Sandbox.normalizeProxyType(c.proxyType));
+            o.put(Sandbox.KEY_PROXY_HOST,
+                    c.proxyHost == null ? "" : c.proxyHost.trim());
+            o.put(Sandbox.KEY_PROXY_PORT, c.proxyPort);
+            o.put(Sandbox.KEY_PROXY_USER,
+                    c.proxyUser == null ? "" : c.proxyUser.trim());
+            // Encrypted only, never plain (same rule as accounts).
+            String enc = passwordEnc;
+            if (enc == null || enc.isEmpty()) {
+                enc = SandboxSecrets.encrypt(c.proxyPassword);
+            }
+            o.put(Sandbox.KEY_PROXY_PASSWORD_ENC, enc);
+            o.put(Sandbox.KEY_BLOCK_3P_COOKIES,
+                    c.blockThirdPartyCookies);
+            o.put(Sandbox.KEY_DO_NOT_TRACK, c.doNotTrack);
+            o.put(Sandbox.KEY_TIMEZONE,
+                    c.timezoneId == null ? "" : c.timezoneId);
+            o.put(Sandbox.KEY_AD_BLOCK, c.adBlock);
+            o.put(Sandbox.KEY_AD_ALLOWLIST,
+                    c.adBlockAllowlist == null ? "" : c.adBlockAllowlist);
+            o.put(Sandbox.KEY_AD_UPDATE_URL,
+                    c.adBlockUpdateUrl == null ? "" : c.adBlockUpdateUrl);
+            o.put(Sandbox.KEY_DARK_PAGES, c.darkPages);
+            o.put(Sandbox.KEY_NO_IMAGES, c.noImages);
+            o.put(Sandbox.KEY_UNLOCK_COPY, c.unlockCopy);
+        } catch (Exception ignored) {}
+        return o;
+    }
+
+    private static Sandbox.Config sandboxFromJson(JSONObject o) {
+        Sandbox.Config c = new Sandbox.Config();
+        if (o == null) return c;
+        c.uaPreset = Sandbox.normalizeUaPreset(
+                o.optInt(Sandbox.KEY_UA_PRESET, Sandbox.UA_DEFAULT));
+        c.desktopSite = o.optBoolean(Sandbox.KEY_DESKTOP_SITE, false);
+        c.proxyEnabled = o.optBoolean(Sandbox.KEY_PROXY_ENABLED, false);
+        c.proxyType = Sandbox.normalizeProxyType(
+                o.optString(Sandbox.KEY_PROXY_TYPE, "http"));
+        c.proxyHost = o.optString(Sandbox.KEY_PROXY_HOST, "");
+        c.proxyPort = o.optInt(Sandbox.KEY_PROXY_PORT, 0);
+        c.proxyUser = o.optString(Sandbox.KEY_PROXY_USER, "");
+        c.proxyPassword = SandboxSecrets.decrypt(
+                o.optString(Sandbox.KEY_PROXY_PASSWORD_ENC, ""));
+        c.blockThirdPartyCookies = o.optBoolean(
+                Sandbox.KEY_BLOCK_3P_COOKIES, false);
+        c.doNotTrack = o.optBoolean(Sandbox.KEY_DO_NOT_TRACK, false);
+        String tz = o.optString(Sandbox.KEY_TIMEZONE, "");
+        c.timezoneId = Sandbox.isValidTimezone(tz) ? tz : "";
+        c.adBlock = o.optBoolean(Sandbox.KEY_AD_BLOCK, false);
+        c.adBlockAllowlist = o.optString(Sandbox.KEY_AD_ALLOWLIST, "");
+        c.adBlockUpdateUrl = o.optString(Sandbox.KEY_AD_UPDATE_URL, "");
+        c.darkPages = o.optBoolean(Sandbox.KEY_DARK_PAGES, false);
+        c.noImages = o.optBoolean(Sandbox.KEY_NO_IMAGES, false);
+        c.unlockCopy = o.optBoolean(Sandbox.KEY_UNLOCK_COPY, false);
+        return c;
+    }
+
+    public static List<Profiles.Profile> loadProfiles(Context ctx) {
+        List<Profiles.Profile> list = new ArrayList<>();
+        JSONObject root = readJson(file(ctx, "profiles.json"));
+        JSONArray arr = root != null ? root.optJSONArray("profiles")
+                : null;
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                Profiles.Profile pr = new Profiles.Profile(
+                        o.optString("id", Profiles.DEFAULT_ID),
+                        o.optString("name", ""));
+                JSONObject sb = o.optJSONObject("sandbox");
+                pr.sandbox = sandboxFromJson(sb);
+                pr.proxyPasswordEnc = sb != null ? sb.optString(
+                        Sandbox.KEY_PROXY_PASSWORD_ENC, "") : "";
+                pr.pinRecord = o.optString("pinRecord", "");
+                pr.pinBiometric = o.optBoolean("pinBiometric", true);
+                pr.pinFailures = o.optInt("pinFailures", 0);
+                pr.pinLockedUntilMs = o.optLong("pinLockedUntilMs", 0);
+                pr.wireguardEnc = o.optString("wireguardEnc", "");
+                pr.wireguardName = o.optString("wireguardName", "");
+                list.add(pr);
+            }
+        }
+        return Profiles.normalize(list);
+    }
+
+    public static void saveProfiles(Context ctx,
+                                    List<Profiles.Profile> profiles) {
+        try {
+            JSONArray arr = new JSONArray();
+            for (Profiles.Profile pr : Profiles.normalize(profiles)) {
+                JSONObject o = new JSONObject();
+                o.put("id", pr.id);
+                o.put("name", pr.name);
+                JSONObject sb = sandboxToJson(pr.sandbox,
+                        pr.proxyPasswordEnc);
+                pr.proxyPasswordEnc = sb.optString(
+                        Sandbox.KEY_PROXY_PASSWORD_ENC, "");
+                o.put("sandbox", sb);
+                o.put("pinRecord", pr.pinRecord == null ? ""
+                        : pr.pinRecord);
+                o.put("pinBiometric", pr.pinBiometric);
+                o.put("pinFailures", pr.pinFailures);
+                o.put("pinLockedUntilMs", pr.pinLockedUntilMs);
+                o.put("wireguardEnc", pr.wireguardEnc == null ? ""
+                        : pr.wireguardEnc);
+                o.put("wireguardName", pr.wireguardName == null ? ""
+                        : pr.wireguardName);
+                arr.put(o);
+            }
+            JSONObject root = new JSONObject();
+            root.put("profiles", arr);
+            writeJson(file(ctx, "profiles.json"), root);
+        } catch (Exception ignored) {}
+    }
+
+    public static Profiles.Profile profileOf(Context ctx, Account a) {
+        return Profiles.byId(loadProfiles(ctx),
+                a == null ? Profiles.DEFAULT_ID : a.profileId);
+    }
+
+    /** Effective sandbox: Riêng override ?? Theo hồ sơ ?? default. */
+    public static Sandbox.Config effectiveSandbox(Context ctx,
+                                                  Account a) {
+        if (a == null) return new Sandbox.Config();
+        return Profiles.effective(a.sandboxOverride,
+                a.sandboxConfig(), profileOf(ctx, a));
+    }
+
+    /** Delete profile: accounts move to Mặc định, never deleted. */
+    public static Profiles.Result deleteProfile(Context ctx,
+                                                String profileId) {
+        List<Account> accounts = loadAccounts(ctx);
+        java.util.Map<Integer, String> assign =
+                new java.util.LinkedHashMap<>();
+        for (Account a : accounts) assign.put(a.slot, a.profileId);
+        java.util.Map<Integer, String> out =
+                new java.util.LinkedHashMap<>();
+        Profiles.Result r = Profiles.delete(loadProfiles(ctx),
+                profileId, assign, out);
+        if (r.ok) {
+            for (Account a : accounts) {
+                a.profileId = out.getOrDefault(a.slot,
+                        Profiles.DEFAULT_ID);
+            }
+            saveAccounts(ctx, accounts);
+            saveProfiles(ctx, r.profiles);
+        }
+        return r;
     }
 
     // ---------- settings ----------
@@ -523,20 +875,73 @@ public final class Store {
         public boolean tokenAdditionalUnlimited = false;
         public String tokenAdditionalLeft = "";
         public long tokenAt = 0;
+        // 1.9.12 ad/tracker blocker: cumulative blocked subresource
+        // requests for this slot (flushed in batches, see
+        // addBlocked). Persisted so settings can show the count.
+        public long blockedCount = 0;
+        // 1.9.14 tabs within this account (persisted list +
+        // active; restore lazy, only active loads immediately).
+        public List<TabState.Tab> tabs = new ArrayList<>();
+        public String activeTabId = "";
+    }
+
+    private static State copyState(State s) {
+        State c = new State();
+        c.lastUrl = s.lastUrl; c.title = s.title;
+        c.lastOpened = s.lastOpened;
+        c.tokenPercent = s.tokenPercent; c.tokenAt = s.tokenAt;
+        c.tokenAdditionalPercent = s.tokenAdditionalPercent;
+        c.tokenAdditionalUnlimited = s.tokenAdditionalUnlimited;
+        c.tokenAdditionalLeft = s.tokenAdditionalLeft;
+        c.blockedCount = s.blockedCount;
+        for (TabState.Tab t : s.tabs) c.tabs.add(t.copy());
+        c.activeTabId = s.activeTabId;
+        return c;
+    }
+
+    /** Single writer for accNN-state.json: every field round-trips,
+     *  so token/blocked/url updates can never erase each other. */
+    private static void writeState(Context ctx, int slot, State s) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("lastUrl", s.lastUrl == null ? "" : s.lastUrl);
+            o.put("title", s.title == null ? "" : s.title);
+            o.put("lastOpened", s.lastOpened);
+            o.put("tokenPercent", s.tokenPercent);
+            o.put("tokenAdditionalPercent", s.tokenAdditionalPercent);
+            o.put("tokenAdditionalUnlimited", s.tokenAdditionalUnlimited);
+            o.put("tokenAdditionalLeft",
+                    s.tokenAdditionalLeft == null ? ""
+                            : s.tokenAdditionalLeft);
+            o.put("tokenAt", s.tokenAt);
+            o.put("blockedCount", s.blockedCount);
+            JSONArray tabArr = new JSONArray();
+            for (TabState.Tab t : s.tabs) {
+                if (t.incognito) continue; // never persisted
+                JSONObject to = new JSONObject();
+                to.put("id", t.id);
+                to.put("url", t.url);
+                to.put("title", t.title == null ? "" : t.title);
+                to.put("pinned", t.pinned);
+                to.put("group", t.group == null ? "" : t.group);
+                tabArr.put(to);
+            }
+            o.put("tabs", tabArr);
+            o.put("activeTabId",
+                    s.activeTabId == null ? "" : s.activeTabId);
+            writeJsonFast(file(ctx, suffix(slot) + "-state.json"), o);
+            stateCache.put(slot, copyState(s));
+            stateCacheKey.put(slot,
+                    fileKey(file(ctx, suffix(slot) + "-state.json")));
+        } catch (Exception ignored) {
+        }
     }
 
     public static State loadState(Context ctx, int slot) {
         long key = fileKey(file(ctx, suffix(slot) + "-state.json"));
         State cached = stateCache.get(slot);
         if (cached != null && stateCacheKey.getOrDefault(slot, -2L) == key) {
-            State c = new State();
-            c.lastUrl=cached.lastUrl;c.title=cached.title;
-            c.lastOpened=cached.lastOpened;
-            c.tokenPercent=cached.tokenPercent;c.tokenAt=cached.tokenAt;
-            c.tokenAdditionalPercent=cached.tokenAdditionalPercent;
-            c.tokenAdditionalUnlimited=cached.tokenAdditionalUnlimited;
-            c.tokenAdditionalLeft=cached.tokenAdditionalLeft;
-            return c;
+            return copyState(cached);
         }
         State s = new State();
         JSONObject o = readJson(file(ctx, suffix(slot) + "-state.json"));
@@ -550,14 +955,33 @@ public final class Store {
                     o.optBoolean("tokenAdditionalUnlimited", false);
             s.tokenAdditionalLeft = o.optString("tokenAdditionalLeft", "");
             s.tokenAt = o.optLong("tokenAt", 0);
+            s.blockedCount = Math.max(0, o.optLong("blockedCount", 0));
+            JSONArray tabArr = o.optJSONArray("tabs");
+            if (tabArr != null) {
+                for (int i = 0; i < tabArr.length(); i++) {
+                    JSONObject to = tabArr.optJSONObject(i);
+                    if (to != null) {
+                        TabState.Tab tab = new TabState.Tab(
+                                to.optString("id", ""),
+                                to.optString("url", HOME_URL),
+                                to.optString("title", ""));
+                        tab.pinned = to.optBoolean("pinned", false);
+                        tab.group = to.optString("group", "");
+                        s.tabs.add(tab);
+                    }
+                }
+            }
+            s.activeTabId = o.optString("activeTabId", "");
+            // Legacy state (no tabs): seed one tab from lastUrl.
+            if (s.tabs.isEmpty() && s.lastUrl != null
+                    && s.lastUrl.startsWith("http")
+                    && !isRemovedAppUrl(s.lastUrl)) {
+                s.tabs.add(new TabState.Tab("t-legacy", s.lastUrl,
+                        s.title));
+                s.activeTabId = "t-legacy";
+            }
         }
-        State snap = new State();
-        snap.lastUrl=s.lastUrl;snap.title=s.title;snap.lastOpened=s.lastOpened;
-        snap.tokenPercent=s.tokenPercent;snap.tokenAt=s.tokenAt;
-        snap.tokenAdditionalPercent=s.tokenAdditionalPercent;
-        snap.tokenAdditionalUnlimited=s.tokenAdditionalUnlimited;
-        snap.tokenAdditionalLeft=s.tokenAdditionalLeft;
-        stateCache.put(slot, snap);
+        stateCache.put(slot, copyState(s));
         stateCacheKey.put(slot, key);
         return s;
     }
@@ -572,27 +996,40 @@ public final class Store {
             // skip the disk write entirely when nothing changed.
             if (newUrl.equals(old.lastUrl) && newTitle.equals(old.title)
                     && newOpened == old.lastOpened) return;
-            JSONObject o = new JSONObject();
-            o.put("lastUrl", newUrl);
-            o.put("title", newTitle);
-            o.put("lastOpened", newOpened);
-            o.put("tokenPercent", old.tokenPercent);
-            o.put("tokenAdditionalPercent", old.tokenAdditionalPercent);
-            o.put("tokenAdditionalUnlimited", old.tokenAdditionalUnlimited);
-            o.put("tokenAdditionalLeft", old.tokenAdditionalLeft);
-            o.put("tokenAt", old.tokenAt);
-            writeJsonFast(file(ctx, suffix(slot) + "-state.json"), o);
-            State snap = new State();
-            snap.lastUrl = newUrl; snap.title = newTitle;
-            snap.lastOpened = newOpened;
-            snap.tokenPercent = old.tokenPercent; snap.tokenAt = old.tokenAt;
-            snap.tokenAdditionalPercent = old.tokenAdditionalPercent;
-            snap.tokenAdditionalUnlimited = old.tokenAdditionalUnlimited;
-            snap.tokenAdditionalLeft = old.tokenAdditionalLeft;
-            stateCache.put(slot, snap);
-            stateCacheKey.put(slot, fileKey(file(ctx, suffix(slot) + "-state.json")));
+            State next = copyState(old);
+            next.lastUrl = newUrl;
+            next.title = newTitle;
+            next.lastOpened = newOpened;
+            writeState(ctx, slot, next);
         } catch (Exception ignored) {
         }
+    }
+
+    /** Persist tab list + active tab for a slot (cap 8). */
+    public static void saveTabs(Context ctx, int slot,
+                                TabState.State tabs) {
+        try {
+            State next = copyState(loadState(ctx, slot));
+            TabState.State clean = TabState.sanitize(
+                    tabs == null ? null : tabs.tabs,
+                    tabs == null ? "" : tabs.activeId, HOME_URL);
+            next.tabs = clean.tabs;
+            next.activeTabId = clean.activeId;
+            TabState.Tab active = clean.active();
+            if (active != null) {
+                next.lastUrl = active.url;
+                if (active.title != null && !active.title.isEmpty()) {
+                    next.title = active.title;
+                }
+            }
+            writeState(ctx, slot, next);
+        } catch (Exception ignored) {}
+    }
+
+    public static TabState.State loadTabs(Context ctx, int slot) {
+        State s = loadState(ctx, slot);
+        return TabState.sanitize(s.tabs, s.activeTabId,
+                homeUrlForSlot(ctx, slot));
     }
 
     public static void saveToken(Context ctx, int slot, int pct) {
@@ -619,28 +1056,33 @@ public final class Store {
             String left = additionalLeft != null
                     && !additionalLeft.isEmpty() ? additionalLeft
                     : old.tokenAdditionalLeft;
-            JSONObject o = new JSONObject();
-            o.put("lastUrl", old.lastUrl);
-            o.put("title", old.title);
-            o.put("lastOpened", old.lastOpened);
-            o.put("tokenPercent", w);
-            o.put("tokenAdditionalPercent", a);
-            o.put("tokenAdditionalUnlimited", unlim);
-            o.put("tokenAdditionalLeft", left == null ? "" : left);
-            long now = System.currentTimeMillis();
-            o.put("tokenAt", now);
-            writeJsonFast(file(ctx, suffix(slot) + "-state.json"), o);
-            State snap = new State();
-            snap.lastUrl = old.lastUrl; snap.title = old.title;
-            snap.lastOpened = old.lastOpened;
-            snap.tokenPercent = w; snap.tokenAt = now;
-            snap.tokenAdditionalPercent = a;
-            snap.tokenAdditionalUnlimited = unlim;
-            snap.tokenAdditionalLeft = left == null ? "" : left;
-            stateCache.put(slot, snap);
-            stateCacheKey.put(slot,
-                    fileKey(file(ctx, suffix(slot) + "-state.json")));
+            State next = copyState(old);
+            next.tokenPercent = w;
+            next.tokenAdditionalPercent = a;
+            next.tokenAdditionalUnlimited = unlim;
+            next.tokenAdditionalLeft = left == null ? "" : left;
+            next.tokenAt = System.currentTimeMillis();
+            writeState(ctx, slot, next);
         } catch (Exception ignored) {}
+    }
+
+    /** Add to the cumulative blocked-request count. Callers batch
+     *  (shouldInterceptRequest runs on a background thread and must
+     *  not hit disk per request). Synchronized: the account process
+     *  is the only writer, but its threads must not race. */
+    public static synchronized void addBlocked(Context ctx, int slot,
+                                               long delta) {
+        if (delta <= 0) return;
+        State next = copyState(loadState(ctx, slot));
+        next.blockedCount += delta;
+        writeState(ctx, slot, next);
+    }
+
+    public static synchronized void resetBlocked(Context ctx, int slot) {
+        State next = copyState(loadState(ctx, slot));
+        if (next.blockedCount == 0) return;
+        next.blockedCount = 0;
+        writeState(ctx, slot, next);
     }
 
     /** Change key over every account's token state + off flag, so a
@@ -650,7 +1092,7 @@ public final class Store {
         long h = 1469598103934665603L;
         for (Account a : loadAccounts(ctx)) {
             State st = loadState(ctx, a.slot);
-            long v = a.slot * 1000003L + (a.off ? 7 : 0)
+            long v = a.slot * 1000003L + (a.off ? 7 : 0) + a.sleepMode * 17L
                     + (st.tokenPercent + 2) * 131L
                     + (st.tokenAdditionalPercent + 2) * 137L
                     + (st.tokenAdditionalUnlimited ? 139 : 0)
@@ -658,6 +1100,11 @@ public final class Store {
             h = (h ^ v) * 1099511628211L;
         }
         return h;
+    }
+
+    public static int sleepMode(Context ctx, int slot) {
+        try { return loadAccount(ctx, slot).sleepMode; }
+        catch (Exception e) { return 0; }
     }
 
     public static boolean isOff(Context ctx, int slot) {
@@ -827,5 +1274,66 @@ public final class Store {
         } catch (Exception e) {
             ctx.startActivity(i);
         }
+    }
+
+    // ---------- 1.9.15: adblock rules / media registry ----------
+
+    /** Downloaded EasyList-style rules (user-chosen URL only). */
+    public static File adBlockRulesFile(Context ctx) {
+        return file(ctx, "adblock-rules.txt");
+    }
+
+    public static String loadAdBlockRules(Context ctx) {
+        try {
+            File f = adBlockRulesFile(ctx);
+            if (!f.isFile() || f.length() > 8L * 1024 * 1024) return "";
+            return new String(java.nio.file.Files.readAllBytes(
+                    f.toPath()), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    public static boolean saveAdBlockRules(Context ctx, String text) {
+        try {
+            if (text == null || text.length() > 8 * 1024 * 1024) {
+                return false;
+            }
+            java.nio.file.Files.write(adBlockRulesFile(ctx).toPath(),
+                    text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Channel batch dedupe registry (downloaded video ids). */
+    public static java.util.Set<String> downloadedMediaIds(Context ctx) {
+        try {
+            File f = file(ctx, "media-downloaded.txt");
+            if (!f.isFile()) return new java.util.LinkedHashSet<>();
+            return MediaSniff.parseRegistry(new String(
+                    java.nio.file.Files.readAllBytes(f.toPath()),
+                    java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            return new java.util.LinkedHashSet<>();
+        }
+    }
+
+    public static void markMediaDownloaded(Context ctx, String id) {
+        if (id == null || id.isEmpty()) return;
+        java.util.Set<String> ids = downloadedMediaIds(ctx);
+        if (!ids.add(id)) return;
+        // Cap registry so it never grows unbounded.
+        while (ids.size() > 20000) {
+            java.util.Iterator<String> it = ids.iterator();
+            it.next(); it.remove();
+        }
+        try {
+            java.nio.file.Files.write(
+                    file(ctx, "media-downloaded.txt").toPath(),
+                    MediaSniff.encodeRegistry(ids).getBytes(
+                            java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception ignored) {}
     }
 }

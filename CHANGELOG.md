@@ -6,6 +6,195 @@ versioning for the Android app (`android/version.properties`).
 
 <!-- CHANGELOG:INSERT -->
 
+## [1.9.15] - 2026-12-27
+
+Android (versionCode 42, install-over) + Desktop, shared version.
+Final gom 1.9.11-1.9.15. YouTube downloader: noted only, NOT in
+this release (all YouTube download paths gated with a notice).
+
+- Serious monochrome menu, one accent; smaller legible LeHa logo.
+- Encrypted backup/restore (AES-256-GCM + PBKDF2) incl. sessions,
+  restore without re-login; auto-backup requires passphrase.
+- Profile PIN lock (PBKDF2) + biometric Android; incognito tabs
+  and selective Burn wipe.
+- EasyList-style adblock: @@ exceptions, ## cosmetic, counting,
+  first-party exemption, allowlist, optional https list update.
+- Tab groups + pinned tabs.
+- WireGuard config import/validate/encrypted storage per profile;
+  no in-app tunnel yet, status never fakes connected.
+- Page editor (joking, local-only, lazy-loaded).
+- Media downloader: sniff video/audio/image/HLS/DASH, max quality,
+  unlimited background queue, resume, channel batch (TikTok/public)
+  with dedupe/throttle. No DRM/paywall bypass, no watermark
+  stripping.
+- Performance guardrails: disabled features run no background work.
+
+
+## [1.9.14] - 2026-12-27
+
+Android (versionCode 41, install-over) + Desktop, shared version.
+
+Hồ sơ hierarchy (Ha 27/12, Rapid Browser style): Hồ sơ → nhiều
+tài khoản → nhiều thẻ.
+
+- Profile groups (Android + Desktop): create/rename/delete a
+  Hồ sơ, assign/move accounts to a profile; deleting a profile
+  moves its accounts to Mặc định and never deletes accounts or
+  logins. Profile-level sandbox defaults (proxy, identity/UA,
+  privacy, adblock, page tools) are inherited by accounts in the
+  profile ("Theo hồ sơ") unless the account sets its own
+  ("Riêng", override flag per account, shown in UI). Effective
+  settings = account override ?? profile ?? global default.
+  Same profile shares sandbox defaults; different profiles are
+  fully separate; every account still keeps its own
+  login/cookies/partition (Desktop) or process + WebView data
+  directory (Android). Account strip/rail groups accounts under
+  a compact profile header; account management shows the profile
+  per account with a move action; profile management lives in
+  Menu → Hồ sơ (Desktop) and Cài đặt chung / Quản lý tài khoản
+  (Android). New accounts pick a profile at creation.
+- Migration, zero behaviour change: existing accounts land in
+  the default profile "Mặc định". An account whose stored
+  sandbox differed from the global default keeps it as a Riêng
+  override (effective config identical); an account at defaults
+  inherits Theo hồ sơ, resolving to the same effective config.
+- Tabs within an account: multiple tabs per account (new /
+  switch / close, compact tab strip with initial-or-favicon,
+  title, close × and +), each tab its own URL/history/
+  back-forward, same account login/sandbox/proxy. Tab list +
+  active tab persist per account and restore lazily — only the
+  active tab loads immediately, background tabs load on first
+  switch. Cap 8 tabs per account with a clear message at the
+  cap. Android: multiple WebViews in the account process.
+  Desktop: multiple webviews in the account partition.
+  Hibernation (gray/hidden) sleeps all tabs of the account;
+  wake restores the active tab. Token/auto-approve operate on
+  the active tab; background tabs do not auto-approve silently
+  and their downloads still notify. Long-press (Android) /
+  right-click (Desktop) a link offers "Mở trong thẻ mới".
+- 1.9.13 preserved: Android per-account proxy apply via the
+  vendored androidx.webkit 1.12.1 (android/vendor/, must still
+  be dexed by build.sh) and the auto-approve Settings-dialog
+  bugfix.
+
+Note for release build: CI signing-key config + full-bleed
+launcher logo from 1.9.9 are not in this package; reapply when
+building, as for 1.9.10–1.9.13. The vendored AndroidX jars ARE
+in this package.
+
+
+## [1.9.13] - 2026-12-27
+
+Android (versionCode 40, install-over) + Desktop, shared version.
+
+- Android proxy now applies for real per account (fixes the
+  1.9.12 limit): androidx.webkit 1.12.1 + annotation-jvm 1.8.1
+  are vendored into the manual no-Gradle build
+  (android/vendor/, Apache-2.0, pinned SHA256 checked in
+  build.sh, see vendor/PROVENANCE.md). ProxyController
+  (PROXY_OVERRIDE) is process-wide and each account slot is its
+  own process, so the override is per-account. Applied before
+  the first page load (cold load waits for the callback, 4s
+  safety fallback), cleared when switched off, localhost always
+  bypasses. Status is honest: Đang áp dụng / Đã áp dụng /
+  Không hỗ trợ trên máy này (WebView provider without
+  PROXY_OVERRIDE). HTTP proxy auth answered only to the exact
+  configured proxy host from KeyStore-encrypted credentials;
+  authenticated SOCKS5 remains a WebView limit, stated in UI.
+- Identity/privacy script (navigator/userAgentData, DNT/GPC,
+  timezone) now registers at document start via
+  WebViewCompat.addDocumentStartJavaScript where supported,
+  before the page's own scripts; onPageStarted fallback kept.
+- Bug fix (Ha 27/12): tapping Cài đặt showed repeated
+  "Đã tự duyệt" instead of Settings. Root cause: the Muse
+  Settings dialog is also role=dialog and contains
+  Cho phép/Xác nhận buttons, so auto-approve treated it as an
+  approval prompt, hid it (silent mode) and clicked repeatedly.
+  Auto-approve now only acts on small tool/permission prompts:
+  dialogs with >5 buttons, form controls (switch/tab/select/
+  textarea/text input), or settings wording with >3 buttons
+  are never hidden/clicked. Approve log/toast deduped: once
+  per prompt, chip at most once per 8s. Android + Desktop,
+  regression tests added.
+
+Note for release build: CI signing-key config + full-bleed
+launcher logo from 1.9.9 are not in this package; reapply
+when building, as for 1.9.10–1.9.12. The vendored AndroidX
+jars ARE in this package and must be dexed by build.sh
+(javac classpath + d8 inputs, multi-dex packaging handled).
+
+
+## [1.9.12] - 2026-12-27
+
+Android (versionCode 39, install-over) + Desktop, shared version.
+
+Per-profile sandbox (Ha 27/12, inspired by Rapid Browser —
+architecture insight only, no code/assets copied): every account
+profile is its own sandbox with isolated identity settings,
+stored per account; defaults keep previous behaviour.
+
+- Browser identity per account: UA presets (Mặc định, Firefox
+  PC, Chrome PC, Safari macOS, Chrome Android on Android),
+  desktop-site toggle, userAgentData spoof/removal consistent
+  with the preset (Android JS + Desktop sec-ch-ua header strip).
+- Proxy per account (http/https/socks5 host/port/auth): Desktop
+  applies fully via session.setProxy per partition. Android
+  stores validated config with the password encrypted via
+  AndroidKeyStore; applying needs AndroidX WebKit
+  ProxyController, which this pure-Java no-Gradle build cannot
+  bundle (aapt2+javac+d8, android.jar only) — guarded
+  reflection probe reports UNAVAILABLE and the UI says so
+  plainly instead of faking it. Multi-profile AndroidX is
+  likewise unavailable; the sandbox boundary on Android is the
+  existing per-slot process + separate WebView data directory.
+- Privacy per account: block third-party cookies, WebRTC hide
+  IP (Desktop disable_non_proxied_udp; Android WebView has no
+  API, stated in UI), DNT/Sec-GPC, timezone override
+  (Desktop CDP, Android JS Intl — limits documented).
+- Ad/tracker blocker per account: built-in tracker domain
+  list, blocked counter shown in settings, never blocks
+  muse.ai/anthropic/auth or the main frame.
+- Page tools: reader mode, print/save PDF, translate, dark
+  pages, no-images, unlock copying. Settings section
+  "Danh tính & sandbox" per account, compact readable rows.
+
+Note for release build: CI signing-key config + full-bleed
+launcher logo from 1.9.9 are not in this package; reapply
+when building, as for 1.9.10/1.9.11.
+
+
+## [1.9.11] - 2026-12-27
+
+Android (versionCode 38, install-over) + Desktop, shared version.
+
+Token badges (Ha 27/12): two badges only when the account really
+has both meters (additional % or unlimited, plus weekly),
+additional first. No additional token -> single weekly badge;
+the "--" supplementary placeholder is gone from strip/rail,
+Status, Menu Token item, Team/router cards and tooltips.
+Additional-only shows the single additional badge; a stored
+additional value keeps showing.
+
+Hibernation (Ngủ đông) replaces plain Off with two modes:
+(1) Ngủ đông hiện xám — stays on the strip/rail with avatar,
+icon, badges and name fully grayscale plus a Ngủ đông label;
+tapping offers Đánh thức and never loads the page while asleep.
+(2) Ngủ đông ẩn — hidden from the strip/rail, account still
+there sleeping; wake from account management/settings. Both
+modes stop all background activity (token fetch, auto-download,
+auto-approve, keep-alive, scheduled jobs paused not deleted),
+never load WebView/process, and keep login/session exactly as-is
+for next week. Choose Đang thức / Ngủ đông hiện xám / Ngủ đông
+ẩn in account settings, management, long-press/context menu or
+Dashboard; Status shows the mode; router proposals exclude both
+modes. Legacy off=true migrates to hibernate-hidden; config
+stays back-compatible (off remains derived from sleepMode).
+
+Base note: CI signing-key config + full-bleed launcher logo from
+public 1.9.9 are NOT in this source package: Muse Main must
+re-apply/keep both when building 1.9.11. Windows unsigned.
+
+
 ## [1.9.10] - 2026-12-26
 
 Android (versionCode 37, install-over) + Desktop, shared version.
@@ -19,15 +208,13 @@ rows wrap, min-height 52px); same wrap fix on workflow cards and
 the account switcher. Single-line rows keep the compact 44dp Menu
 density. Windows build is unsigned (SmartScreen may warn).
 
-Permanent Android signing and the full-bleed launcher logo from
-1.9.9 are retained.
-
-## [1.9.9] - 2026-12-26
-
-Android (versionCode 36) + Desktop, shared version. Fixed permanent
-Android signing through GitHub Actions secrets and full-bleed launcher
-logo without the white inset. Windows build is unsigned (SmartScreen
-may warn).
+Base note for whoever builds this: public 1.9.9 (commit aa51443
+line) = the 1.9.8 package + version bump 1.9.9/versionCode 36 +
+fixed CI signing-key config + full-bleed launcher logo. The CI
+signing config and full-bleed launcher logo are NOT in this source
+package (built from the 1.9.8 copy): Muse Main must re-apply/keep
+both when building 1.9.10, or send that diff back. In-app logo
+padding is unchanged; only the launcher icon is full-bleed.
 
 ## [1.9.8] - 2026-12-26
 

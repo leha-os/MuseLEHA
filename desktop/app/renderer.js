@@ -37,6 +37,13 @@ const ICONS = {
   copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
   folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8A2 2 0 0 1 21 9.5v8A2 2 0 0 1 19 19.5H5A2 2 0 0 1 3 17.5z"/>',
   power: '<path d="M12 3v8M6.3 6.5a8 8 0 1 0 11.4 0"/>',
+  lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  pin: '<path d="M9 4h6l-1 6 3 3H7l3-3-1-6zM12 13v7"/>',
+  eyeoff: '<path d="M3 3l18 18M10.6 5.2A9.8 9.8 0 0 1 12 5c5 0 8.5 4.5 9.5 7a13.6 13.6 0 0 1-3 3.7M6.6 6.9A13.4 13.4 0 0 0 2.5 12c1 2.5 4.5 7 9.5 7 1.5 0 2.9-.4 4.1-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+  flame: '<path d="M12 3c1 3-2 4.5-2 7a2 2 0 0 0 4 0c0-1-.5-1.8-.5-3 2 1.2 3.5 3.4 3.5 6a5 5 0 0 1-10 0c0-4 4-6 5-10z"/>',
+  video: '<rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10l5-3v10l-5-3"/>',
+  image: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M3 16l5-4 4 3 3-2 6 4"/>',
+  layers: '<path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/>',
 };
 const icon = (name) =>
   `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ''}</svg>`;
@@ -71,6 +78,10 @@ function weeklyTokenTitle(a) {
   return pct >= 0 ? 'Hạn mức tuần còn ' + pct + '%'
     : 'Hạn mức tuần: chưa đọc được';
 }
+function hasAdditionalToken(a) {
+  return additionalTokenPercent(a) >= 0
+    || a.tokenAdditionalUnlimited === true;
+}
 function additionalTokenTitle(a) {
   const pct = additionalTokenPercent(a);
   if (pct >= 0) {
@@ -78,12 +89,16 @@ function additionalTokenTitle(a) {
       (a.tokenAdditionalUnlimited ? ' · không hết hạn' : '');
   }
   return a.tokenAdditionalUnlimited
-    ? 'Token bổ sung ∞ · không hết hạn'
-    : 'Token bổ sung --';
+    ? 'Token bổ sung ∞ · không hết hạn' : '';
 }
 function tokenTitle(a) {
-  // Supplementary FIRST, both slots always visible ("--" unknown).
-  const parts = [additionalTokenTitle(a), weeklyTokenTitle(a)];
+  // Badge rule 1.9.11: supplementary only when it exists, FIRST;
+  // otherwise weekly alone. Never a "--" placeholder.
+  const parts = [];
+  if (hasAdditionalToken(a)) parts.push(additionalTokenTitle(a));
+  if (weeklyTokenPercent(a) >= 0 || !parts.length) {
+    parts.push(weeklyTokenTitle(a));
+  }
   const at = a.tokenUpdatedAt || a.tokenAt;
   if (at) parts.push('cập nhật ' + fmtTime(at));
   else if (weeklyTokenPercent(a) < 0) {
@@ -92,27 +107,29 @@ function tokenTitle(a) {
   }
   return parts.join(' · ');
 }
-/* Rail badges beside the name (never overlaid on logo/avatar).
-   BOTH slots always visible, supplementary FIRST: unknown shows
-   "--" placeholder (never hidden, never fake 0%), unlimited
-   additional with no percent shows infinity. Fixed badge column
-   keeps rows from jumping. */
+function sleepModeOf(a) {
+  return window.AccountState ? AccountState.sleepModeOf(a)
+    : (a.off ? 2 : 0);
+}
+function sleepLabelOf(a) {
+  return ['Đang thức', 'Ngủ đông hiện xám', 'Ngủ đông ẩn'][sleepModeOf(a)];
+}
+/* Rail badges: two only when BOTH meters known (additional
+   FIRST); no additional -> single weekly; additional-only ->
+   single additional. Gray while hibernate-visible. */
 function tokenBadgesHtml(a) {
-  // Additional/infinite FIRST (left), weekly second: a 0% weekly
-  // account with additional tokens left must not look dead.
-  const weekly = weeklyTokenPercent(a);
-  const additional = additionalTokenPercent(a);
-  const unlimited = !!a.tokenAdditionalUnlimited;
-  let html = '';
-  const addLabel = additional >= 0 ? additional + '%'
-    : unlimited ? '∞' : '--';
-  html += `<span class="token-pill additional${unlimited && additional < 0 ? ' unlimited' : ''}${additional < 0 && !unlimited ? ' unknown' : ''}"` +
-    ` title="${esc(additionalTokenTitle(a))}"` +
-    ` aria-label="${esc(additionalTokenTitle(a))}">${addLabel}</span>`;
-  const weekLabel = weekly >= 0 ? weekly + '%' : '--';
-  html += `<span class="token-pill weekly ${TokenUsage.level(weekly)}"` +
-    ` title="${esc(weeklyTokenTitle(a))}"` +
-    ` aria-label="${esc(weeklyTokenTitle(a))}">${weekLabel}</span>`;
+  const gray = sleepModeOf(a) === 1 ? ' gray' : '';
+  const badges = window.AccountState
+    ? AccountState.badges(a) : [];
+  if (!badges.length) return '<span class="acc-badges"></span>';
+  const html = badges.map((b) => b.kind === 'additional'
+    ? `<span class="token-pill additional${gray}"` +
+      ` title="${esc(additionalTokenTitle(a))}"` +
+      ` aria-label="${esc(additionalTokenTitle(a))}">${b.label}</span>`
+    : `<span class="token-pill weekly ${TokenUsage.level(b.percent)}${gray}"` +
+      ` title="${esc(weeklyTokenTitle(a))}"` +
+      ` aria-label="${esc(weeklyTokenTitle(a))}">${b.label}</span>`
+  ).join('');
   return `<span class="acc-badges">${html}</span>`;
 }
 function avatarHtml(a, id) {
@@ -557,10 +574,15 @@ function tabsOf(slot) {
         id: t.id || newTabId(), url: t.url || 'https://muse.ai/',
         autoTitle: t.autoTitle || TabTitle.chatName(t.title, a && a.name),
         customTitle: t.customTitle || '',
+        pinned: !!t.pinned, group: t.group || '',
+        incognito: false, // incognito tabs never persist
       }))
     : [{ id: newTabId(), url: accountStartUrl(a), autoTitle: '', customTitle: '' }];
-  ts = StateRecovery.sanitizeTabs(rawTabs, a && a.activeTabId,
-    accountStartUrl(a), newTabId);
+  ts = window.Profiles
+    ? Profiles.sanitizeAccountTabs(rawTabs, a && a.activeTabId,
+        accountStartUrl(a), newTabId)
+    : StateRecovery.sanitizeTabs(rawTabs, a && a.activeTabId,
+        accountStartUrl(a), newTabId);
   tabState.set(slot, ts);
   return ts;
 }
@@ -569,10 +591,13 @@ function persistTabs(slot) {
   clearTimeout(saveTabsTimer);
   saveTabsTimer = setTimeout(() => {
     const ts = tabState.get(slot);
-    if (ts) window.api.saveTabs(slot, ts.tabs.map((t) => ({
-      id: t.id, url: t.url, title: tabDisplayName(slot, t),
-      autoTitle: t.autoTitle || '', customTitle: t.customTitle || '',
-    })), ts.activeId, namesOf(slot));
+    if (ts) window.api.saveTabs(slot, ts.tabs
+      .filter((t) => !t.incognito).map((t) => ({
+        id: t.id, url: t.url, title: tabDisplayName(slot, t),
+        autoTitle: t.autoTitle || '',
+        customTitle: t.customTitle || '',
+        pinned: !!t.pinned, group: t.group || '',
+      })), ts.activeId, namesOf(slot));
   }, 300);
 }
 function accountStartUrl(a) {
@@ -598,9 +623,21 @@ function ensureTabWebview(slot, tab) {
   wv.className = 'account-view';
   wv.dataset.slot = slot;
   wv.dataset.tab = tab.id;
-  wv.setAttribute('partition', 'persist:acc' + String(slot).padStart(2, '0'));
+  wv.setAttribute('partition', tab.incognito
+    ? 'incognito-' + slot + '-' + tab.id
+    : 'persist:acc' + String(slot).padStart(2, '0'));
   if (state && state.preloadPageUrl) wv.setAttribute('preload', state.preloadPageUrl);
-  if (state && state.userAgent) wv.setAttribute('useragent', state.userAgent);
+  if (state && state.userAgent) {
+    // 1.9.12: this account's sandbox identity, not the global UA.
+    const acc = accBySlot(slot);
+    const ua = (window.Sandbox && acc)
+      ? Sandbox.effectiveUA(window.Profiles
+            ? Profiles.effectiveSandbox(acc, state.profiles)
+            : acc.settings && acc.settings.sandbox,
+          state.userAgent)
+      : state.userAgent;
+    wv.setAttribute('useragent', ua);
+  }
   wv.setAttribute('allowpopups', '');
   wv.src = tab.url || 'https://muse.ai/';
   const isActive = () => state && slot === state.activeSlot && tabsOf(slot).activeId === tab.id;
@@ -728,7 +765,8 @@ function renderTabs() {
     const ts0 = tabsOf(state.activeSlot);
     const sig = state.activeSlot + '|' + ts0.activeId + '|' +
       ts0.tabs.map((t) => t.id + ':' + tabDisplayName(state.activeSlot, t) +
-        ':' + (t.favicon || '')).join('|');
+        ':' + (t.favicon || '') + ':' + (t.pinned ? 'p' : '')
+        + (t.group || '') + (t.incognito ? 'i' : '')).join('|');
     if (sig === tabsSignature && bar.childElementCount) return;
     tabsSignature = sig;
   }
@@ -757,14 +795,19 @@ function renderTabs() {
   for (const tab of ts.tabs) {
     const name = tabDisplayName(slot, tab, dupIndex.get(tab.id));
     const el = document.createElement('div');
-    el.className = 'tab' + (tab.id === ts.activeId ? ' active' : '');
+    el.className = 'tab' + (tab.id === ts.activeId ? ' active' : '')
+      + (tab.pinned ? ' pinned' : '')
+      + (tab.incognito ? ' incognito' : '');
     el.draggable = true;
     el.dataset.tabId = tab.id;
     el.title = name + (tab.url ? '\n' + tab.url : '');
     el.innerHTML = (tab.favicon
       ? `<img class="tab-fav" src="${esc(tab.favicon)}" alt="">`
       : `<span class="tab-fav tab-logo">${LOGO_MARK}</span>`) +
+      (tab.group ? `<span class="tab-group">${esc(tab.group)}</span>` : '') +
+      (tab.incognito ? '<span class="tab-incognito" title="Tab ẩn danh">Ẩn danh</span>' : '') +
       `<span class="tab-title">${esc(name)}</span>` +
+      (tab.pinned ? `<span class="tab-pin" title="Tab đang ghim">${icon('pin')}</span>` : '') +
       `<button class="tab-close" title="Đóng tab" aria-label="Đóng tab">` +
       `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>`;
     el.onclick = () => activateTab(slot, tab.id);
@@ -774,6 +817,11 @@ function renderTabs() {
       showMenu(e.clientX, e.clientY, [
         ['Đổi tên tab', () => renameTabInline(slot, tab, el), '', 'edit'],
         ['Đặt lại tên chat', () => resetTabName(slot, tab), '', 'restore'],
+        [tab.pinned ? 'Bỏ ghim tab' : 'Ghim tab',
+          () => togglePinTab(slot, tab), '', 'pin'],
+        [tab.group ? 'Nhóm: ' + tab.group + ' — sửa' : 'Cho vào nhóm…',
+          () => tabGroupFlow(slot, tab), '', 'layers'],
+        ['Tab ẩn danh mới', () => newIncognitoTab(slot), '', 'eyeoff'],
         '-',
         ['Đóng tab', () => closeTab(slot, tab.id), 'danger', 'x'],
       ]);
@@ -866,19 +914,78 @@ function activateTab(slot, tabId) {
   persistTabs(slot);
   scheduleTokenRefresh(slot, 0);
 }
-function newTab(slot) {
+function newTab(slot, url) {
   if (activeApp && !slot) return newAppTab();
   slot = slot || (state && state.activeSlot);
   if (!slot) return;
   const ts = tabsOf(slot);
-  const tab = { id: newTabId(), url: 'https://muse.ai/', autoTitle: '', customTitle: '' };
+  if (window.Profiles
+      && ts.tabs.length >= Profiles.MAX_TABS_PER_ACCOUNT) {
+    toast(Profiles.TAB_CAP_MESSAGE, true);
+    return;
+  }
+  const tab = { id: newTabId(), url: url || 'https://muse.ai/',
+    autoTitle: '', customTitle: '', loaded: true };
   ts.tabs.push(tab);
   activateTab(slot, tab.id);
+}
+function newIncognitoTab(slot, url) {
+  slot = slot || (state && state.activeSlot);
+  if (!slot) return;
+  const ts = tabsOf(slot);
+  if (window.Profiles
+      && ts.tabs.length >= Profiles.MAX_TABS_PER_ACCOUNT) {
+    toast(Profiles.TAB_CAP_MESSAGE, true);
+    return;
+  }
+  const tab = { id: newTabId(), url: url || 'https://muse.ai/',
+    autoTitle: '', customTitle: '', loaded: true,
+    incognito: true, pinned: false, group: '' };
+  ts.tabs.push(tab);
+  activateTab(slot, tab.id);
+  toast('Tab ẩn danh: cookie/cache riêng trong bộ nhớ, '
+    + 'đóng tab là đốt sạch, không lưu vào sao lưu.');
+}
+function togglePinTab(slot, tab) {
+  const ts = tabsOf(slot);
+  const r = window.Profiles
+    ? Profiles.setTabPinned(ts, tab.id, !tab.pinned) : null;
+  if (r && r.ok) { ts.tabs = r.tabs; }
+  else tab.pinned = !tab.pinned;
+  tabsSignature = '';
+  renderTabs(); persistTabs(slot);
+}
+function tabGroupFlow(slot, tab) {
+  const m = modal(`<h2>Nhóm tab</h2>
+    <p class="muted-text">Đặt tên nhóm cho tab này (để trống = bỏ nhóm).
+    Tab cùng nhóm hiện nhãn nhóm trên thanh tab.</p>
+    <div class="field"><label>Tên nhóm</label>
+    <input type="text" id="tg-name" maxlength="40"
+      value="${esc(tab.group || '')}" placeholder="Ví dụ: Việc, Học, Khách A"></div>
+    <div class="modal-actions"><button class="btn" id="tg-no">Huỷ</button>
+    <button class="btn primary" id="tg-yes">Lưu nhóm</button></div>`);
+  m.querySelector('#tg-no').onclick = closeModal;
+  m.querySelector('#tg-yes').onclick = () => {
+    const ts = tabsOf(slot);
+    const name = m.querySelector('#tg-name').value;
+    const r = window.Profiles
+      ? Profiles.setTabGroup(ts, tab.id, name) : null;
+    if (r && r.ok) ts.tabs = r.tabs;
+    else tab.group = name.trim().slice(0, 40);
+    closeModal();
+    tabsSignature = '';
+    renderTabs(); persistTabs(slot);
+  };
 }
 function closeTab(slot, tabId) {
   const ts = tabsOf(slot);
   const idx = ts.tabs.findIndex((t) => t.id === tabId);
   if (idx < 0) return;
+  if (ts.tabs[idx].pinned) {
+    toast('Tab đang ghim — bỏ ghim trước khi đóng.', true);
+    return;
+  }
+  const wasIncognito = !!ts.tabs[idx].incognito;
   const key = slot + ':' + tabId;
   const wv = webviews.get(key);
   if (wv) { wv.remove(); webviews.delete(key); }
@@ -890,6 +997,10 @@ function closeTab(slot, tabId) {
     window.api.setActiveTab({ slot, tabId: ts.activeId });
   }
   syncWebviews(); renderTabs(); persistTabs(slot);
+  if (wasIncognito && window.api.burnData) {
+    window.api.burnData({ slot, incognitoTab: tabId,
+      cookies: true, cache: true, history: true });
+  }
 }
 function cycleTab(shift) {
   if (activeApp) return cycleAppTab(shift);
@@ -974,6 +1085,24 @@ function syncWebviews() {
     }
   }
   for (const wv of appWebviews.values()) wv.classList.remove('active');
+  // 1.9.15 PIN: a locked profile's page is never created/shown
+  // (startup/restore included) until the PIN is entered.
+  const lockedAcc = activeAcc();
+  const lockedPr = lockedAcc && typeof profileOfAcc === 'function'
+    ? profileOfAcc(lockedAcc) : null;
+  if (lockedPr && lockedPr.pinSet && lockedPr.pinLocked) {
+    for (const v of webviews.values()) v.classList.remove('active');
+    $('#empty').style.display = 'flex';
+    if (!syncWebviews._pinPrompted) {
+      syncWebviews._pinPrompted = lockedPr.id;
+      pinUnlockFlow(lockedPr).then((ok) => {
+        syncWebviews._pinPrompted = '';
+        if (ok) window.api.openAccount(lockedAcc.slot);
+      });
+    }
+    renderTabs();
+    return;
+  }
   // Never blank-with-accounts: if the active slot is missing/stale
   // but created accounts exist, select the last-used one now.
   if (!activeAcc() || !activeAcc().created) {
@@ -1008,10 +1137,15 @@ function syncWebviews() {
   renderTabs();
 }
 function destroyWebview(slot) {
+  // 1.9.14 hibernation/close sleeps ALL tabs of the account:
+  // every tab webview is destroyed, the tab list + active tab
+  // persist, and wake recreates only the active tab (lazy).
+  persistTabs(slot);
   for (const [key, wv] of [...webviews]) {
     if (Number(wv.dataset.slot) === slot) { wv.remove(); webviews.delete(key); }
   }
-  tabState.delete(slot);
+  const ts = tabState.get(slot);
+  if (ts) for (const t of ts.tabs) t.loaded = t.id === ts.activeId;
 }
 function openConnectorOverlay(connector) {
   connectorViewId = connector.id;
@@ -1450,8 +1584,9 @@ function renderStrip() {
   // state pushes are frequent and rebuilding caused switch jank.
   const sig = JSON.stringify([state && state.activeSlot,
     activeApp, sidebarFilter,
+    (state && state.profiles || []).map((pr) => [pr.id, pr.name]),
     (state && state.accounts || []).map((a) =>
-      [a.slot,a.name,a.color,a.created,a.active,a.warm,a.tokenPercent,a.tokenAt,
+      [a.slot,a.name,a.color,a.created,a.active,a.warm,a.profileId,a.tokenPercent,a.tokenAt,
        a.tokenWeeklyPercent,a.tokenAdditionalPercent,
        a.tokenAdditionalUnlimited,a.tokenUpdatedAt]),
     (state && state.apps || []).map((a) =>
@@ -1490,26 +1625,55 @@ function renderStrip() {
   }
   if (accTitle) { const n=accTitle.querySelector('#acc-col-name'); if(n)n.textContent='Muse'; }
   const filter = normSearch(sidebarFilter);
-  for (const a of state.accounts) {
+  // 1.9.14: account strip grouped by Hồ sơ (header per profile,
+  // only when more than one profile has visible accounts).
+  const visibleAccounts = state.accounts.filter((a) => a.created
+    && !(sleepModeOf(a) === 2 && !a.active)
+    && (!filter || normSearch(a.name).includes(filter)
+      || normSearch(profileNameOf(a)).includes(filter)));
+  const groups = window.Profiles
+    ? Profiles.groupAccounts(visibleAccounts, state.profiles)
+    : [{ profile: { id: 'default', name: 'Mặc định' },
+        accounts: visibleAccounts }];
+  const showGroupHeaders = groups.length > 1;
+  for (const group of groups) {
+    if (showGroupHeaders) {
+      const head = document.createElement('div');
+      head.className = 'profile-group-head';
+      head.textContent = group.profile.name;
+      head.title = 'Hồ sơ ' + group.profile.name;
+      strip.appendChild(head);
+    }
+  for (const a of group.accounts) {
     if (!a.created) continue;
-    // Off: hidden from rail; Dashboard/settings still list it
-    // with an easy On. Login/session untouched.
-    if (a.off && !a.active) continue;
+    // Hibernate-hidden leaves the rail; gray stays visible
+    // fully grayscale. Dashboard/settings wake both.
+    if (sleepModeOf(a) === 2 && !a.active) continue;
     if (filter && !normSearch(a.name).includes(filter)) continue;
     const el = document.createElement('button');
-    el.className = 'acc-item' + (a.active && !activeApp ? ' active' : '');
+    el.className = 'acc-item' + (a.active && !activeApp ? ' active' : '')
+      + (sleepModeOf(a) === 1 ? ' sleeping-gray' : '');
     el.dataset.tip = a.name;
     el.setAttribute('aria-label', a.name);
     el.innerHTML = `${avatarHtml(a)}
-      <span class="acc-label">${esc(a.name)}</span>${tokenBadgesHtml(a)}`;
+      <span class="acc-label">${esc(a.name)}</span>${tokenBadgesHtml(a)}`
+      + (sleepModeOf(a) === 1
+        ? '<span class="sleep-label">Ngủ đông</span>' : '');
     el.onclick = () => {
+      if (sleepModeOf(a) !== 0 && !a.active) {
+        wakeAccountFlow(a); // never load page while asleep
+        return;
+      }
       activeApp = null;
-      if (!a.active) window.api.openAccount(a.slot);
-      else { renderStrip(); syncWebviews(); }
+      const prClick = profileOfAcc(a);
+      if (!a.active || (prClick && prClick.pinLocked)) {
+        openAccountFlow(a.slot);
+      } else { renderStrip(); syncWebviews(); }
       scheduleTokenRefresh(a.slot, 0);
     };
     el.oncontextmenu = (e) => { e.preventDefault(); accountMenu(e.clientX, e.clientY, a); };
     strip.appendChild(el);
+  }
   }
   if (scroller) scroller.scrollTop = keepScroll;
   const stripKey = String(state.activeSlot || '');
@@ -1548,10 +1712,374 @@ function showMenu(x, y, items, alignRight) {
   menu.style.top = Math.max(8, Math.min(y, innerHeight - h - 8)) + 'px';
   menu.style.visibility = '';
 }
+async function wakeAccountFlow(a) {
+  const ok = await confirmModal(a.name + ' đang ngủ đông',
+    sleepLabelOf(a) + ' · vẫn đăng nhập, chạy nền đang tắt.',
+    'Đánh thức', false);
+  if (!ok) return;
+  await window.api.updateAccount(a.slot, { sleepMode: 0 });
+  openAccountFlow(a.slot);
+}
+/* ---- 1.9.14 Hồ sơ (sandbox profile) ---- */
+function profilesList() {
+  return window.Profiles
+    ? Profiles.normalizeProfiles(state && state.profiles)
+    : [{ id: 'default', name: 'Mặc định' }];
+}
+function profileNameOf(a) {
+  const pr = profilesList().find((x) => x.id === (a && a.profileId));
+  return pr ? pr.name : 'Mặc định';
+}
+async function refreshState() {
+  state = await window.api.getState();
+  stripSignature = '';
+  renderStrip();
+}
+function profileSandboxSummary(sb) {
+  const c = window.Sandbox ? Sandbox.normalizeSandbox(sb) : sb || {};
+  const bits = [];
+  if (c.proxy && c.proxy.enabled) bits.push('Proxy ' + c.proxy.host + ':' + c.proxy.port);
+  if (c.uaPreset && c.uaPreset !== 'default') bits.push(c.uaPreset);
+  if (c.adblock) bits.push('Chặn quảng cáo');
+  if (c.blockThirdPartyCookies) bits.push('Chặn cookie bên thứ ba');
+  if (c.timezone) bits.push(c.timezone);
+  return bits.length ? bits.join(' · ') : 'Mặc định';
+}
+
+/* ---- 1.9.15 profile PIN gate (UI lock; desktop has no
+ * biometric prompt, PIN only -- stated in the modal) ---- */
+function profileOfAcc(a) {
+  return profilesList().find((pr) => pr.id === (a && a.profileId));
+}
+async function openAccountFlow(slot) {
+  const a = accBySlot(slot);
+  const pr = a && profileOfAcc(a);
+  if (pr && pr.pinSet && pr.pinLocked) {
+    const ok = await pinUnlockFlow(pr);
+    if (!ok) return;
+  }
+  activeApp = null;
+  const r = await window.api.openAccount(slot);
+  if (r && r.pinRequired) {
+    const pr2 = profilesList().find((x) => x.id === r.profileId);
+    if (pr2 && await pinUnlockFlow(pr2)) {
+      await window.api.openAccount(slot);
+    }
+  }
+}
+function pinUnlockFlow(pr) {
+  return new Promise((resolve) => {
+    const m = modal(`<h2>Hồ sơ đang khoá — ${esc(pr.name)}</h2>
+      <p class="muted-text">Nhập PIN hồ sơ để mở. Máy tính không có
+      vân tay/khuôn mặt trong app này nên chỉ dùng PIN.</p>
+      <div class="field"><label>PIN (4–12 chữ số)</label>
+      <input type="password" inputmode="numeric" id="pin-in"
+        autocomplete="off"></div>
+      <div class="modal-actions"><button class="btn" id="pin-no">Huỷ</button>
+      <button class="btn primary" id="pin-yes">Mở khoá</button></div>`);
+    const input = m.querySelector('#pin-in');
+    input.focus();
+    m.querySelector('#pin-no').onclick = () => {
+      closeModal(); resolve(false);
+    };
+    const go = async () => {
+      const r = await window.api.profileUnlock(pr.id, input.value);
+      if (!r.ok) { toast(r.error, true); input.select(); return; }
+      closeModal();
+      await refreshState();
+      resolve(true);
+    };
+    m.querySelector('#pin-yes').onclick = go;
+    input.onkeydown = (e) => { if (e.key === 'Enter') go(); };
+  });
+}
+function profilePinFlow(pr) {
+  const m = modal(`<h2>Khoá PIN — ${esc(pr.name)}</h2>
+    <p class="muted-text">${pr.pinSet
+      ? 'Hồ sơ đang có PIN. Nhập PIN mới để đổi, hoặc để trống PIN mới để xoá khoá.'
+      : 'Đặt PIN 4–12 chữ số. Mở tài khoản trong hồ sơ này sẽ hỏi PIN.'}
+    PIN chỉ lưu dạng băm PBKDF2, không lưu PIN gốc.
+    Máy tính không có vân tay/khuôn mặt trong app này.</p>
+    ${pr.pinSet ? `<div class="field"><label>PIN hiện tại</label>
+      <input type="password" inputmode="numeric" id="pp-cur"></div>` : ''}
+    <div class="field"><label>PIN mới</label>
+      <input type="password" inputmode="numeric" id="pp-new"></div>
+    <div class="field"><label>Nhập lại PIN mới</label>
+      <input type="password" inputmode="numeric" id="pp-new2"></div>
+    <div class="modal-actions"><button class="btn" id="pp-no">Huỷ</button>
+    <button class="btn primary" id="pp-yes">Lưu PIN</button></div>`);
+  m.querySelector('#pp-no').onclick = () => profilesModal();
+  m.querySelector('#pp-yes').onclick = async () => {
+    const pin = m.querySelector('#pp-new').value.trim();
+    if (pin && pin !== m.querySelector('#pp-new2').value.trim()) {
+      toast('Hai lần nhập PIN chưa khớp.', true); return;
+    }
+    const cur = m.querySelector('#pp-cur')
+      ? m.querySelector('#pp-cur').value : '';
+    const r = await window.api.profilePinSet(pr.id, pin, cur);
+    if (!r.ok) { toast(r.error, true); return; }
+    await refreshState();
+    toast(pin ? 'Đã đặt khoá PIN cho hồ sơ ' + pr.name
+      : 'Đã xoá khoá PIN hồ sơ ' + pr.name);
+    profilesModal();
+  };
+}
+function profileWireguardFlow(pr) {
+  const m = modal(`<h2>WireGuard — ${esc(pr.name)}</h2>
+    <p class="muted-text">${esc(pr.wireguardStatus || '')}</p>
+    ${pr.wireguardSet ? `<div class="job"><div class="job-meta">
+      ${esc(pr.wireguardName || 'Cấu hình đã lưu')} ·
+      ${esc(pr.wireguardSummary || '')}</div></div>` : ''}
+    <div class="field"><label>Tên cấu hình</label>
+      <input type="text" id="wg-name"
+        value="${esc(pr.wireguardName || '')}"
+        placeholder="Ví dụ: VPN văn phòng"></div>
+    <div class="field"><label>Dán nội dung file .conf</label>
+      <textarea id="wg-text" rows="8" spellcheck="false"
+        placeholder="[Interface]&#10;PrivateKey = ...&#10;Address = 10.0.0.2/32&#10;&#10;[Peer]&#10;PublicKey = ...&#10;AllowedIPs = 0.0.0.0/0&#10;Endpoint = vpn.example.com:51820"></textarea></div>
+    <div class="field"><label>Hoặc chọn file .conf</label>
+      <input type="file" id="wg-file" accept=".conf,.txt"></div>
+    <p class="muted-text">Cấu hình được kiểm tra rồi lưu mã hoá trên máy;
+    khoá riêng không hiện lại trong giao diện.</p>
+    <div class="modal-actions">
+      ${pr.wireguardSet ? '<button class="btn" id="wg-export">Xuất .conf</button><button class="btn danger" id="wg-clear">Xoá cấu hình</button>' : ''}
+      <button class="btn" id="wg-no">Đóng</button>
+      <button class="btn primary" id="wg-yes">Lưu mã hoá</button></div>`);
+  m.querySelector('#wg-no').onclick = () => profilesModal();
+  const file = m.querySelector('#wg-file');
+  file.onchange = async () => {
+    const f = file.files && file.files[0];
+    if (!f) return;
+    m.querySelector('#wg-text').value = await f.text();
+    if (!m.querySelector('#wg-name').value) {
+      m.querySelector('#wg-name').value =
+        f.name.replace(/\.conf$/i, '');
+    }
+  };
+  m.querySelector('#wg-yes').onclick = async () => {
+    const r = await window.api.profileWireguardSet(pr.id,
+      m.querySelector('#wg-name').value,
+      m.querySelector('#wg-text').value);
+    if (!r.ok) { toast(r.error, true); return; }
+    await refreshState();
+    toast('Đã lưu cấu hình WireGuard mã hoá. ' + r.status);
+    profilesModal();
+  };
+  const exp = m.querySelector('#wg-export');
+  if (exp) exp.onclick = async () => {
+    const r = await window.api.profileWireguardExport(pr.id);
+    if (r.ok) toast('Đã xuất: ' + r.path + '. ' + r.status);
+    else if (!r.canceled) toast(r.error, true);
+  };
+  const clr = m.querySelector('#wg-clear');
+  if (clr) clr.onclick = async () => {
+    const r = await window.api.profileWireguardSet(pr.id, '', '');
+    if (!r.ok) { toast(r.error, true); return; }
+    await refreshState();
+    toast('Đã xoá cấu hình WireGuard của hồ sơ ' + pr.name);
+    profilesModal();
+  };
+}
+function burnFlow(slot) {
+  const a = accBySlot(slot || (state && state.activeSlot));
+  if (!a) { toast('Hãy mở một tài khoản trước.', true); return; }
+  const m = modal(`<h2>Đốt dữ liệu — ${esc(a.name)}</h2>
+    <p class="muted-text">Xoá thật khỏi phân vùng của tài khoản này.
+    Xoá cookie có thể làm đăng xuất các trang trong tài khoản.
+    Tab ẩn danh đóng lại cũng tự đốt sạch.</p>
+    <div class="group">
+      <div class="row-item"><span class="grow">Cookie</span>${switchHtml('burn-cookie', true)}</div>
+      <div class="row-item"><span class="grow">Bộ nhớ đệm (cache)</span>${switchHtml('burn-cache', true)}</div>
+      <div class="row-item"><span class="grow">Lịch sử/lưu trữ trang (localStorage, IndexedDB…)</span>${switchHtml('burn-history', true)}</div>
+    </div>
+    <div class="modal-actions"><button class="btn" id="burn-no">Huỷ</button>
+    <button class="btn danger" id="burn-yes">Đốt ngay</button></div>`);
+  m.querySelector('#burn-no').onclick = closeModal;
+  m.querySelector('#burn-yes').onclick = async () => {
+    const r = await window.api.burnData({ slot: a.slot,
+      cookies: m.querySelector('#burn-cookie').checked,
+      cache: m.querySelector('#burn-cache').checked,
+      history: m.querySelector('#burn-history').checked });
+    if (!r.ok) { toast(r.error, true); return; }
+    closeModal();
+    toast('Đã đốt dữ liệu đã chọn của ' + a.name);
+  };
+}
+function profilesModal() {
+  const profiles = profilesList();
+  const counts = window.Profiles
+    ? Profiles.accountCountByProfile(
+        state.accounts.filter((a) => a.created), profiles) : {};
+  const m = modal(`<h2>Hồ sơ</h2>
+    <p class="muted-text">Hồ sơ chứa nhiều tài khoản; mỗi tài khoản mở nhiều thẻ.
+    Tài khoản cùng hồ sơ dùng chung proxy/danh tính/riêng tư/chặn quảng cáo của hồ sơ,
+    trừ khi tài khoản đặt Riêng. Xoá hồ sơ chỉ chuyển tài khoản về Mặc định, không xoá tài khoản.</p>
+    ${profiles.map((pr) => `<div class="job">
+      <div class="job-top"><div class="job-prompt">${esc(pr.name)}</div>
+      <span class="badge">${counts[pr.id] || 0} tài khoản</span></div>
+      <div class="job-meta">${esc(profileSandboxSummary(pr.sandbox))}
+        ${pr.pinSet ? ' · PIN ' + (pr.pinLocked ? 'đang khoá' : 'đang mở') : ''}
+        ${pr.wireguardSet ? ' · WireGuard: ' + esc(pr.wireguardSummary || 'đã lưu mã hoá') + ' (chưa kết nối)' : ''}</div>
+      <div class="job-btns">
+        <button data-act="sandbox" data-id="${esc(pr.id)}">${icon('shield')}<span>Sandbox hồ sơ</span></button>
+        <button data-act="pin" data-id="${esc(pr.id)}">${icon('lock')}<span>Khoá PIN</span></button>
+        ${pr.pinSet && !pr.pinLocked ? `<button data-act="lock" data-id="${esc(pr.id)}">${icon('lock')}<span>Khoá ngay</span></button>` : ''}
+        <button data-act="wireguard" data-id="${esc(pr.id)}">${icon('key')}<span>WireGuard</span></button>
+        <button data-act="rename" data-id="${esc(pr.id)}">${icon('edit')}<span>Đổi tên</span></button>
+        ${pr.id !== 'default' ? `<button data-act="delete" data-id="${esc(pr.id)}">${icon('trash')}<span>Xoá hồ sơ</span></button>` : ''}
+      </div></div>`).join('')}
+    <div class="group"><div class="group-title">Tài khoản theo hồ sơ</div>
+    ${state.accounts.filter((a) => a.created).map((a) => `
+      <div class="row-item"><span class="grow">${esc(a.name)}
+        <span class="sub" style="display:block">${esc(profileNameOf(a))} · Sandbox: ${a.settings && a.settings.sandboxOverride ? 'Riêng' : 'Theo hồ sơ'}</span></span>
+        <select class="mini-select pf-move" data-slot="${a.slot}">
+          ${profiles.map((pr) => `<option value="${esc(pr.id)}"${pr.id === a.profileId ? ' selected' : ''}>${esc(pr.name)}</option>`).join('')}
+        </select></div>`).join('') || '<p class="muted-text">Chưa có tài khoản.</p>'}
+    </div>
+    <div class="field"><label>Tên hồ sơ mới</label>
+      <input type="text" id="pf-new-name" placeholder="Ví dụ: Khách A"></div>
+    <div class="modal-actions">
+      <button class="btn" id="pf-close">Đóng</button>
+      <button class="btn primary" id="pf-create">Tạo hồ sơ</button>
+    </div>`);
+  m.querySelector('#pf-close').onclick = closeModal;
+  m.querySelector('#pf-create').onclick = async () => {
+    const r = await window.api.profileCreate(
+      m.querySelector('#pf-new-name').value);
+    if (!r.ok) { toast(r.error, true); return; }
+    await refreshState();
+    profilesModal();
+  };
+  m.querySelectorAll('.pf-move').forEach((sel) => {
+    sel.onchange = async () => {
+      const r = await window.api.profileMoveAccount(
+        Number(sel.dataset.slot), sel.value);
+      if (!r.ok) { toast(r.error, true); return; }
+      await refreshState();
+      toast('Đã chuyển tài khoản sang hồ sơ ' + profileNameOf(
+        accBySlot(Number(sel.dataset.slot))));
+      profilesModal();
+    };
+  });
+  m.querySelectorAll('[data-act]').forEach((b) => {
+    b.onclick = async () => {
+      const pr = profilesList().find((x) => x.id === b.dataset.id);
+      if (!pr) return;
+      if (b.dataset.act === 'rename') {
+        const mm = modal(`<h2>Đổi tên hồ sơ</h2>
+          <div class="field"><label>Tên hồ sơ</label>
+          <input type="text" id="pf-rn" value="${esc(pr.name)}"></div>
+          <div class="modal-actions"><button class="btn" id="pf-rn-no">Huỷ</button>
+          <button class="btn primary" id="pf-rn-yes">Lưu</button></div>`);
+        mm.querySelector('#pf-rn-no').onclick = () => profilesModal();
+        mm.querySelector('#pf-rn-yes').onclick = async () => {
+          const r = await window.api.profileRename(pr.id,
+            mm.querySelector('#pf-rn').value);
+          if (!r.ok) { toast(r.error, true); return; }
+          await refreshState(); profilesModal();
+        };
+      } else if (b.dataset.act === 'delete') {
+        const ok = await confirmModal('Xoá hồ sơ?',
+          'Xoá hồ sơ <b>' + esc(pr.name) + '</b>? Tài khoản trong hồ sơ '
+          + 'chuyển về Mặc định, không tài khoản nào bị xoá.', 'Xoá hồ sơ', true);
+        if (!ok) { profilesModal(); return; }
+        const r = await window.api.profileDelete(pr.id);
+        if (!r.ok) { toast(r.error, true); return; }
+        await refreshState();
+        toast('Đã xoá hồ sơ, chuyển ' + (r.moved || 0)
+          + ' tài khoản về Mặc định');
+        profilesModal();
+      } else if (b.dataset.act === 'sandbox') {
+        profileSandboxModal(pr);
+      } else if (b.dataset.act === 'pin') {
+        profilePinFlow(pr);
+      } else if (b.dataset.act === 'lock') {
+        await window.api.profileLock(pr.id);
+        await refreshState();
+        toast('Đã khoá hồ sơ ' + pr.name);
+        profilesModal();
+      } else if (b.dataset.act === 'wireguard') {
+        profileWireguardFlow(pr);
+      }
+    };
+  });
+}
+function profileSandboxModal(pr) {
+  const sb = window.Sandbox
+    ? Sandbox.normalizeSandbox(pr.sandbox) : pr.sandbox;
+  const presets = window.Sandbox ? Sandbox.UA_PRESETS : [];
+  const zones = window.Sandbox ? Sandbox.TIMEZONES : [''];
+  const row = (id, label, on) =>
+    `<div class="row-item"><span class="grow">${label}</span>${switchHtml(id, on)}</div>`;
+  let uaPreset = sb.uaPreset;
+  const m = modal(`<h2>Sandbox hồ sơ — ${esc(pr.name)}</h2>
+    <p class="muted-text">Áp cho mọi tài khoản Theo hồ sơ trong hồ sơ này.
+    Tài khoản đặt Riêng giữ cấu hình riêng.</p>
+    <div class="segmented">${presets.map((u) =>
+      `<button type="button" class="sb-ua${sb.uaPreset === u.id ? ' on' : ''}" data-v="${u.id}">${u.label}</button>`).join('')}</div>
+    ${row('pf-desktop', 'Trang desktop', sb.desktopSite)}
+    ${row('pf-proxy-on', 'Proxy của hồ sơ', sb.proxy.enabled)}
+    <div class="sb-grid">
+      <label class="sb-field">Loại proxy<select id="pf-proxy-type">${['http', 'https', 'socks5'].map((t) =>
+        `<option value="${t}"${sb.proxy.type === t ? ' selected' : ''}>${t.toUpperCase()}</option>`).join('')}</select></label>
+      <label class="sb-field">Port<input type="number" id="pf-proxy-port" min="1" max="65535" value="${sb.proxy.port || ''}"></label>
+      <label class="sb-field wide">Host proxy<input type="text" id="pf-proxy-host" value="${esc(sb.proxy.host)}" autocomplete="off"></label>
+      <label class="sb-field">Tên đăng nhập proxy<input type="text" id="pf-proxy-user" value="${esc(sb.proxy.username)}" autocomplete="off"></label>
+      <label class="sb-field">Mật khẩu proxy<input type="password" id="pf-proxy-pass" value="${esc(sb.proxy.password)}" autocomplete="off"></label>
+      <label class="sb-field wide">Múi giờ<select id="pf-tz">${zones.map((z) =>
+        `<option value="${esc(z)}"${sb.timezone === z ? ' selected' : ''}>${z || 'Mặc định của máy'}</option>`).join('')}</select></label>
+    </div>
+    ${row('pf-block3p', 'Chặn cookie bên thứ ba', sb.blockThirdPartyCookies)}
+    ${row('pf-webrtc', 'Ẩn IP qua WebRTC', sb.hideWebrtcIp)}
+    ${row('pf-dnt', 'Do Not Track (DNT)', sb.dnt)}
+    ${row('pf-gpc', 'Global Privacy Control', sb.gpc)}
+    ${row('pf-adblock', 'Chặn quảng cáo / theo dõi (EasyList)', sb.adblock)}
+    <div class="sb-grid">
+      <label class="sb-field wide">Trang được miễn chặn (allowlist, cách nhau dấu phẩy)
+        <input type="text" id="pf-ad-allow" value="${esc(sb.adblockAllowlist || '')}" placeholder="example.com, news.example.vn" autocomplete="off"></label>
+      <label class="sb-field wide">URL cập nhật danh sách EasyList (https, tuỳ chọn)
+        <input type="text" id="pf-ad-url" value="${esc(sb.adblockUpdateUrl || '')}" placeholder="https://easylist.to/easylist/easylist.txt" autocomplete="off"></label>
+    </div>
+    ${row('pf-dark', 'Trang tối', sb.darkPages)}
+    ${row('pf-noimg', 'Không tải ảnh', sb.noImages)}
+    <div class="modal-actions"><button class="btn" id="pf-sb-no">Huỷ</button>
+    <button class="btn primary" id="pf-sb-yes">Lưu sandbox hồ sơ</button></div>`);
+  m.querySelectorAll('.sb-ua').forEach((b) => b.onclick = () => {
+    uaPreset = b.dataset.v;
+    m.querySelectorAll('.sb-ua').forEach((x) =>
+      x.classList.toggle('on', x === b));
+  });
+  m.querySelector('#pf-sb-no').onclick = () => profilesModal();
+  m.querySelector('#pf-sb-yes').onclick = async () => {
+    const cfg = { uaPreset,
+      desktopSite: m.querySelector('#pf-desktop').checked,
+      proxy: { enabled: m.querySelector('#pf-proxy-on').checked,
+        type: m.querySelector('#pf-proxy-type').value,
+        host: m.querySelector('#pf-proxy-host').value.trim(),
+        port: Number(m.querySelector('#pf-proxy-port').value) || 0,
+        username: m.querySelector('#pf-proxy-user').value,
+        password: m.querySelector('#pf-proxy-pass').value },
+      blockThirdPartyCookies: m.querySelector('#pf-block3p').checked,
+      hideWebrtcIp: m.querySelector('#pf-webrtc').checked,
+      dnt: m.querySelector('#pf-dnt').checked,
+      gpc: m.querySelector('#pf-gpc').checked,
+      timezone: m.querySelector('#pf-tz').value,
+      adblock: m.querySelector('#pf-adblock').checked,
+      adblockAllowlist: m.querySelector('#pf-ad-allow').value.trim(),
+      adblockUpdateUrl: m.querySelector('#pf-ad-url').value.trim(),
+      darkPages: m.querySelector('#pf-dark').checked,
+      noImages: m.querySelector('#pf-noimg').checked };
+    const r = await window.api.profileSetSandbox(pr.id, cfg);
+    if (!r.ok) { toast(r.error, true); return; }
+    await refreshState();
+    toast('Đã lưu sandbox hồ sơ ' + pr.name);
+    profilesModal();
+  };
+}
 function accountMenu(x, y, a) {
   const diag = tokenDiagText(a.slot);
   showMenu(x, y, [
-    ['Mở', () => window.api.openAccount(a.slot), '', 'external'],
+    ['Mở', () => openAccountFlow(a.slot), '', 'external'],
     ['Thêm tài khoản', () => createAccountFlow(), '', 'plus'],
     '-',
     ['Làm mới % token', () => refreshTokenUsage(a.slot, false), '', 'refresh'],
@@ -1559,15 +2087,23 @@ function accountMenu(x, y, a) {
       () => toast('Token ' + a.name + ': ' + diag), '', 'info']] : []),
     ['Mở Usage (Cài đặt → Chung)', () => refreshTokenUsage(a.slot, true), '', 'settings'],
     ['Đổi tên', () => renameFlow(a), '', 'edit'],
+    ['Hồ sơ: ' + profileNameOf(a) + ' — chuyển / quản lý', () => profilesModal(), '', 'users'],
     ['Cài đặt tài khoản', () => accountSettingsModal(a.slot), '', 'settings'],
     ['Lịch gửi việc', () => jobsModal(a.slot), '', 'clock'],
     '-',
-    [a.off ? 'Bật lại tài khoản (On)' : 'Tắt tài khoản (Off) — ẩn, giữ đăng nhập',
-      async () => {
-        await window.api.updateAccount(a.slot, { off: !a.off });
-        toast(a.off ? 'Đã bật lại ' + a.name
-          : 'Đã tắt ' + a.name + ' — vẫn đăng nhập, bật lại trong Dashboard/Cài đặt');
-      }, '', 'power'],
+    ...(sleepModeOf(a) !== 0
+      ? [['Đánh thức tài khoản', async () => {
+          await window.api.updateAccount(a.slot, { sleepMode: 0 });
+          toast('Đã đánh thức ' + a.name);
+        }, '', 'power']]
+      : [['Ngủ đông hiện xám', async () => {
+          await window.api.updateAccount(a.slot, { sleepMode: 1 });
+          toast(a.name + ' ngủ đông hiện xám — vẫn đăng nhập');
+        }, '', 'power'],
+        ['Ngủ đông ẩn', async () => {
+          await window.api.updateAccount(a.slot, { sleepMode: 2 });
+          toast(a.name + ' ngủ đông ẩn — vẫn đăng nhập, đánh thức trong Dashboard/Cài đặt');
+        }, '', 'power']]),
     ['Đóng tài khoản', () => window.api.closeAccount(a.slot), '', 'power'],
     ['Xoá tài khoản', () => deleteAccountFlow(a), 'danger', 'trash'],
   ]);
@@ -1615,6 +2151,9 @@ function createAccountFlow() {
   const m = modal(`<h2>Thêm tài khoản</h2>
     <div class="field"><label>Tên tài khoản</label>
     <input type="text" id="new-name" value="Muse ${state.accounts.filter((a) => a.created).length + 1}"></div>
+    <div class="field"><label>Hồ sơ</label>
+    <select id="new-profile">${profilesList().map((pr) =>
+      `<option value="${esc(pr.id)}">${esc(pr.name)}</option>`).join('')}</select></div>
     <div class="modal-actions"><button class="btn" id="cn-no">Huỷ</button>
     <button class="btn primary" id="cn-yes">Tạo & đăng nhập</button></div>`);
   const input = m.querySelector('#new-name');
@@ -1623,7 +2162,8 @@ function createAccountFlow() {
   const go = async () => {
     const tapAt = performance.now();
     closeModal(); // screen reacts now; init continues async
-    await window.api.createAccount(free.slot, input.value);
+    await window.api.createAccount(free.slot, input.value,
+      (m.querySelector('#new-profile') || {}).value);
     console.info('[add-account] tap->created ms='
       + Math.round(performance.now() - tapAt));
   };
@@ -1660,6 +2200,85 @@ async function deleteAccountFlow(a) {
 }
 
 /* ---- Per-account settings ---- */
+/* 1.9.12 Danh tính & sandbox: identity/proxy/privacy/blocker/
+ * page tools for THIS account only. Config shape + validation
+ * come from sandbox.js (window.Sandbox), shared with main. */
+function sandboxOfAcc(a) {
+  return window.Sandbox
+    ? (window.Profiles
+        ? Profiles.effectiveSandbox(a, state && state.profiles)
+        : Sandbox.normalizeSandbox(a.settings && a.settings.sandbox))
+    : { uaPreset: 'default', desktopSite: true,
+        proxy: { enabled: false, type: 'http', host: '', port: 0,
+          username: '', password: '' },
+        blockThirdPartyCookies: false, hideWebrtcIp: false,
+        dnt: false, gpc: false, timezone: '', adblock: false,
+        darkPages: false, noImages: false };
+}
+function sandboxGroupHtml(a) {
+  const sb = sandboxOfAcc(a);
+  const presets = window.Sandbox ? Sandbox.UA_PRESETS : [];
+  const zones = window.Sandbox ? Sandbox.TIMEZONES : [''];
+  const row = (id, label, sub, on) =>
+    `<div class="row-item"><span class="grow">${label}` +
+    (sub ? `<span class="sub" style="display:block">${sub}</span>` : '') +
+    `</span>${switchHtml(id, on)}</div>`;
+  return `
+    <div class="group">
+      <div class="group-title">Danh tính &amp; sandbox</div>
+      <div class="row-item"><span class="grow">Hồ sơ: ${esc(profileNameOf(a))}<span class="sub" style="display:block">Sandbox đang áp: ${a.settings && a.settings.sandboxOverride ? 'Riêng' : 'Theo hồ sơ'} · mỗi tài khoản vẫn giữ đăng nhập/cookie riêng</span></span></div>
+      <div class="segmented">
+        <button type="button" class="sb-source${!(a.settings && a.settings.sandboxOverride) ? ' on' : ''}" data-v="profile">Theo hồ sơ</button>
+        <button type="button" class="sb-source${a.settings && a.settings.sandboxOverride ? ' on' : ''}" data-v="own">Riêng</button>
+      </div>
+      <div class="row-item"><span class="grow">Theo hồ sơ = dùng proxy/danh tính của hồ sơ, sửa ở Menu → Hồ sơ. Riêng = các mục dưới chỉ áp cho tài khoản này.</span></div>
+      <div class="segmented">${presets.map((u) =>
+        `<button type="button" class="sb-ua${sb.uaPreset === u.id ? ' on' : ''}" data-v="${u.id}">${u.label}</button>`).join('')}</div>
+      ${row('sb-desktop', 'Trang desktop', 'Tắt = giả lập điện thoại, trang hiện bản di động', sb.desktopSite)}
+      ${row('sb-proxy-on', 'Proxy riêng', 'Đi qua proxy chỉ cho tài khoản này', sb.proxy.enabled)}
+      <div class="sb-grid">
+        <label class="sb-field">Loại proxy<select id="sb-proxy-type">${['http', 'https', 'socks5'].map((t) =>
+          `<option value="${t}"${sb.proxy.type === t ? ' selected' : ''}>${t.toUpperCase()}</option>`).join('')}</select></label>
+        <label class="sb-field">Port<input type="number" id="sb-proxy-port" min="1" max="65535" value="${sb.proxy.port || ''}" placeholder="8080"></label>
+        <label class="sb-field wide">Host proxy<input type="text" id="sb-proxy-host" value="${esc(sb.proxy.host)}" placeholder="proxy.example.com hoặc 1.2.3.4" autocomplete="off"></label>
+        <label class="sb-field">Tên đăng nhập proxy<input type="text" id="sb-proxy-user" value="${esc(sb.proxy.username)}" autocomplete="off"></label>
+        <label class="sb-field">Mật khẩu proxy<input type="password" id="sb-proxy-pass" value="${esc(sb.proxy.password)}" autocomplete="off"></label>
+        <label class="sb-field wide">Múi giờ trang web<select id="sb-tz">${zones.map((z) =>
+          `<option value="${esc(z)}"${sb.timezone === z ? ' selected' : ''}>${z || 'Mặc định của máy'}</option>`).join('')}</select></label>
+      </div>
+      ${row('sb-block3p', 'Chặn cookie bên thứ ba', 'Trang khác không đặt/gửi cookie qua tài khoản này', sb.blockThirdPartyCookies)}
+      ${row('sb-webrtc', 'Ẩn IP qua WebRTC', 'Chặn UDP không qua proxy để không lộ IP thật', sb.hideWebrtcIp)}
+      ${row('sb-dnt', 'Do Not Track (DNT)', 'Gửi header DNT: 1', sb.dnt)}
+      ${row('sb-gpc', 'Global Privacy Control', 'Gửi header Sec-GPC: 1', sb.gpc)}
+      ${row('sb-adblock', 'Chặn quảng cáo / theo dõi (EasyList)',
+        'Đã chặn <span class="sb-blocked">' + (a.sandboxBlocked || 0) +
+        '</span> yêu cầu · ngoại lệ @@ đã cho qua ' +
+        (a.adblockExceptions || 0) +
+        ' · không chặn Muse/đăng nhập, không chặn cùng trang (first-party)',
+        sb.adblock)}
+      <div class="sb-grid">
+        <label class="sb-field wide">Trang được miễn chặn (allowlist)
+          <input type="text" id="sb-ad-allow" value="${esc(sb.adblockAllowlist || '')}" placeholder="example.com, news.example.vn" autocomplete="off"></label>
+        <label class="sb-field wide">URL cập nhật EasyList (https, tuỳ chọn)
+          <input type="text" id="sb-ad-url" value="${esc(sb.adblockUpdateUrl || '')}" placeholder="https://easylist.to/easylist/easylist.txt" autocomplete="off"></label>
+      </div>
+      ${row('sb-dark', 'Trang tối', 'Đảo màu trang web của tài khoản này', sb.darkPages)}
+      ${row('sb-noimg', 'Không tải ảnh', 'Ảnh ngoài Muse bị chặn, tiết kiệm dữ liệu', sb.noImages)}
+    </div>
+    <div class="group">
+      <div class="group-title">Công cụ trang</div>
+      <div class="row-item"><span class="grow">Áp cho tab đang mở của tài khoản này</span></div>
+      <div class="sb-tools">
+        <button type="button" class="btn sb-tool" data-tool="reader">Chế độ đọc</button>
+        <button type="button" class="btn sb-tool" data-tool="translate">Dịch sang tiếng Việt</button>
+        <button type="button" class="btn sb-tool" data-tool="print">In trang</button>
+        <button type="button" class="btn sb-tool" data-tool="pdf">Lưu PDF</button>
+        <button type="button" class="btn sb-tool" data-tool="unlock-copy">Mở khoá sao chép</button>
+        <button type="button" class="btn sb-tool" data-tool="editor">Chỉnh sửa trang (chỉ trên máy)</button>
+        <button type="button" class="btn sb-tool" data-tool="editor-shot">Chụp trang đã sửa</button>
+      </div>
+    </div>`;
+}
 function accountSettingsModal(slot) {
   const a = accBySlot(slot);
   const ad = a.settings.autoDownload;
@@ -1696,9 +2315,12 @@ function accountSettingsModal(slot) {
       <div class="row-item clickable" id="as-jobs"><span class="grow">${jobs.length ? jobsOn + '/' + jobs.length + ' lịch đang bật' : 'Chưa có lịch'}</span><span class="chev">›</span></div>
     </div>
     <div class="group">
-      <div class="group-title">Tắt tài khoản (Off)</div>
-      <div class="row-item"><span class="grow">Ẩn khỏi thanh tài khoản, dừng chạy nền<span class="sub" style="display:block">Vẫn đăng nhập như cũ, không thoát; bật lại dùng tiếp</span></span>${switchHtml('as-off', !!a.off)}</div>
+      <div class="group-title">Ngủ đông tài khoản</div>
+      <div class="segmented">${[0, 1, 2].map((m) =>
+        `<button type="button" class="sleep-seg${sleepModeOf(a) === m ? ' on' : ''}" data-v="${m}">${['Đang thức', 'Ngủ đông hiện xám', 'Ngủ đông ẩn'][m]}</button>`).join('')}</div>
+      <div class="row-item"><span class="grow">Hiện xám: ở lại thanh tài khoản, xám toàn bộ. Ẩn: rời thanh tài khoản.<span class="sub" style="display:block">Cả hai tắt chạy nền, vẫn đăng nhập như cũ; đánh thức dùng tiếp, không đăng nhập lại</span></span></div>
     </div>
+    ${sandboxGroupHtml(a)}
     <div class="group">
       <div class="group-title">Chạy nền</div>
       <div class="row-item"><span class="grow">Giữ tài khoản luôn mở sẵn</span>${switchHtml('as-keep', a.settings.keepAlive)}</div>
@@ -1721,15 +2343,93 @@ function accountSettingsModal(slot) {
     approve = b.dataset.v;
     m.querySelectorAll('.aa-seg').forEach((x) => x.classList.toggle('on', x === b));
   });
+  let sleepMode = sleepModeOf(a);
+  m.querySelectorAll('.sleep-seg').forEach((b) => b.onclick = () => {
+    sleepMode = Number(b.dataset.v);
+    m.querySelectorAll('.sleep-seg').forEach((x) =>
+      x.classList.toggle('on', x === b));
+  });
+  let uaPreset = sandboxOfAcc(a).uaPreset;
+  let sandboxOverride = !!(a.settings && a.settings.sandboxOverride);
+  m.querySelectorAll('.sb-source').forEach((b) => b.onclick = () => {
+    sandboxOverride = b.dataset.v === 'own';
+    m.querySelectorAll('.sb-source').forEach((x) =>
+      x.classList.toggle('on', x === b));
+  });
+  m.querySelectorAll('.sb-ua').forEach((b) => b.onclick = () => {
+    uaPreset = b.dataset.v;
+    m.querySelectorAll('.sb-ua').forEach((x) =>
+      x.classList.toggle('on', x === b));
+  });
+  m.querySelectorAll('.sb-tool').forEach((b) => b.onclick = async () => {
+    const tool = b.dataset.tool;
+    const r = await window.api.sandboxPageTool(slot, tool);
+    if (!r || !r.ok) {
+      if (r && !r.canceled) {
+        toast((r && r.error) || 'Không chạy được công cụ.', true);
+      }
+      return;
+    }
+    if (tool === 'reader') {
+      toast(r.state === 'off' ? 'Đã tắt chế độ đọc.'
+        : 'Chế độ đọc — bấm lại để tắt.');
+      closeModal();
+    } else if (tool === 'pdf') {
+      toast('Đã lưu PDF: ' + r.path);
+    } else if (tool === 'unlock-copy') {
+      toast('Đã mở khoá sao chép trên trang này.');
+    } else if (tool === 'editor') {
+      toast(r.label || 'Chỉnh sửa trang · chỉ trên máy bạn');
+      closeModal();
+    } else if (tool === 'editor-shot') {
+      toast('Đã chụp + sao chép ảnh: ' + r.path);
+    } else closeModal();
+  });
   m.querySelector('#as-no').onclick = closeModal;
   m.querySelector('#as-dl-logs').onclick = () => logsModal('downloads', slot);
   m.querySelector('#as-aa-logs').onclick = () => logsModal('approve', slot);
   m.querySelector('#as-jobs').onclick = () => jobsModal(slot);
   m.querySelector('#as-yes').onclick = async () => {
-    await window.api.updateAccount(slot, {
+    const sandboxCfg = {
+      uaPreset,
+      desktopSite: m.querySelector('#sb-desktop').checked,
+      proxy: {
+        enabled: m.querySelector('#sb-proxy-on').checked,
+        type: m.querySelector('#sb-proxy-type').value,
+        host: m.querySelector('#sb-proxy-host').value.trim(),
+        port: Number(m.querySelector('#sb-proxy-port').value) || 0,
+        username: m.querySelector('#sb-proxy-user').value,
+        password: m.querySelector('#sb-proxy-pass').value,
+      },
+      blockThirdPartyCookies: m.querySelector('#sb-block3p').checked,
+      hideWebrtcIp: m.querySelector('#sb-webrtc').checked,
+      dnt: m.querySelector('#sb-dnt').checked,
+      gpc: m.querySelector('#sb-gpc').checked,
+      timezone: m.querySelector('#sb-tz').value,
+      adblock: m.querySelector('#sb-adblock').checked,
+      adblockAllowlist: m.querySelector('#sb-ad-allow').value.trim(),
+      adblockUpdateUrl: m.querySelector('#sb-ad-url').value.trim(),
+      darkPages: m.querySelector('#sb-dark').checked,
+      noImages: m.querySelector('#sb-noimg').checked,
+    };
+    if (window.Sandbox) {
+      const v = Sandbox.validateProxy(sandboxCfg.proxy);
+      if (!v.ok) { toast(v.errors.join(' '), true); return; }
+    }
+    // Theo hồ sơ: sandbox edits save to the PROFILE (shared);
+    // Riêng: they save to this account only.
+    if (!sandboxOverride) {
+      const pr = await window.api.profileSetSandbox(
+        a.profileId || 'default', sandboxCfg);
+      if (pr && pr.ok === false) {
+        toast(pr.error || 'Không lưu được sandbox hồ sơ.', true);
+        return;
+      }
+    }
+    const r = await window.api.updateAccount(slot, {
       name: m.querySelector('#as-name').value,
       color,
-      off: m.querySelector('#as-off').checked,
+      sleepMode,
       settings: {
         autoDownload: {
           on: m.querySelector('#ad-on').checked,
@@ -1739,8 +2439,14 @@ function accountSettingsModal(slot) {
         autoApprove: approve,
         autoApproveSilent: m.querySelector('#aa-silent').checked,
         keepAlive: m.querySelector('#as-keep').checked,
+        sandbox: sandboxCfg,
+        sandboxOverride,
       },
     });
+    if (r && r.ok === false) {
+      toast(r.error || 'Không lưu được cài đặt.', true);
+      return;
+    }
     closeModal();
     toast('Đã lưu cài đặt ' + a.name);
   };
@@ -2014,8 +2720,8 @@ function aboutModal() {
       <li>Tự duyệt, tự tải file và lịch gửi việc theo từng tài khoản</li>
     </ul>
     <div class="about-info">
-      <div class="about-row"><span>Phiên bản</span><b>1.9.10</b></div>
-      <div class="about-row"><span>Ngày phát hành</span><b>26/12/2026</b></div>
+      <div class="about-row"><span>Phiên bản</span><b>1.9.15</b></div>
+      <div class="about-row"><span>Ngày phát hành</span><b>27/12/2026</b></div>
       <div class="about-row"><span>Phát triển bởi</span><b>Le Ha</b></div>
       <div class="about-row"><span>Copyright</span><b>© 2026 Le Ha</b></div>
       <div class="about-row"><span>Giấy phép</span><b>Apache License 2.0</b></div>
@@ -2034,25 +2740,20 @@ function aboutModal() {
 }
 /* ---- Backup / restore ---- */
 function backupFlow() {
-  const m = modal(`<h2>Sao lưu</h2>
-    <div class="group">
-      <div class="row-item"><span class="grow">Đặt mật khẩu mã hoá</span>${switchHtml('bk-enc', true)}</div>
-    </div>
-    <div class="field" id="bk-pw-wrap"><label>Mật khẩu</label><input type="password" id="bk-pw"></div>
-    <div class="field" id="bk-pw2-wrap"><label>Nhập lại mật khẩu</label><input type="password" id="bk-pw2"></div>
+  const m = modal(`<h2>Sao lưu mã hoá</h2>
+    <p class="muted-text">Sao lưu gồm hồ sơ, tài khoản, cài đặt, tab và
+    cookie/session trong mọi phân vùng — khôi phục xong dùng tiếp,
+    <b>không đăng nhập lại</b>. Vì file chứa phiên đăng nhập nên
+    <b>bắt buộc mã hoá</b> (AES-256-GCM + mật khẩu). Giữ file và
+    mật khẩu như giữ mật khẩu đăng nhập.</p>
+    <div class="field"><label>Mật khẩu mã hoá</label><input type="password" id="bk-pw"></div>
+    <div class="field"><label>Nhập lại mật khẩu</label><input type="password" id="bk-pw2"></div>
     <div class="modal-actions"><button class="btn" id="bk-no">Huỷ</button>
     <button class="btn primary" id="bk-yes">Sao lưu</button></div>`);
-  const sync = () => {
-    const on = m.querySelector('#bk-enc').checked;
-    m.querySelector('#bk-pw-wrap').style.display = on ? '' : 'none';
-    m.querySelector('#bk-pw2-wrap').style.display = on ? '' : 'none';
-  };
-  m.querySelector('#bk-enc').onchange = sync;
-  sync();
   m.querySelector('#bk-no').onclick = closeModal;
   m.querySelector('#bk-yes').onclick = async () => {
     let password = '';
-    if (m.querySelector('#bk-enc').checked) {
+    {
       password = m.querySelector('#bk-pw').value;
       if (password.length < 4) return toast('Mật khẩu ít nhất 4 ký tự.', true);
       if (password !== m.querySelector('#bk-pw2').value) return toast('Hai lần nhập mật khẩu chưa khớp.', true);
@@ -2086,7 +2787,9 @@ async function restoreFlow() {
   if (!prep.ok) { toast('Không khôi phục được: ' + prep.error, true); await window.api.restoreCancel(); return; }
   const s = prep.summary;
   const ok = await confirmModal('Khôi phục sao lưu?',
-    `Khôi phục <b>${s.accounts} tài khoản</b> từ bản sao lưu ${esc(s.createdAt || '')}? Dữ liệu hiện tại sẽ bị ghi đè.`,
+    `Khôi phục <b>${s.accounts} tài khoản</b> từ bản sao lưu ${esc(s.createdAt || '')}? ` +
+    `${esc(s.warning || '')} (${s.partitions || 0} file phân vùng) ` +
+    'Dữ liệu hiện tại sẽ bị ghi đè.',
     'Khôi phục', true);
   if (!ok) { await window.api.restoreCancel(); return; }
   const r = await window.api.restoreApply();
@@ -2166,6 +2869,11 @@ function panelMenu(body, acc) {
       ${menuRow('clock', 'Lịch gửi việc', acc ? acc.name : '', 'm-jobs')}
       ${menuRow('download', 'File đã tải', 'Downloads/MuseLEHA', 'm-downloads')}
       ${menuRow('plus', 'Thêm tài khoản', 'Tài khoản Muse mới', 'm-add-account')}
+      ${menuRow('users', 'Hồ sơ', 'Nhóm tài khoản · sandbox chung', 'm-profiles')}
+      ${menuRow('video', 'Tải media', 'Video · nhạc · ảnh · kênh TikTok', 'm-media')}
+      ${menuRow('edit', 'Chỉnh sửa trang', 'Chỉ trên máy bạn, không gửi đi đâu', 'm-editor')}
+      ${menuRow('eyeoff', 'Tab ẩn danh mới', 'Đóng tab là đốt sạch', 'm-incognito')}
+      ${menuRow('flame', 'Đốt dữ liệu', 'Cookie · cache · lịch sử', 'm-burn')}
     </div>
     ${acc ? `<div class="group"><div class="group-title">Tài khoản đang mở</div>
       ${menuRow('refresh', 'Làm mới % token', tokenSub, 'm-token')}
@@ -2185,6 +2893,17 @@ function panelMenu(body, acc) {
     </div>`;
   const on = (id, fn) => { const el = body.querySelector('#' + id); if (el) el.onclick = fn; };
   on('m-add-account', () => { setPanel('closed'); createAccountFlow(); });
+  on('m-profiles', () => { setPanel('closed'); profilesModal(); });
+  on('m-media', () => { setPanel('closed'); mediaModal(); });
+  on('m-editor', async () => {
+    setPanel('closed');
+    if (!acc) { toast('Hãy mở một tài khoản trước.', true); return; }
+    const r = await window.api.sandboxPageTool(acc.slot, 'editor');
+    if (r && r.ok) toast(r.label);
+    else toast((r && r.error) || 'Không mở được trình chỉnh sửa.', true);
+  });
+  on('m-incognito', () => { setPanel('closed'); newIncognitoTab(); });
+  on('m-burn', () => { setPanel('closed'); burnFlow(); });
   on('m-team', () => {
     setPanel('closed');
     if (window.__toggleTeamDrawer) window.__toggleTeamDrawer(true);
@@ -2589,7 +3308,7 @@ function teamMembers() {
 function wfTemplateAccountCard(a, note) {
   return `<div class="row-item"><span class="grow"><b>${esc(a.name || ('Tài khoản ' + a.slot))}</b>
     <span class="sub" style="display:block">${esc(note || '')}</span></span>
-    ${tokenBadgesHtml(a)}${a.off ? '<span class="badge">Off</span>' : ''}</div>`;
+    ${tokenBadgesHtml(a)}${sleepModeOf(a) ? `<span class="badge">${sleepLabelOf(a)}</span>` : ''}</div>`;
 }
 function workflowTemplateDetail(body, templateId) {
   const t = WorkflowTemplates.templateById(templateId);
@@ -2818,14 +3537,224 @@ function panelJobs(body, acc) {
     state = await window.api.getState(); renderPanel();
   });
 }
+
+/* ---- 1.9.15 media downloader UI ----
+ * General media + TikTok/other public channel batch. YouTube
+ * downloading is noted only: no YouTube button/list here and
+ * main rejects youtube URLs. No DRM/paywall bypass, watermark
+ * is kept and labelled as-is. */
+let mediaItemsCache = [];
+let mediaChannelItems = [];
+function mediaQueueHtml(items) {
+  if (!items || !items.length) {
+    return '<p class="muted-text">Hàng đợi trống.</p>';
+  }
+  const stateLabel = { queued: 'Đang chờ', running: 'Đang tải',
+    paused: 'Tạm dừng', done: 'Xong', failed: 'Lỗi',
+    cancelled: 'Đã huỷ' };
+  return items.map((it) => `<div class="job">
+    <div class="job-top"><div class="job-prompt">${esc(it.title || it.dest || it.url)}</div>
+    <span class="badge">${stateLabel[it.state] || it.state}</span></div>
+    <div class="job-meta">${esc(it.label || it.kind || '')}
+      ${it.totalBytes ? ' · ' + fmtSize(it.doneBytes) + ' / ' + fmtSize(it.totalBytes)
+        : it.doneBytes ? ' · ' + fmtSize(it.doneBytes) : ''}
+      ${it.speed ? ' · ' + esc(it.speed) : ''}
+      ${it.eta ? ' · còn ' + esc(it.eta) : ''}
+      ${it.watermarked ? ' · có watermark (giữ nguyên như nguồn)' : ''}
+      ${it.error ? '<br>' + esc(it.error) : ''}</div>
+    <div class="job-btns">
+      ${it.state === 'running' || it.state === 'queued'
+        ? `<button data-mq="pause" data-id="${it.id}">Tạm dừng</button>` : ''}
+      ${it.state === 'paused'
+        ? `<button data-mq="resume" data-id="${it.id}">Tải tiếp</button>` : ''}
+      ${it.state === 'failed' || it.state === 'cancelled'
+        ? `<button data-mq="retry" data-id="${it.id}">Thử lại</button>` : ''}
+      ${['queued', 'running', 'paused', 'failed'].includes(it.state)
+        ? `<button data-mq="cancel" data-id="${it.id}">Huỷ</button>` : ''}
+    </div></div>`).join('');
+}
+function bindMediaQueue(root) {
+  root.querySelectorAll('[data-mq]').forEach((b) => {
+    b.onclick = async () => {
+      const r = await window.api.mediaQueueAct(
+        b.dataset.id, b.dataset.mq);
+      if (r && !r.ok) toast(r.error, true);
+    };
+  });
+}
+function renderMediaQueue() {
+  const el = document.querySelector('#media-queue');
+  if (!el) return;
+  el.innerHTML = mediaQueueHtml(state && state.mediaQueue);
+  bindMediaQueue(el);
+}
+async function mediaModal() {
+  const acc = activeAcc();
+  const slot = acc ? acc.slot : 0;
+  const m = modal(`<h2>Tải media</h2>
+    <p class="muted-text">Video/nhạc/ảnh/HLS/DASH công khai trên trang
+    đang mở, chất lượng cao nhất, hàng đợi nền, tải tiếp khi đứt mạng.
+    Chỉ lấy tiếng, lưu ảnh hàng loạt, tải cả kênh TikTok công khai.
+    Không phá DRM/trả phí/đăng nhập, không gỡ watermark.</p>
+    <div id="media-note"></div>
+    <div class="group"><div class="group-title">Media trên trang đang mở</div>
+      <div id="media-list"><p class="muted-text">Đang quét trang…</p></div>
+      <div class="job-btns">
+        <button id="media-rescan">Quét lại</button>
+        <button id="media-all-images">Lưu tất cả ảnh</button>
+      </div>
+    </div>
+    <div class="group"><div class="group-title">Tải cả kênh (TikTok / kênh công khai khác)</div>
+      <div class="field"><label>Địa chỉ kênh</label>
+        <input type="text" id="ch-url" placeholder="https://www.tiktok.com/@tenkenh"></div>
+      <div class="row">
+        <div class="field"><label>Từ mục</label><input type="number" id="ch-from" min="1" value="1"></div>
+        <div class="field"><label>Đến mục (0 = hết)</label><input type="number" id="ch-to" min="0" value="0"></div>
+        <div class="field"><label>Số lượng tối đa (0 = không giới hạn)</label><input type="number" id="ch-count" min="0" value="0"></div>
+      </div>
+      <div id="ch-info" class="job-meta"></div>
+      <div class="job-btns">
+        <button id="ch-collect">Lấy danh sách kênh</button>
+        <button id="ch-start">Tải các mục đã chọn</button>
+      </div>
+      <p class="muted-text">Mục đã tải được bỏ qua (dedupe), mỗi kênh một
+      thư mục riêng, tải giãn cách và tự dừng khi bị giới hạn (429)
+      hoặc gặp tường đăng nhập.</p>
+    </div>
+    <div class="group"><div class="group-title">Hàng đợi tải</div>
+      <div id="media-queue"></div>
+      <div class="job-btns"><button id="mq-clear">Dọn mục đã xong</button>
+      <button id="mq-open">Mở thư mục tải về</button></div>
+    </div>
+    <div class="modal-actions"><button class="btn primary" id="media-close">Đóng</button></div>`);
+  m.querySelector('#media-close').onclick = closeModal;
+  m.querySelector('#mq-open').onclick = () => window.api.openDownloads();
+  m.querySelector('#mq-clear').onclick = async () => {
+    await window.api.mediaQueueAct('', 'clear-finished');
+  };
+  renderMediaQueue();
+  const renderList = () => {
+    const el = m.querySelector('#media-list');
+    if (!mediaItemsCache.length) {
+      el.innerHTML = '<p class="muted-text">Chưa thấy media công khai '
+        + 'trên trang này. Mở trang video/ảnh rồi quét lại.</p>';
+      return;
+    }
+    el.innerHTML = mediaItemsCache.map((it, i) => `<div class="job">
+      <div class="job-top"><div class="job-prompt">${esc(it.label || it.kind)} · ${esc(it.kind)}</div></div>
+      <div class="job-meta">${esc(it.url.slice(0, 110))}${esc(it.watermarkLabel || '')}</div>
+      <div class="job-btns">
+        <button data-mi="${i}" data-mode="best">Tải chất lượng cao nhất</button>
+        ${it.kind !== 'image' ? `<button data-mi="${i}" data-mode="audio">Chỉ lấy tiếng</button>` : ''}
+        <button data-mi="${i}" data-mode="quality">Chọn chất lượng…</button>
+      </div></div>`).join('');
+    el.querySelectorAll('[data-mi]').forEach((b) => {
+      b.onclick = () => mediaEnqueueFlow(
+        mediaItemsCache[+b.dataset.mi], b.dataset.mode, slot);
+    });
+  };
+  const scan = async () => {
+    const r = await window.api.mediaList(slot);
+    mediaItemsCache = (r && r.items) || [];
+    m.querySelector('#media-note').innerHTML = r && r.youtubeNoted
+      ? '<p class="muted-text">' + esc(r.youtubeNoted) + '</p>' : '';
+    renderList();
+  };
+  m.querySelector('#media-rescan').onclick = scan;
+  m.querySelector('#media-all-images').onclick = async () => {
+    const images = mediaItemsCache.filter((it) => it.kind === 'image');
+    if (!images.length) { toast('Trang này chưa có ảnh để lưu.', true); return; }
+    let n = 0;
+    for (const it of images) {
+      const r = await window.api.mediaEnqueue({ slot, url: it.url,
+        kind: 'image', title: it.label || 'anh',
+        watermarked: it.watermarked });
+      if (r && r.ok) n++;
+    }
+    toast('Đã xếp hàng ' + n + ' ảnh.');
+  };
+  m.querySelector('#ch-collect').onclick = async () => {
+    const url = m.querySelector('#ch-url').value.trim();
+    if (!url) { toast('Nhập địa chỉ kênh trước.', true); return; }
+    m.querySelector('#ch-info').textContent = 'Đang lấy danh sách…';
+    const r = await window.api.mediaChannelCollect(slot, url);
+    if (!r.ok) {
+      m.querySelector('#ch-info').textContent = r.error;
+      toast(r.error, true);
+      return;
+    }
+    mediaChannelItems = r.items;
+    m.querySelector('#ch-info').textContent =
+      'Thấy ' + r.items.length + ' mục · thư mục kênh: ' + r.folder;
+  };
+  m.querySelector('#ch-start').onclick = async () => {
+    const url = m.querySelector('#ch-url').value.trim();
+    if (!mediaChannelItems.length) {
+      toast('Lấy danh sách kênh trước.', true); return;
+    }
+    toast('Đang xếp hàng tải kênh…');
+    const r = await window.api.mediaChannelStart({ slot,
+      pageUrl: url, items: mediaChannelItems,
+      from: Number(m.querySelector('#ch-from').value) || 1,
+      to: Number(m.querySelector('#ch-to').value) || 0,
+      count: Number(m.querySelector('#ch-count').value) || 0 });
+    if (r.queued) {
+      toast('Đã xếp hàng ' + r.queued + ' mục'
+        + (r.skipped ? ' · bỏ qua ' + r.skipped + ' mục đã tải/ngoài khoảng' : ''));
+    }
+    if (!r.ok) toast(r.error, true);
+    else if (r.errors && r.errors.length) {
+      toast('Một số mục lỗi: ' + r.errors[0], true);
+    }
+  };
+  scan();
+}
+async function mediaEnqueueFlow(item, mode, slot) {
+  if (!item) return;
+  if (mode === 'quality'
+      && (item.kind === 'hls' || item.kind === 'dash')) {
+    const r = await window.api.mediaProbe(slot, item.url);
+    if (!r.ok) { toast(r.error, true); return; }
+    const m = modal(`<h2>Chọn chất lượng</h2>
+      ${r.variants.map((v, i) => `<div class="row-item clickable" data-v="${i}">
+        <span class="grow">${esc(v.label || 'Mặc định')}${v.audioOnly ? ' · chỉ tiếng' : ''}</span>
+        <span class="chev">›</span></div>`).join('')}
+      <div class="modal-actions"><button class="btn" id="mq-no">Huỷ</button></div>`);
+    m.querySelector('#mq-no').onclick = () => mediaModal();
+    m.querySelectorAll('[data-v]').forEach((el) => {
+      el.onclick = async () => {
+        const v = r.variants[+el.dataset.v];
+        const res = await window.api.mediaEnqueue({ slot,
+          url: v.url, kind: item.kind, title: item.label || 'media',
+          label: v.label, audioOnly: !!v.audioOnly,
+          watermarked: item.watermarked });
+        toast(res && res.ok ? 'Đã xếp hàng tải.'
+          : (res && res.error) || 'Không xếp hàng được.',
+          !(res && res.ok));
+        mediaModal();
+      };
+    });
+    return;
+  }
+  const r = await window.api.mediaEnqueue({ slot, url: item.url,
+    kind: item.kind, title: item.label || 'media',
+    audioOnly: mode === 'audio', watermarked: item.watermarked });
+  toast(r && r.ok ? 'Đã xếp hàng tải (nền, tải tiếp được).'
+    : (r && r.error) || 'Không xếp hàng được.', !(r && r.ok));
+}
 function panelDownloads(body) {
   const rows = state.logs.downloads || [];
   body.innerHTML =
     `<button class="btn primary" id="pdl-open" style="width:100%;margin-bottom:14px">${icon('folder')}<span>Mở thư mục tải về</span></button>` +
+    `<button class="btn" id="pdl-media" style="width:100%;margin-bottom:14px">${icon('video')}<span>Tải media / kênh TikTok</span></button>` +
+    '<div class="group"><div class="group-title">Hàng đợi media</div>' +
+    '<div id="media-queue">' + mediaQueueHtml(state.mediaQueue) + '</div></div>' +
     (rows.length ? rows.map((l) =>
       `<div class="log"><b>${esc(l.account || '')}</b> — ${esc(l.filename)} (${esc(l.state)})<br>${fmtTime(l.time)}</div>`).join('')
       : '<p class="muted-text">Chưa tải file nào.</p>');
   body.querySelector('#pdl-open').onclick = () => window.api.openDownloads();
+  body.querySelector('#pdl-media').onclick = () => mediaModal();
+  bindMediaQueue(body);
 }
 function panelLogs(body) {
   const all = [
@@ -2905,6 +3834,8 @@ function panelSettings(body, acc) {
         <label class="form-label">Thư mục đích</label>
         <input type="text" id="ps-ab-dest" value="${esc((s.autoBackup && s.autoBackup.destination) || '')}" placeholder="Documents/MuseLEHA/Backup">
         <button class="btn" id="ps-ab-pick">${icon('folder')}<span>Chọn thư mục</span></button>
+        <label class="form-label">Mật khẩu mã hoá sao lưu tự động ${s.autoBackup && s.autoBackup.hasPassword ? '(đã đặt — nhập để đổi)' : '(bắt buộc, file chứa session)'}</label>
+        <input type="password" id="ps-ab-pass" autocomplete="new-password">
         <label class="form-label">Giữ lại số bản</label>
         <input type="number" id="ps-ab-keep" min="1" max="100" value="${s.autoBackup ? (s.autoBackup.retention || 7) : 7}">
         <div class="job-meta">${state.lastBackup
@@ -2954,6 +3885,7 @@ function panelSettings(body, acc) {
       day: Math.max(0, Math.min(6, +body.querySelector('#ps-ab-day').value || 0)),
       destination: body.querySelector('#ps-ab-dest').value.trim(),
       retention: Math.max(1, Math.min(100, +body.querySelector('#ps-ab-keep').value || 7)),
+      password: body.querySelector('#ps-ab-pass').value || undefined,
     } });
     state = await window.api.getState(); renderPanel();
     toast('Đã lưu lịch sao lưu tự động.');
@@ -3258,13 +4190,13 @@ function panelDashboard(body) {
   const created = state.accounts.filter((a) => a.created);
   const grants = (state.connectorGrants || []).filter((g) => g.active);
   const downloads = (state.logs.downloads || []).slice(0, 5);
-  const health = (a) => a.off ? 'Đã tắt (Off) — vẫn đăng nhập' : a.active ? 'Đang hoạt động' : a.warm ? 'Đang mở sẵn' : 'Chưa mở';
+  const health = (a) => sleepModeOf(a) ? sleepLabelOf(a) + ' — vẫn đăng nhập' : a.active ? 'Đang hoạt động' : a.warm ? 'Đang mở sẵn' : 'Chưa mở';
   body.innerHTML = `
     <div class="group"><div class="group-title">Tài khoản</div>
       ${created.length ? created.map((a) => `<div class="row-item clickable dash-acc" data-slot="${a.slot}">
         ${avatarHtml(a)}<span class="grow">${esc(a.name)}
-        <span class="sub" style="display:block">${health(a)}</span></span>${tokenBadgesHtml(a)}
-        <span class="badge ${a.active && !a.off ? 'ok' : ''}">${a.off ? 'Off — bấm để bật lại' : a.active ? 'Đang hoạt động' : a.warm ? 'Đang mở sẵn' : 'Chưa mở'}</span>
+        <span class="sub" style="display:block">Hồ sơ ${esc(profileNameOf(a))} · ${health(a)}</span></span>${tokenBadgesHtml(a)}
+        <span class="badge ${a.active && !sleepModeOf(a) ? 'ok' : ''}">${sleepModeOf(a) ? sleepLabelOf(a) + ' — bấm để đánh thức' : a.active ? 'Đang hoạt động' : a.warm ? 'Đang mở sẵn' : 'Chưa mở'}</span>
       </div>`).join('') : '<div class="row-item"><span class="grow muted-text">Chưa có dữ liệu.</span></div>'}
     </div>
     <div class="group"><div class="group-title">Kết nối</div>
@@ -3285,8 +4217,8 @@ function panelDashboard(body) {
     </div>`;
   body.querySelectorAll('.dash-acc').forEach((el) => el.onclick = () => {
     const acc = accBySlot(+el.dataset.slot);
-    if (acc && acc.off) accountSettingsModal(acc.slot);
-    else window.api.openAccount(+el.dataset.slot);
+    if (acc && sleepModeOf(acc)) wakeAccountFlow(acc);
+    else openAccountFlow(+el.dataset.slot);
   });
   body.querySelectorAll('.dash-dl-open').forEach((el) => el.onclick = () =>
     window.api.openDownloads());
@@ -3296,8 +4228,10 @@ function panelDashboard(body) {
 function paletteItems() {
   const items = [];
   for (const a of state.accounts) {
-    if (a.created) items.push({ label: a.name, sub: 'Tài khoản', icon: 'users',
-      run: () => window.api.openAccount(a.slot) });
+    if (a.created) items.push({ label: a.name,
+      sub: sleepModeOf(a) ? sleepLabelOf(a) : 'Tài khoản', icon: 'users',
+      run: () => sleepModeOf(a) ? wakeAccountFlow(a)
+        : openAccountFlow(a.slot) });
   }
   for (const c of state.connectors || []) {
     items.push({ label: c.name, sub: 'Kết nối', icon: 'plug',
@@ -3312,6 +4246,14 @@ function paletteItems() {
     ['Cài đặt', 'settings', () => setPanel('settings')],
     ['Thêm tài khoản', 'plus', createAccountFlow],
     ['Sao lưu', 'archive', backupFlow],
+    ['Tải media', 'video', mediaModal],
+    ['Chỉnh sửa trang (chỉ trên máy)', 'edit', async () => {
+      const acc = activeAcc();
+      if (acc) await window.api.sandboxPageTool(acc.slot, 'editor');
+    }],
+    ['Tab ẩn danh mới', 'eyeoff', () => newIncognitoTab()],
+    ['Đốt dữ liệu', 'flame', () => burnFlow()],
+    ['Hồ sơ · PIN · WireGuard', 'users', profilesModal],
     ['Khôi phục', 'restore', restoreFlow],
     ['Phím tắt', 'list', shortcutsModal],
     ['Trang chủ Muse', 'home', () => window.api.nav('home')],
@@ -3601,6 +4543,12 @@ window.api.onEvent((ev) => {
     }
   }
   else if (ev.type === 'tab-new') newTab();
+    else if (ev.type === 'tab-new-url') {
+      if (ev.slot && ev.slot !== state.activeSlot) {
+        window.api.openAccount(ev.slot);
+        setTimeout(() => newTab(ev.slot, ev.url), 350);
+      } else newTab(ev.slot, ev.url);
+    }
   else if (ev.type === 'tab-close') {
     if (activeApp) closeAppTab(appTabsOf(currentApp().app, currentApp().acc).activeId);
     else if (state && state.activeSlot) closeTab(state.activeSlot, tabsOf(state.activeSlot).activeId);
@@ -3645,6 +4593,18 @@ window.api.onEvent((ev) => {
   else if (ev.type === 'page-click') closeDrawers();
   else if (ev.type === 'window-state') setMaximizedIcon(ev.maximized);
   else if (ev.type === 'palette-open') openPalette();
+  else if (ev.type === 'pin-required') {
+    const pr = profilesList().find((x) => x.id === ev.profileId)
+      || { id: ev.profileId, name: ev.profileName || 'Hồ sơ' };
+    pinUnlockFlow(pr).then((ok) => {
+      if (ok && ev.slot) window.api.openAccount(ev.slot);
+    });
+  }
+  else if (ev.type === 'media-queue') {
+    if (state) state.mediaQueue = ev.items;
+    renderMediaQueue();
+    if (activePanel === 'downloads') renderPanel();
+  }
   else if (ev.type === 'zoom-step') zoomStep(ev.dir);
   else if (ev.type === 'zoom-reset') {
     if (state && state.activeSlot) setZoom(state.activeSlot, 100);
@@ -3670,7 +4630,7 @@ window.api.onEvent((ev) => {
   } else if (ev.type === 'loading' && state && ev.slot === state.activeSlot) {
     $('#progress-bar').style.width = ev.loading ? '70%' : '0';
   } else if (ev.type === 'download') {
-    /* Silent downloads (1.9.10): started/completed/interrupted are
+    /* Silent downloads (1.9.11): started/completed/interrupted are
        reported only by the OS notification/download panel, never
        by an in-app toast. History stays in File đã tải. */
   } else if (ev.type === 'auto-approve') {

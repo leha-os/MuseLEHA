@@ -128,6 +128,23 @@ test('weak/negative/chat-content buttons are never auto-clicked', () => {
     hasDialog: true }).action, 'click');
 });
 
+test('settings/general dialogs are never auto-approved (1.9.13)', () => {
+  const base = { label: 'Cho phép', mode: 'except-payment',
+    silent: true, hasDialog: true };
+  // Muse Settings dialog: many buttons + settings wording.
+  assert.strictEqual(policy.approveDecision({ ...base,
+    context: 'Cài đặt Chung Tài khoản Cho phép thông báo',
+    buttonCount: 12 }).action, 'ignore');
+  // Form controls (switches/tabs/inputs) => not an approval prompt.
+  assert.strictEqual(policy.approveDecision({ ...base,
+    context: 'Allow notifications?', buttonCount: 3,
+    hasFormControls: true }).action, 'ignore');
+  // Small real permission prompt still approved.
+  assert.strictEqual(policy.approveDecision({ ...base,
+    context: 'Muse muốn chạy lệnh này?', buttonCount: 2 }).action,
+    'click');
+});
+
 test('generated page script parses and wires click + silent approve', () => {
   const s = buildPageScript({ autoApprove: 'except-payment',
     autoApproveSilent: true, autoDownload: { on: true, types: ['documents'] } });

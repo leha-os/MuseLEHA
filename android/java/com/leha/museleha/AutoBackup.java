@@ -22,8 +22,12 @@ import java.util.Locale;
  * Scheduled automatic backup to a user-chosen folder (SAF tree, persisted
  * permission). Runs daily 02:00 or weekly Sunday 02:00, keeps the last N
  * files, logs + notifies the result. The file is the same zip format as a
- * manual backup without password (restore detects it automatically), so the
- * chosen folder should be private. Account processes are closed first for a
+ * manual backup, ALWAYS encrypted (AES-256-GCM + PBKDF2, Crypto)
+ * with a passphrase the user sets once; only its AndroidKeyStore-
+ * encrypted form is stored on-device, never plaintext, and it is
+ * stripped from backups. No passphrase set = no auto backup runs
+ * (never an unencrypted session file). Account processes are
+ * closed first for a
  * consistent copy, exactly like a manual backup; keep-alive restarts after.
  */
 public final class AutoBackup {
@@ -33,7 +37,28 @@ public final class AutoBackup {
 
     public static boolean enabled(Context ctx) {
         return Store.settingBool(ctx, "autoBackupEnabled", false)
-                && !treeUri(ctx).isEmpty();
+                && !treeUri(ctx).isEmpty()
+                && hasPassphrase(ctx);
+    }
+
+    /** Passphrase stored only KeyStore-encrypted (SandboxSecrets). */
+    public static boolean hasPassphrase(Context ctx) {
+        return !passphrase(ctx).isEmpty();
+    }
+
+    static String passphrase(Context ctx) {
+        return SandboxSecrets.decrypt(
+                Store.settingString(ctx, "autoBackupPassEnc", ""));
+    }
+
+    /** Set/change passphrase; false when KeyStore cannot store it
+     *  (then nothing is saved — never plaintext). */
+    public static boolean setPassphrase(Context ctx, String pass) {
+        if (pass == null || pass.length() < 6) return false;
+        String enc = SandboxSecrets.encrypt(pass);
+        if (enc.isEmpty()) return false;
+        Store.putSetting(ctx, "autoBackupPassEnc", enc);
+        return true;
     }
 
     public static String treeUri(Context ctx) {
@@ -98,18 +123,35 @@ public final class AutoBackup {
     public static String runNow(Context ctx) {
         String result;
         File tmpZip = new File(ctx.getCacheDir(), "autobackup-tmp.zip");
+        File tmpEnc = new File(ctx.getCacheDir(), "autobackup-tmp.mleha");
         try {
             if (treeUri(ctx).isEmpty()) throw new Exception("Chưa chọn thư mục sao lưu");
+            String pass = passphrase(ctx);
+            if (pass.isEmpty()) {
+                throw new Exception("Chưa đặt mật khẩu sao lưu tự "
+                        + "động — không tạo tệp chứa phiên đăng "
+                        + "nhập khi chưa mã hoá");
+            }
             Store.sendCloseAll(ctx, true);
             Thread.sleep(1100);
             killBackground(ctx);
             Thread.sleep(300);
             Backup.writeBackupZip(ctx, tmpZip);
+            char[] pw = pass.toCharArray();
+            try (java.io.FileInputStream in =
+                         new java.io.FileInputStream(tmpZip);
+                 java.io.FileOutputStream out =
+                         new java.io.FileOutputStream(tmpEnc)) {
+                Crypto.encrypt(in, out, pw);
+            } finally {
+                java.util.Arrays.fill(pw, '\0');
+            }
+            tmpZip.delete();
             String name = PREFIX + new SimpleDateFormat("yyyyMMdd-HHmm", Locale.US)
                     .format(new Date()) + ".mleha";
-            writeToTree(ctx, name, tmpZip);
+            writeToTree(ctx, name, tmpEnc);
             int deleted = pruneTree(ctx, keepCount(ctx));
-            result = "Đã sao lưu " + name + " (" + Backup.humanSize(tmpZip.length()) + ")"
+            result = "Đã sao lưu mã hoá " + name + " (" + Backup.humanSize(tmpEnc.length()) + ")"
                     + (deleted > 0 ? ", xoá " + deleted + " bản cũ" : "");
             Store.putSetting(ctx, "autoBackupLastAt", System.currentTimeMillis());
             Store.putSetting(ctx, "autoBackupLastResult", result);
@@ -126,6 +168,7 @@ public final class AutoBackup {
                     "Sao lưu tự động thất bại", result);
         } finally {
             tmpZip.delete();
+            tmpEnc.delete();
         }
         Scheduler.scheduleAutoBackup(ctx);
         return result;

@@ -703,11 +703,17 @@ public final class TokenUsage {
      *  look dead. */
     public static final int ADDITIONAL_COLOR = 0xFF7C3AED;
 
-    /** Supplementary label: pct, infinity, or "--" placeholder
-     *  when never read — the slot stays visible (Ha 25/12:
-     *  "số token phụ đâu"), never hidden, never a fake 0%. */
+    /** 1.9.11 badge rule (Ha 27/12): two badges only when the
+     *  account really has additional token; no additional ->
+     *  single weekly badge, never a "--" placeholder. */
+    public static boolean hasAdditional(int pct, boolean unlimited) {
+        return pct >= 0 || unlimited;
+    }
+
+    /** Supplementary label: pct or infinity; empty when the
+     *  account has no additional token (badge hidden). */
     public static String additionalLabel(int pct, boolean unlimited) {
         if (pct >= 0) return pct + "%";
-        return unlimited ? "\u221e" : "--";
+        return unlimited ? "\u221e" : "";
     }
 }

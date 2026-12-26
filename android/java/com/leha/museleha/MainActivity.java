@@ -45,6 +45,8 @@ public class MainActivity extends Activity {
     private static final int REQ_BACKUP_CREATE = 51;
     private static final int REQ_RESTORE_OPEN = 52;
     private static final int REQ_AUTOBACKUP_TREE = 54;
+    private static final int REQ_WIREGUARD_OPEN = 55;
+    private String pendingWireguardProfileId = "";
 
     private char[] pendingBackupPassword;
     private AlertDialog progressDialog;
@@ -303,6 +305,11 @@ public class MainActivity extends Activity {
 
         content.addView(Ui.groupTitle(this, R.drawable.ic_user, "Tài khoản"));
         LinearLayout accounts = Ui.card(this);
+        accounts.addView(Ui.menuRow(this, R.drawable.ic_users,
+                "Hồ sơ", Store.loadProfiles(this).size()
+                        + " hồ sơ · nhóm tài khoản, sandbox chung",
+                v -> showProfiles()));
+        accounts.addView(Ui.divider(this));
         accounts.addView(Ui.row(this, R.drawable.ic_layers,
                 "Giữ sẵn khi chuyển", null,
                 Ui.valueChevron(this, String.valueOf(Store.warmLimit(this))),
@@ -359,15 +366,26 @@ public class MainActivity extends Activity {
         LinearLayout autoBackup = Ui.card(this);
         boolean abOn = Store.settingBool(this, "autoBackupEnabled", false);
         autoBackup.addView(Ui.row(this, R.drawable.ic_archive,
-                "Bật sao lưu tự động", "Không mã hoá, chọn thư mục riêng",
+                "Bật sao lưu tự động",
+                "Luôn mã hoá bằng mật khẩu · chứa phiên đăng nhập",
                 Ui.toggle(this, abOn, v -> {
                     Store.putSetting(this, "autoBackupEnabled", v);
-                    if (v && AutoBackup.treeUri(this).isEmpty()) {
+                    if (v && !AutoBackup.hasPassphrase(this)) {
+                        autoBackupPassDialog();
+                    } else if (v
+                            && AutoBackup.treeUri(this).isEmpty()) {
                         pickAutoBackupFolder();
                     }
                     Scheduler.scheduleAutoBackup(this);
                     showSettings();
                 }), null));
+        autoBackup.addView(Ui.divider(this));
+        autoBackup.addView(Ui.menuRow(this, R.drawable.ic_key,
+                "Mật khẩu sao lưu tự động",
+                AutoBackup.hasPassphrase(this)
+                        ? "Đã đặt (lưu mã hoá trên máy)"
+                        : "Chưa đặt — sao lưu tự động chưa chạy",
+                v -> autoBackupPassDialog()));
         autoBackup.addView(Ui.divider(this));
         autoBackup.addView(Ui.menuRow(this, R.drawable.ic_folder,
                 "Thư mục lưu", AutoBackup.folderLabel(this),
@@ -417,12 +435,295 @@ public class MainActivity extends Activity {
         content.addView(Ui.groupTitle(this, R.drawable.ic_info, "Ứng dụng"));
         LinearLayout app = Ui.card(this);
         app.addView(Ui.row(this, R.drawable.ic_info, "Giới thiệu", null,
-                Ui.valueChevron(this, "1.9.10"), v -> showAbout(true)));
+                Ui.valueChevron(this, "1.9.15"), v -> showAbout(true)));
         content.addView(app);
 
         scroll.addView(content);
         shellBody.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+    }
+
+    /** 1.9.14 Hồ sơ management (main process): create/rename/
+     *  delete profiles, move accounts. Delete moves accounts to
+     *  Mặc định, never deletes accounts. */
+    private void showProfiles() {
+        showShell("Hồ sơ");
+        shellBackAction = this::showSettings;
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(0, 0, 0, Ui.dp(this, Ui.SPACING_DP * 3));
+        java.util.List<Profiles.Profile> profiles =
+                Store.loadProfiles(this);
+        java.util.List<Store.Account> accounts =
+                Store.orderedAccounts(this);
+        content.addView(Ui.groupTitle(this, R.drawable.ic_users,
+                "Hồ sơ"));
+        LinearLayout card = Ui.card(this);
+        boolean first = true;
+        for (final Profiles.Profile pr : profiles) {
+            if (!first) card.addView(Ui.divider(this));
+            first = false;
+            int count = 0;
+            for (Store.Account a : accounts) {
+                if (a.used() && pr.id.equals(a.profileId)) count++;
+            }
+            LinearLayout trail = new LinearLayout(this);
+            trail.setOrientation(LinearLayout.HORIZONTAL);
+            trail.setGravity(Gravity.CENTER_VERTICAL);
+            trail.addView(Ui.iconButton(this, R.drawable.ic_lock,
+                    pr.locked() ? "Khoá hồ sơ (đang bật)"
+                            : "Khoá hồ sơ bằng PIN",
+                    Ui.text(this), v -> ProfileLockUi.managePin(
+                            this, pr, this::showProfiles)));
+            trail.addView(Ui.iconButton(this, R.drawable.ic_shield,
+                    "WireGuard của hồ sơ", Ui.text(this),
+                    v -> wireguardDialog(pr)));
+            trail.addView(Ui.iconButton(this, R.drawable.ic_edit,
+                    "Đổi tên hồ sơ", Ui.text(this),
+                    v -> renameProfileDialog(pr)));
+            if (!Profiles.DEFAULT_ID.equals(pr.id)) {
+                trail.addView(Ui.iconButton(this, R.drawable.ic_trash,
+                        "Xoá hồ sơ", Ui.danger(this), v ->
+                                new AlertDialog.Builder(this)
+                                        .setTitle("Xoá hồ sơ "
+                                                + pr.name + "?")
+                                        .setMessage("Tài khoản trong "
+                                                + "hồ sơ chuyển về Mặc "
+                                                + "định, không tài khoản "
+                                                + "nào bị xoá.")
+                                        .setPositiveButton("Xoá hồ sơ",
+                                                (d, w) -> {
+                                                    Profiles.Result r =
+                                                            Store.deleteProfile(
+                                                                    this,
+                                                                    pr.id);
+                                                    Toast.makeText(this,
+                                                            r.ok ? "Đã xoá hồ sơ, chuyển "
+                                                                    + r.moved
+                                                                    + " tài khoản về Mặc định"
+                                                                    : r.error,
+                                                            Toast.LENGTH_LONG)
+                                                            .show();
+                                                    showProfiles();
+                                                })
+                                        .setNegativeButton("Huỷ", null)
+                                        .show()));
+            }
+            card.addView(Ui.row(this, R.drawable.ic_users, pr.name,
+                    count + " tài khoản"
+                            + (pr.locked() ? " · đã khoá PIN" : "")
+                            + (pr.wireguardEnc != null
+                                    && !pr.wireguardEnc.isEmpty()
+                                    ? " · WireGuard (chưa kết nối)"
+                                    : ""),
+                    trail, null));
+        }
+        card.addView(Ui.divider(this));
+        card.addView(Ui.menuRow(this, R.drawable.ic_plus,
+                "Tạo hồ sơ", null, v -> createProfileDialog()));
+        content.addView(card);
+        content.addView(Ui.groupTitle(this, R.drawable.ic_user,
+                "Tài khoản theo hồ sơ"));
+        LinearLayout accCard = Ui.card(this);
+        boolean firstAcc = true;
+        for (final Store.Account a : accounts) {
+            if (!a.used()) continue;
+            if (!firstAcc) accCard.addView(Ui.divider(this));
+            firstAcc = false;
+            accCard.addView(Ui.menuRow(this, R.drawable.ic_user,
+                    a.displayName(),
+                    "Hồ sơ " + Store.profileOf(this, a).name
+                            + " · Sandbox "
+                            + Profiles.sourceLabel(a.sandboxOverride)
+                            + " · chạm để chuyển hồ sơ",
+                    v -> moveAccountProfileDialog(a)));
+        }
+        if (firstAcc) {
+            accCard.addView(Ui.menuRow(this, R.drawable.ic_user,
+                    "Chưa có tài khoản", null, v -> {}));
+        }
+        content.addView(accCard);
+        scroll.addView(content);
+        shellBody.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+    }
+
+    /** WireGuard per profile: paste/import .conf, validate,
+     *  store encrypted (KeyStore). Honest NOT-connected label. */
+    private void wireguardDialog(final Profiles.Profile pr0) {
+        final Profiles.Profile pr = Profiles.byId(
+                Store.loadProfiles(this), pr0.id);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        String current = pr.wireguardEnc == null
+                || pr.wireguardEnc.isEmpty() ? ""
+                : SandboxSecrets.decrypt(pr.wireguardEnc);
+        TextView info = Ui.label(this,
+                (current.isEmpty()
+                        ? "Chưa có cấu hình WireGuard cho hồ sơ này. "
+                        : "Đã lưu cấu hình mã hoá"
+                                + (pr.wireguardName.isEmpty() ? ""
+                                        : " (" + pr.wireguardName + ")")
+                                + ". ")
+                        + WireGuard.NOT_CONNECTED_LABEL,
+                Ui.SECONDARY_SP, Ui.muted(this), false);
+        info.setEllipsize(null);
+        box.addView(info);
+        if (!current.isEmpty()) {
+            WireGuard.Result parsed = WireGuard.parse(current);
+            if (parsed.ok) {
+                TextView sum = Ui.label(this, parsed.config.summary()
+                        + (WireGuard.isFullTunnel(parsed.config)
+                                ? " · toàn bộ lưu lượng" : ""),
+                        Ui.SECONDARY_SP, Ui.text(this), false);
+                sum.setEllipsize(null);
+                box.addView(sum);
+            }
+        }
+        final EditText conf = new EditText(this);
+        conf.setHint("Dán nội dung file .conf vào đây");
+        conf.setMinLines(5);
+        conf.setGravity(Gravity.TOP);
+        Ui.styleInput(this, conf);
+        box.addView(conf);
+        final AlertDialog[] holder = new AlertDialog[1];
+        java.util.List<Ui.Action> actions = new java.util.ArrayList<>();
+        actions.add(new Ui.Action(R.drawable.ic_x, "Huỷ",
+                false, false, null));
+        if (!current.isEmpty()) {
+            actions.add(new Ui.Action(R.drawable.ic_trash, "Xoá cấu hình",
+                    false, true, false, () -> {
+                        saveWireguard(pr, "", "");
+                        holder[0].dismiss();
+                        showProfiles();
+                    }));
+        }
+        actions.add(new Ui.Action(R.drawable.ic_folder, "Nhập file .conf",
+                false, false, false, () -> {
+                    pendingWireguardProfileId = pr.id;
+                    Intent intent = new Intent(
+                            Intent.ACTION_OPEN_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("*/*");
+                    try {
+                        startActivityForResult(intent,
+                                REQ_WIREGUARD_OPEN);
+                    } catch (Exception e) {
+                        Toast.makeText(this,
+                                "Không mở được trình chọn file",
+                                Toast.LENGTH_SHORT).show();
+                    }
+                }));
+        actions.add(new Ui.Action(R.drawable.ic_save, "Lưu mã hoá",
+                true, false, false, () -> {
+                    String text = conf.getText().toString();
+                    WireGuard.Result r = WireGuard.parse(text);
+                    if (!r.ok) {
+                        Toast.makeText(this, r.error,
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    if (!saveWireguard(pr, text, r.config.endpoint)) {
+                        Toast.makeText(this,
+                                "Máy không lưu được mã hoá — chưa lưu "
+                                        + "gì (không lưu bản rõ)",
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    holder[0].dismiss();
+                    Toast.makeText(this,
+                            "Đã lưu WireGuard mã hoá · chưa kết nối VPN",
+                            Toast.LENGTH_LONG).show();
+                    showProfiles();
+                }));
+        holder[0] = Ui.sheet(this, R.drawable.ic_shield,
+                "WireGuard · " + pr.name, null, box, actions);
+    }
+
+    private boolean saveWireguard(Profiles.Profile pr, String confText,
+                                  String name) {
+        List<Profiles.Profile> list = Store.loadProfiles(this);
+        for (Profiles.Profile p : list) {
+            if (p.id.equals(pr.id)) {
+                if (confText == null || confText.isEmpty()) {
+                    p.wireguardEnc = "";
+                    p.wireguardName = "";
+                } else {
+                    String enc = SandboxSecrets.encrypt(confText);
+                    if (enc.isEmpty()) return false;
+                    p.wireguardEnc = enc;
+                    p.wireguardName = name == null ? "" : name;
+                }
+            }
+        }
+        Store.saveProfiles(this, list);
+        return true;
+    }
+
+    private void createProfileDialog() {
+        EditText input = new EditText(this);
+        input.setHint("Tên hồ sơ, ví dụ: Khách A");
+        input.setSingleLine(true);
+        Ui.styleInput(this, input);
+        new AlertDialog.Builder(this).setTitle("Tạo hồ sơ")
+                .setView(input)
+                .setPositiveButton("Tạo", (d, w) -> {
+                    Profiles.Result r = Profiles.create(
+                            Store.loadProfiles(this),
+                            input.getText().toString(),
+                            "p" + System.currentTimeMillis());
+                    if (!r.ok) {
+                        Toast.makeText(this, r.error,
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    Store.saveProfiles(this, r.profiles);
+                    showProfiles();
+                })
+                .setNegativeButton("Huỷ", null).show();
+    }
+
+    private void renameProfileDialog(final Profiles.Profile pr) {
+        EditText input = new EditText(this);
+        input.setText(pr.name);
+        input.setSingleLine(true);
+        Ui.styleInput(this, input);
+        new AlertDialog.Builder(this).setTitle("Đổi tên hồ sơ")
+                .setView(input)
+                .setPositiveButton("Lưu", (d, w) -> {
+                    Profiles.Result r = Profiles.rename(
+                            Store.loadProfiles(this), pr.id,
+                            input.getText().toString());
+                    if (!r.ok) {
+                        Toast.makeText(this, r.error,
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    Store.saveProfiles(this, r.profiles);
+                    showProfiles();
+                })
+                .setNegativeButton("Huỷ", null).show();
+    }
+
+    private void moveAccountProfileDialog(final Store.Account a) {
+        java.util.List<Profiles.Profile> profiles =
+                Store.loadProfiles(this);
+        String[] names = new String[profiles.size()];
+        int current = 0;
+        for (int i = 0; i < profiles.size(); i++) {
+            names[i] = profiles.get(i).name;
+            if (profiles.get(i).id.equals(a.profileId)) current = i;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(a.displayName() + " → hồ sơ")
+                .setSingleChoiceItems(names, current, (d, which) -> {
+                    a.profileId = profiles.get(which).id;
+                    Store.saveAccount(this, a);
+                    d.dismiss();
+                    showProfiles();
+                })
+                .setNegativeButton("Huỷ", null).show();
     }
 
     /** Team Muse coordination screen. */
@@ -480,6 +781,59 @@ public class MainActivity extends Activity {
                 });
     }
 
+    private void autoBackupPassDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        TextView info = Ui.label(this,
+                "Tệp sao lưu tự động chứa phiên đăng nhập nên luôn "
+                        + "mã hoá. Mật khẩu chỉ lưu dạng mã hoá trên "
+                        + "máy này; khôi phục ở máy khác cần nhập "
+                        + "đúng mật khẩu này.",
+                Ui.SECONDARY_SP, Ui.muted(this), false);
+        info.setEllipsize(null);
+        box.addView(info);
+        final EditText pw = new EditText(this);
+        pw.setHint("Mật khẩu (từ 6 ký tự)");
+        pw.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        Ui.styleInput(this, pw);
+        box.addView(pw);
+        final EditText pw2 = new EditText(this);
+        pw2.setHint("Nhập lại mật khẩu");
+        pw2.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        Ui.styleInput(this, pw2);
+        box.addView(pw2);
+        final AlertDialog[] holder = new AlertDialog[1];
+        holder[0] = Ui.sheet(this, R.drawable.ic_key,
+                "Mật khẩu sao lưu tự động", null, box,
+                java.util.Arrays.asList(Ui.cancelAction(),
+                        Ui.primary(R.drawable.ic_save, "Lưu mật khẩu",
+                                () -> {
+                    String p1 = pw.getText().toString();
+                    if (p1.length() < 6
+                            || !p1.equals(pw2.getText().toString())) {
+                        Toast.makeText(this,
+                                "Mật khẩu từ 6 ký tự và phải khớp",
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    if (!AutoBackup.setPassphrase(this, p1)) {
+                        Toast.makeText(this,
+                                "Máy không lưu được mã hoá — chưa "
+                                        + "lưu gì",
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    holder[0].dismiss();
+                    Scheduler.scheduleAutoBackup(this);
+                    Toast.makeText(this,
+                            "Đã đặt mật khẩu sao lưu tự động",
+                            Toast.LENGTH_SHORT).show();
+                    showSettings();
+                })));
+    }
+
     private void pickAutoBackupFolder() {
         Store.touchInternalNav(this);
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
@@ -519,6 +873,10 @@ public class MainActivity extends Activity {
     }
 
     private void runAutoBackupNow() {
+        if (!AutoBackup.hasPassphrase(this)) {
+            autoBackupPassDialog();
+            return;
+        }
         if (AutoBackup.treeUri(this).isEmpty()) {
             pickAutoBackupFolder();
             return;
@@ -660,8 +1018,8 @@ public class MainActivity extends Activity {
         infoLp.setMargins(0, Ui.dp(this, Ui.SPACING_DP * 3), 0, 0);
         info.setLayoutParams(infoLp);
         String[][] infoRows = {
-                {"Phiên bản", "1.9.10"},
-                {"Ngày phát hành", "26/12/2026"},
+                {"Phiên bản", "1.9.15"},
+                {"Ngày phát hành", "27/12/2026"},
                 {"Phát triển bởi", "Le Ha"},
                 {"Copyright", "© 2026 Le Ha"},
                 {"Giấy phép", "Apache License 2.0"}};
@@ -887,7 +1245,7 @@ public class MainActivity extends Activity {
 
     private void startBackupFlow() {
         final EditText pw = new EditText(this);
-        pw.setHint("Mật khẩu (trống = không mã hoá)");
+        pw.setHint("Mật khẩu mã hoá (bắt buộc, từ 6 ký tự)");
         pw.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         Ui.styleInput(this, pw);
         final EditText pw2 = new EditText(this);
@@ -900,7 +1258,7 @@ public class MainActivity extends Activity {
         warnRow.addView(Ui.iconTile(this, R.drawable.ic_shield,
                 Ui.warning(this), Ui.surfaceMuted(this)));
         TextView warn = Ui.label(this,
-                "Tệp chứa phiên đăng nhập. Nên đặt mật khẩu.",
+                "Tệp chứa phiên đăng nhập của mọi tài khoản — ai có tệp + mật khẩu đều vào được mà không cần đăng nhập lại. Giữ như giữ mật khẩu.",
                 Ui.FIELD_LABEL_SP, Ui.muted(this), false);
         warn.setEllipsize(null);
         warnRow.addView(warn, new LinearLayout.LayoutParams(0,
@@ -913,13 +1271,20 @@ public class MainActivity extends Activity {
                                 this::finishIfShellEmpty),
                         Ui.primary(R.drawable.ic_save, "Tiếp tục sao lưu", () -> {
                     String p1 = pw.getText().toString();
+                    if (p1.length() < 6) {
+                        Toast.makeText(this,
+                                "Mật khẩu sao lưu bắt buộc, từ 6 ký tự "
+                                        + "(tệp chứa phiên đăng nhập)",
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
                     if (!p1.equals(pw2.getText().toString())) {
                         Toast.makeText(this, "Mật khẩu không khớp",
                                 Toast.LENGTH_LONG).show();
                         finishIfShellEmpty();
                         return;
                     }
-                    pendingBackupPassword = p1.isEmpty() ? null : p1.toCharArray();
+                    pendingBackupPassword = p1.toCharArray();
                     String stamp = new SimpleDateFormat("yyyyMMdd-HHmm", Locale.US)
                             .format(new Date());
                     Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
@@ -1101,7 +1466,10 @@ public class MainActivity extends Activity {
                 }
                 msg.append(sum.slotsWithProfile.size())
                         .append(" tài khoản có dữ liệu đăng nhập.\n")
-                        .append("Khôi phục sẽ ghi đè dữ liệu hiện tại.");
+                        .append("Khôi phục sẽ ghi đè dữ liệu hiện tại.\n")
+                        .append("PIN hồ sơ, WireGuard và mật khẩu "
+                                + "proxy không nằm trong tệp sao lưu "
+                                + "— đặt/nhập lại sau khi khôi phục.");
                 Runnable cancelRestore = () -> {
                     Backup.deleteRecursively(extractDir);
                     tmpIn.delete();
@@ -1179,13 +1547,44 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (resultCode != RESULT_OK || data == null || data.getData() == null) {
             if (requestCode == REQ_BACKUP_CREATE) pendingBackupPassword = null;
-            if (requestCode != REQ_AUTOBACKUP_TREE) finishIfShellEmpty();
+            if (requestCode != REQ_AUTOBACKUP_TREE
+                    && requestCode != REQ_WIREGUARD_OPEN) {
+                finishIfShellEmpty();
+            }
             return;
         }
         if (requestCode == REQ_BACKUP_CREATE) {
             doBackup(data.getData());
         } else if (requestCode == REQ_RESTORE_OPEN) {
             doRestorePick(data.getData());
+        } else if (requestCode == REQ_WIREGUARD_OPEN) {
+            try (InputStream in = getContentResolver()
+                    .openInputStream(data.getData())) {
+                String text = new String(in.readAllBytes(),
+                        java.nio.charset.StandardCharsets.UTF_8);
+                WireGuard.Result r = WireGuard.parse(text);
+                if (!r.ok) {
+                    Toast.makeText(this, r.error, Toast.LENGTH_LONG)
+                            .show();
+                    return;
+                }
+                Profiles.Profile pr = Profiles.byId(
+                        Store.loadProfiles(this),
+                        pendingWireguardProfileId);
+                if (saveWireguard(pr, text, r.config.endpoint)) {
+                    Toast.makeText(this,
+                            "Đã nhập WireGuard mã hoá · chưa kết nối VPN",
+                            Toast.LENGTH_LONG).show();
+                    showProfiles();
+                } else {
+                    Toast.makeText(this,
+                            "Máy không lưu được mã hoá — chưa lưu gì",
+                            Toast.LENGTH_LONG).show();
+                }
+            } catch (Exception e) {
+                Toast.makeText(this, "Chưa đọc được file .conf",
+                        Toast.LENGTH_LONG).show();
+            }
         } else if (requestCode == REQ_AUTOBACKUP_TREE) {
             Uri tree = data.getData();
             try {

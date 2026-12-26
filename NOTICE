@@ -2,3 +2,10 @@ MuseLEHA
 Copyright Le Ha
 
 Licensed under the Apache License, Version 2.0. See the LICENSE file.
+
+This product includes AndroidX WebKit 1.12.1 and AndroidX
+Annotation (JVM) 1.8.1, Copyright The Android Open Source
+Project, licensed under the Apache License, Version 2.0.
+Vendored unmodified under android/vendor/; see
+android/vendor/PROVENANCE.md and the LICENSE.txt in each
+vendored folder.

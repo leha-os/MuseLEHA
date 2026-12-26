@@ -233,11 +233,24 @@ public final class Downloader {
     public static void saveTempFile(Context ctx, int slot, File tmp,
             String suggestedName, String mimeType, Listener listener,
             int notifyId) {
+        saveTempFileTo(ctx, slot, tmp, suggestedName, mimeType,
+                listener, notifyId, "");
+    }
+
+    /** Save into Downloads/MuseLEHA/<account>/<subfolder>/ (1.9.15
+     *  channel batches: one folder per channel). */
+    public static void saveTempFileTo(Context ctx, int slot, File tmp,
+            String suggestedName, String mimeType, Listener listener,
+            int notifyId, String subfolder) {
         final Context app = ctx.getApplicationContext();
         final Store.Account account = Store.loadAccount(app, slot);
         final int id = notifyId > 0 ? notifyId : nextNotifyId(slot);
         POOL.execute(() -> {
             String folder = sanitize(account.displayName(), "Muse " + slot);
+            if (subfolder != null && !subfolder.trim().isEmpty()) {
+                folder = folder + "/" + sanitize(subfolder.trim(),
+                        "Kenh");
+            }
             String expected = FileNames.resolve(null, null,
                     suggestedName, mimeType);
             try {

@@ -40,9 +40,6 @@ test('Desktop menu labels wrap, no ellipsis', () => {
   assert.ok(/\.menu-row\{[^}]*white-space:normal/.test(css));
 });
 
-test('version 1.9.10 / versionCode 37 everywhere', () => {
-  assert.ok(read('version.properties').includes('versionName=1.9.10'));
-  assert.ok(read('version.properties').includes('versionCode=37'));
-  assert.ok(read('android/AndroidManifest.xml').includes('android:versionCode="37"'));
-  assert.strictEqual(JSON.parse(read('package.json')).version, '1.9.10');
+test('desktop version 1.9.15 (root/Android bump is separate)', () => {
+  assert.strictEqual(JSON.parse(read('desktop/package.json')).version, '1.9.15');
 });

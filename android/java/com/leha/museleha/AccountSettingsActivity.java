@@ -164,6 +164,55 @@ public class AccountSettingsActivity extends Activity {
         Store.saveAccount(this, account);
     }
 
+    /** 1.9.14: sandbox edits go to the profile when Theo hồ sơ
+     *  (shared by the profile's inheriting accounts), or to this
+     *  account only when Riêng. Display fields are pre-filled
+     *  with the effective config in buildSandboxSection. */
+    private void saveSandbox(Store.Account account) {
+        if (account.sandboxOverride) {
+            save(account);
+            return;
+        }
+        java.util.List<Profiles.Profile> profiles =
+                Store.loadProfiles(this);
+        for (Profiles.Profile pr : profiles) {
+            if (pr.id.equals(account.profileId)) {
+                pr.sandbox = account.sandboxConfig();
+                pr.proxyPasswordEnc = account.proxyPasswordEnc;
+            }
+        }
+        Store.saveProfiles(this, profiles);
+        // Keep account row (profile/override flags) current too,
+        // without persisting profile values as a private config:
+        // reload stored own fields before saving the account.
+        Store.Account stored = Store.loadAccount(this, account.slot);
+        account.proxyPasswordEnc = stored.proxyPasswordEnc;
+    }
+
+    private void moveToProfileDialog(final Store.Account account) {
+        java.util.List<Profiles.Profile> profiles =
+                Store.loadProfiles(this);
+        String[] names = new String[profiles.size()];
+        int[] icons = new int[profiles.size()];
+        int current = 0;
+        for (int i = 0; i < profiles.size(); i++) {
+            names[i] = profiles.get(i).name;
+            icons[i] = R.drawable.ic_users;
+            if (profiles.get(i).id.equals(account.profileId)) {
+                current = i;
+            }
+        }
+        Ui.choiceSheet(this, R.drawable.ic_users,
+                "Chuyển sang hồ sơ", names, icons, current, which -> {
+                    account.profileId = profiles.get(which).id;
+                    save(account);
+                    rebuild();
+                    Toast.makeText(this, "Đã chuyển sang hồ sơ "
+                            + profiles.get(which).name,
+                            Toast.LENGTH_SHORT).show();
+                });
+    }
+
     private void rebuild() {
         if (content == null) return;
         content.removeAllViews();
@@ -256,6 +305,8 @@ public class AccountSettingsActivity extends Activity {
                         v -> onKeepAliveToggle(account, v)), null));
         content.addView(auto);
 
+        buildSandboxSection(account);
+
         content.addView(Ui.groupTitle(this, R.drawable.ic_calendar, "Lịch"));
         LinearLayout sched = Ui.card(this);
         int jobCount = Jobs.forSlot(this, slot).size();
@@ -290,6 +341,519 @@ public class AccountSettingsActivity extends Activity {
         data.addView(Ui.menuRow(this, R.drawable.ic_restore, "Khôi phục",
                 null, v -> openMain("restore")));
         content.addView(data);
+    }
+
+
+    // ---------- danh tính & sandbox (1.9.12, per account) ----------
+
+    private void buildSandboxSection(final Store.Account account) {
+        // Show the EFFECTIVE config; edits save via saveSandbox
+        // (profile when Theo hồ sơ, account when Riêng).
+        Sandbox.Config cfg = Store.effectiveSandbox(this, account);
+        AccountActivity.applyConfigToAccount(account, cfg);
+        account.proxyPasswordEnc = Store.profileOf(this, account)
+                .proxyPasswordEnc;
+        if (account.sandboxOverride) {
+            account.proxyPasswordEnc = Store.loadAccount(this, slot)
+                    .proxyPasswordEnc;
+        }
+        content.addView(Ui.groupTitle(this, R.drawable.ic_shield,
+                "Danh tính & sandbox"));
+        LinearLayout card = Ui.card(this);
+        card.addView(Ui.row(this, R.drawable.ic_users, "Hồ sơ",
+                Store.profileOf(this, account).name
+                        + " · chạm để chuyển tài khoản sang hồ sơ khác",
+                Ui.valueChevron(this,
+                        Store.profileOf(this, account).name),
+                v -> moveToProfileDialog(account)));
+        card.addView(Ui.divider(this));
+        card.addView(Ui.row(this, R.drawable.ic_shield,
+                "Sandbox riêng cho tài khoản này",
+                account.sandboxOverride
+                        ? "Riêng · không theo hồ sơ"
+                        : "Theo hồ sơ · dùng chung với hồ sơ "
+                                + Store.profileOf(this, account).name,
+                Ui.toggle(this, account.sandboxOverride, v -> {
+                    // Toggling keeps the current effective values:
+                    // Riêng forks them, Theo hồ sơ inherits again.
+                    account.sandboxOverride = v;
+                    save(account);
+                    rebuild();
+                }), null));
+        card.addView(Ui.divider(this));
+        card.addView(Ui.row(this, R.drawable.ic_globe,
+                "Danh tính trình duyệt",
+                Sandbox.uaLabel(account.sandboxUaPreset)
+                        + " · riêng tài khoản này, áp dụng lần tải trang tới",
+                Ui.valueChevron(this,
+                        Sandbox.uaLabel(account.sandboxUaPreset)),
+                v -> uaPresetDialog(account)));
+        card.addView(Ui.divider(this));
+        card.addView(Ui.row(this, R.drawable.ic_window, "Trang máy tính",
+                "UA máy tính + khung nhìn rộng",
+                Ui.toggle(this, account.desktopSite, v -> {
+                    account.desktopSite = v;
+                    saveSandbox(account);
+                    toastSandboxApply();
+                }), null));
+        card.addView(Ui.divider(this));
+        card.addView(Ui.row(this, R.drawable.ic_lock, "Bật proxy",
+                Sandbox.proxySummary(cfg),
+                Ui.toggle(this, account.proxyEnabled, v -> {
+                    if (v) {
+                        Sandbox.Config check = account.sandboxConfig();
+                        check.proxyEnabled = true;
+                        String err = Sandbox.validateProxy(check);
+                        if (err != null) {
+                            Toast.makeText(this, err + " — đặt proxy trước",
+                                    Toast.LENGTH_LONG).show();
+                            rebuild();
+                            return;
+                        }
+                    }
+                    account.proxyEnabled = v;
+                    saveSandbox(account);
+                    rebuild();
+                }), null));
+        card.addView(Ui.divider(this));
+        card.addView(Ui.row(this, R.drawable.ic_settings, "Cấu hình proxy",
+                Sandbox.proxySummary(cfg) + " · mật khẩu mã hoá trên máy",
+                Ui.valueChevron(this, Sandbox.proxyTypeLabel(account.proxyType)),
+                v -> proxyDialog(account)));
+        card.addView(Ui.divider(this));
+        card.addView(Ui.row(this, R.drawable.ic_eye,
+                "Chặn cookie bên thứ ba",
+                "Có thể làm lỗi đăng nhập Google/Facebook nhúng",
+                Ui.toggle(this, account.blockThirdPartyCookies, v -> {
+                    account.blockThirdPartyCookies = v;
+                    saveSandbox(account);
+                }), null));
+        card.addView(Ui.divider(this));
+        card.addView(Ui.row(this, R.drawable.ic_shield,
+                "Do Not Track / GPC",
+                "Gửi tín hiệu DNT + Sec-GPC, trang có thể không tuân theo",
+                Ui.toggle(this, account.doNotTrack, v -> {
+                    account.doNotTrack = v;
+                    saveSandbox(account);
+                }), null));
+        card.addView(Ui.divider(this));
+        card.addView(Ui.row(this, R.drawable.ic_clock, "Múi giờ trang web",
+                "Chỉ đổi phía JavaScript (Intl), IP/vị trí thật không đổi",
+                Ui.valueChevron(this,
+                        Sandbox.timezoneLabel(account.sandboxTimezone)),
+                v -> timezoneDialog(account)));
+        card.addView(Ui.divider(this));
+        long blocked = Store.loadState(this, slot).blockedCount;
+        card.addView(Ui.row(this, R.drawable.ic_shield,
+                "Chặn quảng cáo / theo dõi",
+                "EasyList tích hợp · @@ ngoại lệ · ## ẩn phần tử"
+                        + " · không chặn trang chính/đăng nhập",
+                Ui.toggle(this, account.adBlock, v -> {
+                    account.adBlock = v;
+                    saveSandbox(account);
+                }), null));
+        card.addView(Ui.divider(this));
+        card.addView(Ui.row(this, R.drawable.ic_eye,
+                "Trang không chặn (allowlist)",
+                account.adBlockAllowlist == null
+                        || account.adBlockAllowlist.isEmpty()
+                        ? "Chưa có · ví dụ: example.com, news.vn"
+                        : account.adBlockAllowlist,
+                Ui.valueChevron(this, null),
+                v -> adBlockAllowlistDialog(account)));
+        card.addView(Ui.divider(this));
+        card.addView(Ui.row(this, R.drawable.ic_refresh,
+                "Danh sách chặn bổ sung (URL)",
+                account.adBlockUpdateUrl == null
+                        || account.adBlockUpdateUrl.isEmpty()
+                        ? "Tuỳ chọn · EasyList https, chạm để đặt/cập nhật"
+                        : account.adBlockUpdateUrl,
+                Ui.valueChevron(this, null),
+                v -> adBlockUpdateDialog(account)));
+        card.addView(Ui.divider(this));
+        card.addView(Ui.row(this, R.drawable.ic_list, "Đã chặn",
+                "Cộng dồn cho tài khoản này · chạm để đặt lại",
+                Ui.valueChevron(this, String.valueOf(blocked)),
+                v -> resetBlockedDialog(blocked)));
+        card.addView(Ui.divider(this));
+        card.addView(Ui.row(this, R.drawable.ic_moon, "Trang tối",
+                "Đảo màu trang, ảnh giữ nguyên màu",
+                Ui.toggle(this, account.darkPages, v -> {
+                    account.darkPages = v;
+                    saveSandbox(account);
+                }), null));
+        card.addView(Ui.divider(this));
+        card.addView(Ui.row(this, R.drawable.ic_image, "Tắt ảnh",
+                "Không tải ảnh mạng cho tài khoản này",
+                Ui.toggle(this, account.noImages, v -> {
+                    account.noImages = v;
+                    saveSandbox(account);
+                }), null));
+        card.addView(Ui.divider(this));
+        card.addView(Ui.row(this, R.drawable.ic_copy, "Mở khoá sao chép",
+                "Cho chọn và sao chép chữ trên trang",
+                Ui.toggle(this, account.unlockCopy, v -> {
+                    account.unlockCopy = v;
+                    saveSandbox(account);
+                }), null));
+        content.addView(card);
+
+        // Honest Android limits, stated where the toggles live.
+        TextView note = Ui.secondaryLabel(this,
+                SandboxProxy.statusNote()
+                        + " Mỗi tài khoản đã tách riêng tiến trình + hồ sơ"
+                        + " WebView (cookie/lưu trữ riêng) — đó là ranh giới"
+                        + " sandbox; proxy áp theo tiến trình nên riêng"
+                        + " từng tài khoản."
+                        + " WebView Android không có API tắt WebRTC nên"
+                        + " không có nút tắt WebRTC thật ở đây."
+                        + " Mật khẩu proxy mã hoá bằng khoá trên máy này;"
+                        + " khôi phục sao lưu sang máy khác phải nhập lại.");
+        note.setSingleLine(false);
+        note.setEllipsize(null);
+        note.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP),
+                Ui.dp(this, Ui.SPACING_DP * 2),
+                Ui.dp(this, Ui.PAGE_MARGIN_DP), 0);
+        content.addView(note);
+    }
+
+    private void toastSandboxApply() {
+        Toast.makeText(this,
+                "Đã lưu · áp dụng khi quay lại tài khoản / tải lại trang",
+                Toast.LENGTH_SHORT).show();
+    }
+
+    private void uaPresetDialog(final Store.Account account) {
+        int[] icons = new int[Sandbox.UA_LABELS.length];
+        java.util.Arrays.fill(icons, R.drawable.ic_globe);
+        Ui.choiceSheet(this, R.drawable.ic_globe, "Danh tính trình duyệt",
+                Sandbox.UA_LABELS, icons,
+                Sandbox.normalizeUaPreset(account.sandboxUaPreset),
+                which -> {
+                    account.sandboxUaPreset = which;
+                    saveSandbox(account);
+                    rebuild();
+                    toastSandboxApply();
+                });
+    }
+
+    private void proxyDialog(final Store.Account account) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+
+        box.addView(Ui.fieldLabel(this, "Loại proxy"));
+        RadioGroup typeGroup = new RadioGroup(this);
+        typeGroup.setOrientation(LinearLayout.HORIZONTAL);
+        String currentType = Sandbox.normalizeProxyType(account.proxyType);
+        for (int i = 0; i < Sandbox.PROXY_TYPES.length; i++) {
+            RadioButton rb = new RadioButton(this);
+            rb.setText(Sandbox.PROXY_TYPE_LABELS[i]);
+            rb.setTextColor(Ui.text(this));
+            rb.setTextSize(Ui.ROW_TEXT_SP);
+            rb.setMinimumHeight(Ui.dp(this, Ui.RADIO_TOUCH_MIN_DP));
+            rb.setTypeface(Ui.font(this, false));
+            rb.setId(i + 1);
+            rb.setChecked(Sandbox.PROXY_TYPES[i].equals(currentType));
+            typeGroup.addView(rb);
+        }
+        box.addView(typeGroup);
+
+        box.addView(Ui.fieldLabel(this, "Máy chủ (tên miền hoặc IP)"));
+        final EditText hostInput = new EditText(this);
+        hostInput.setHint("proxy.example.com");
+        hostInput.setText(account.proxyHost == null ? "" : account.proxyHost);
+        hostInput.setSingleLine(true);
+        hostInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_URI);
+        Ui.styleInput(this, hostInput);
+        box.addView(hostInput);
+
+        box.addView(Ui.fieldLabel(this, "Cổng"));
+        final EditText portInput = new EditText(this);
+        portInput.setHint("8080");
+        portInput.setText(account.proxyPort > 0
+                ? String.valueOf(account.proxyPort) : "");
+        portInput.setSingleLine(true);
+        portInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        Ui.styleInput(this, portInput);
+        box.addView(portInput);
+
+        box.addView(Ui.fieldLabel(this, "Tên đăng nhập (nếu có)"));
+        final EditText userInput = new EditText(this);
+        userInput.setHint("Tên đăng nhập proxy");
+        userInput.setText(account.proxyUser == null ? "" : account.proxyUser);
+        userInput.setSingleLine(true);
+        Ui.styleInput(this, userInput);
+        box.addView(userInput);
+
+        box.addView(Ui.fieldLabel(this, "Mật khẩu (nếu có, mã hoá trên máy)"));
+        final EditText passInput = new EditText(this);
+        passInput.setHint("Mật khẩu proxy");
+        passInput.setText(account.proxyPassword == null
+                ? "" : account.proxyPassword);
+        passInput.setSingleLine(true);
+        passInput.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        Ui.styleInput(this, passInput);
+        box.addView(passInput);
+
+        TextView note = Ui.secondaryLabel(this, SandboxProxy.statusNote()
+                + " ProxyController không có API tên/mật khẩu; thông tin"
+                + " đăng nhập chỉ dùng khi proxy hỏi xác thực đúng máy chủ.");
+        note.setSingleLine(false);
+        note.setEllipsize(null);
+        note.setPadding(0, Ui.dp(this, Ui.SPACING_DP * 2), 0, 0);
+        box.addView(note);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
+        final android.app.AlertDialog[] holder =
+                new android.app.AlertDialog[1];
+        holder[0] = Ui.sheet(this, R.drawable.ic_lock,
+                "Cấu hình proxy · " + account.displayName(), null, scroll,
+                java.util.Arrays.asList(
+                        Ui.cancelAction(),
+                        new Ui.Action(R.drawable.ic_check, "Lưu proxy",
+                                true, false, false, () -> {
+                            int typeIndex = typeGroup
+                                    .getCheckedRadioButtonId() - 1;
+                            String type = typeIndex >= 0
+                                    && typeIndex < Sandbox.PROXY_TYPES.length
+                                    ? Sandbox.PROXY_TYPES[typeIndex] : "http";
+                            String host = hostInput.getText().toString().trim();
+                            String portText = portInput.getText().toString().trim();
+                            int port = Sandbox.parsePort(portText);
+                            String user = userInput.getText().toString().trim();
+                            String pass = passInput.getText().toString();
+                            if (!portText.isEmpty() && port == 0) {
+                                Toast.makeText(this,
+                                        "Cổng proxy phải từ 1 đến 65535",
+                                        Toast.LENGTH_LONG).show();
+                                return;
+                            }
+                            String err = Sandbox.validateProxy(
+                                    account.proxyEnabled, type, host, port,
+                                    user, pass);
+                            if (err != null) {
+                                Toast.makeText(this, err,
+                                        Toast.LENGTH_LONG).show();
+                                return;
+                            }
+                            if (!pass.isEmpty()
+                                    && !pass.equals(account.proxyPassword)
+                                    && !SandboxSecrets.canEncrypt()) {
+                                Toast.makeText(this,
+                                        "Máy này không mã hoá được mật khẩu"
+                                                + " nên chưa lưu",
+                                        Toast.LENGTH_LONG).show();
+                                return;
+                            }
+                            account.proxyType = type;
+                            account.proxyHost = host;
+                            account.proxyPort = port;
+                            account.proxyUser = user;
+                            if (!pass.equals(account.proxyPassword)) {
+                                account.proxyPassword = pass;
+                                account.proxyPasswordEnc = "";
+                            }
+                            saveSandbox(account);
+                            if (holder[0] != null) holder[0].dismiss();
+                            rebuild();
+                            toastSandboxApply();
+                        })));
+    }
+
+    private void timezoneDialog(final Store.Account account) {
+        String[] labels = new String[Sandbox.TIMEZONE_CHOICES.length + 1];
+        int[] icons = new int[labels.length];
+        int selected = -1;
+        for (int i = 0; i < Sandbox.TIMEZONE_CHOICES.length; i++) {
+            String tz = Sandbox.TIMEZONE_CHOICES[i];
+            labels[i] = tz.isEmpty() ? "Theo máy (tắt)" : tz;
+            icons[i] = R.drawable.ic_clock;
+            if (tz.equals(account.sandboxTimezone == null
+                    ? "" : account.sandboxTimezone)) {
+                selected = i;
+            }
+        }
+        labels[labels.length - 1] = "Tuỳ chỉnh…";
+        icons[icons.length - 1] = R.drawable.ic_edit;
+        Ui.choiceSheet(this, R.drawable.ic_clock, "Múi giờ trang web",
+                labels, icons, selected, which -> {
+                    if (which == labels.length - 1) {
+                        customTimezoneDialog(account);
+                        return;
+                    }
+                    account.sandboxTimezone = Sandbox.TIMEZONE_CHOICES[which];
+                    saveSandbox(account);
+                    rebuild();
+                    toastSandboxApply();
+                });
+    }
+
+    private void customTimezoneDialog(final Store.Account account) {
+        final EditText input = new EditText(this);
+        input.setHint("Ví dụ: Asia/Ho_Chi_Minh");
+        input.setText(account.sandboxTimezone == null
+                ? "" : account.sandboxTimezone);
+        input.setSingleLine(true);
+        Ui.styleInput(this, input);
+        Ui.sheet(this, R.drawable.ic_clock, "Múi giờ tuỳ chỉnh", null,
+                dialogBox(Ui.fieldLabel(this, "Tên múi giờ IANA"), input),
+                java.util.Arrays.asList(
+                        Ui.cancelAction(),
+                        Ui.primary(R.drawable.ic_check, "Lưu múi giờ", () -> {
+                            String tz = input.getText().toString().trim();
+                            if (tz.isEmpty() || !Sandbox.isValidTimezone(tz)) {
+                                Toast.makeText(this,
+                                        "Múi giờ không hợp lệ (dạng"
+                                                + " Asia/Ho_Chi_Minh)",
+                                        Toast.LENGTH_LONG).show();
+                                return;
+                            }
+                            account.sandboxTimezone = tz;
+                            saveSandbox(account);
+                            rebuild();
+                            toastSandboxApply();
+                        })));
+    }
+
+    private void adBlockAllowlistDialog(final Store.Account account) {
+        final EditText input = new EditText(this);
+        input.setHint("example.com, news.vn");
+        input.setText(account.adBlockAllowlist == null ? ""
+                : account.adBlockAllowlist);
+        input.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_URI);
+        Ui.styleInput(this, input);
+        TextView note = Ui.secondaryLabel(this,
+                "Trên các trang này chặn quảng cáo tắt hẳn. "
+                        + "Trang chính (first-party) luôn được miễn "
+                        + "trừ để không vỡ đăng nhập.");
+        note.setSingleLine(false);
+        note.setEllipsize(null);
+        Ui.sheet(this, R.drawable.ic_eye, "Trang không chặn", null,
+                dialogBox(note, input), java.util.Arrays.asList(
+                        Ui.cancelAction(),
+                        Ui.primary(R.drawable.ic_check, "Lưu", () -> {
+                            account.adBlockAllowlist =
+                                    input.getText().toString().trim();
+                            saveSandbox(account);
+                            rebuild();
+                            toastSandboxApply();
+                        })));
+    }
+
+    private void adBlockUpdateDialog(final Store.Account account) {
+        final EditText input = new EditText(this);
+        input.setHint("https://…/easylist.txt");
+        input.setText(account.adBlockUpdateUrl == null ? ""
+                : account.adBlockUpdateUrl);
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_URI);
+        Ui.styleInput(this, input);
+        TextView note = Ui.secondaryLabel(this,
+                "Chỉ tải khi bạn bấm Cập nhật (không chạy nền). "
+                        + "Danh sách EasyList-style: ||miền^, @@ngoại "
+                        + "lệ, ##ẩn phần tử. Tối đa 8 MB.");
+        note.setSingleLine(false);
+        note.setEllipsize(null);
+        final android.app.AlertDialog[] holder =
+                new android.app.AlertDialog[1];
+        holder[0] = Ui.sheet(this, R.drawable.ic_refresh,
+                "Danh sách chặn bổ sung", null,
+                dialogBox(note, input), java.util.Arrays.asList(
+                        Ui.cancelAction(),
+                        new Ui.Action(R.drawable.ic_trash,
+                                "Xoá danh sách đã tải", false, true,
+                                false, () -> {
+                            Store.saveAdBlockRules(this, "");
+                            holder[0].dismiss();
+                            Toast.makeText(this,
+                                    "Đã xoá danh sách bổ sung",
+                                    Toast.LENGTH_SHORT).show();
+                        }),
+                        Ui.primary(R.drawable.ic_download,
+                                "Lưu + cập nhật ngay", () -> {
+                            String url = input.getText().toString()
+                                    .trim();
+                            if (!url.isEmpty()
+                                    && !AdBlock.validUpdateUrl(url)) {
+                                Toast.makeText(this,
+                                        "URL phải là https hợp lệ",
+                                        Toast.LENGTH_LONG).show();
+                                return;
+                            }
+                            account.adBlockUpdateUrl = url;
+                            saveSandbox(account);
+                            holder[0].dismiss();
+                            if (!url.isEmpty()) fetchAdBlockList(url);
+                            rebuild();
+                        })));
+    }
+
+    /** One-shot fetch on user tap only; never background. */
+    private void fetchAdBlockList(String url) {
+        Toast.makeText(this, "Đang tải danh sách chặn…",
+                Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            String msg;
+            try {
+                java.net.HttpURLConnection c =
+                        (java.net.HttpURLConnection) new java.net.URL(
+                                url).openConnection();
+                c.setConnectTimeout(20000);
+                c.setReadTimeout(30000);
+                c.setInstanceFollowRedirects(true);
+                int status = c.getResponseCode();
+                if (status >= 400) {
+                    throw new Exception("HTTP " + status);
+                }
+                java.io.ByteArrayOutputStream bos =
+                        new java.io.ByteArrayOutputStream();
+                try (java.io.InputStream in = c.getInputStream()) {
+                    byte[] buf = new byte[64 * 1024];
+                    int r;
+                    while ((r = in.read(buf)) >= 0) {
+                        if (r == 0) continue;
+                        bos.write(buf, 0, r);
+                        if (bos.size() > 8 * 1024 * 1024) {
+                            throw new Exception(
+                                    "Danh sách quá 8 MB");
+                        }
+                    }
+                }
+                String text = new String(bos.toByteArray(),
+                        java.nio.charset.StandardCharsets.UTF_8);
+                AdBlock.Rules rules = AdBlock.parse(text);
+                if (!Store.saveAdBlockRules(this, text)) {
+                    throw new Exception("Không lưu được danh sách");
+                }
+                msg = "Đã cập nhật danh sách: "
+                        + rules.networkCount() + " luật mạng, "
+                        + rules.cosmeticCount() + " luật ẩn, "
+                        + rules.skipped + " dòng bỏ qua";
+            } catch (Exception e) {
+                msg = "Chưa cập nhật được danh sách: "
+                        + e.getMessage();
+            }
+            final String m = msg;
+            runOnUiThread(() -> Toast.makeText(this, m,
+                    Toast.LENGTH_LONG).show());
+        }, "museleha-adblock-update").start();
+    }
+
+    private void resetBlockedDialog(long blocked) {
+        Ui.sheet(this, R.drawable.ic_list, "Đã chặn " + blocked + " yêu cầu",
+                "Đặt lại bộ đếm chặn quảng cáo/theo dõi của tài khoản này?",
+                null, java.util.Arrays.asList(
+                        Ui.cancelAction(),
+                        Ui.primary(R.drawable.ic_refresh, "Đặt lại bộ đếm",
+                                () -> {
+                                    Store.resetBlocked(this, slot);
+                                    rebuild();
+                                })));
     }
 
     /** Backup/restore run in MainActivity (main process). */
@@ -481,6 +1045,30 @@ public class AccountSettingsActivity extends Activity {
                                 target.approveMode = source.approveMode;
                                 target.silentApprove = source.silentApprove;
                                 target.keepAlive = source.keepAlive;
+                                // Sandbox identity/privacy copies too,
+                                // but never the proxy password.
+                                target.sandboxUaPreset = source.sandboxUaPreset;
+                                target.desktopSite = source.desktopSite;
+                                target.proxyEnabled = source.proxyEnabled;
+                                target.proxyType = source.proxyType;
+                                target.proxyHost = source.proxyHost;
+                                target.proxyPort = source.proxyPort;
+                                target.proxyUser = source.proxyUser;
+                                target.proxyPassword = "";
+                                target.proxyPasswordEnc = "";
+                                target.blockThirdPartyCookies =
+                                        source.blockThirdPartyCookies;
+                                target.doNotTrack = source.doNotTrack;
+                                target.sandboxTimezone = source.sandboxTimezone;
+                                target.adBlock = source.adBlock;
+                                target.adBlockAllowlist =
+                                        source.adBlockAllowlist;
+                                target.adBlockUpdateUrl =
+                                        source.adBlockUpdateUrl;
+                                target.darkPages = source.darkPages;
+                                target.noImages = source.noImages;
+                                target.unlockCopy = source.unlockCopy;
+                                target.sandboxOverride = true;
                                 save(target);
                                 if (target.keepAlive) {
                                     Scheduler.startKeepAlive(this, target.slot);

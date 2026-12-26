@@ -680,24 +680,18 @@ public final class Ui {
         return v;
     }
 
-    /** Leading icon in a soft rounded tile, as used by menu/settings rows. */
-    private static final int[][] TILE_PALETTE_LIGHT = {
-            {0xFF0E7C86, 0xFFE1F2F3}, {0xFF5B5BD6, 0xFFE9E9FB},
-            {0xFF1E8E4F, 0xFFE2F4E9}, {0xFFB26A00, 0xFFFFF1DC},
-            {0xFFC2185B, 0xFFFCE4EC}, {0xFF1565C0, 0xFFE3F0FB}};
-    private static final int[][] TILE_PALETTE_DARK = {
-            {0xFF2BB3BE, 0xFF15323A}, {0xFF9D9DF2, 0xFF26264A},
-            {0xFF69D58C, 0xFF173325}, {0xFFFFC46B, 0xFF3A2E14},
-            {0xFFF48FB1, 0xFF3A1E2A}, {0xFF82B4E8, 0xFF1B2E45}};
-
+    /**
+     * Leading icon tile (1.9.15 serious professional menu):
+     * neutral surface, monochrome line glyph, ONE accent colour
+     * in the whole menu/settings system. No rotating colourful
+     * tiles. Danger rows keep the danger tint only.
+     */
     public static android.widget.FrameLayout iconTile(Context ctx, int resId,
                                                       int tint, int bgColor) {
-        // Master UI: soft coloured tile, colour rotates by icon so lists
-        // scan by colour; explicit danger tint keeps its own colours.
-        if (tint == accent(ctx) && bgColor == accentSoft(ctx) && resId != 0) {
-            int[][] pal = night(ctx) ? TILE_PALETTE_DARK : TILE_PALETTE_LIGHT;
-            int[] pair = pal[Math.abs(resId) % pal.length];
-            tint = pair[0]; bgColor = pair[1];
+        boolean dangerTile = tint == danger(ctx);
+        if (!dangerTile) {
+            tint = muted(ctx);
+            bgColor = surfaceMuted(ctx);
         }
         android.widget.FrameLayout tile = new android.widget.FrameLayout(ctx);
         int tileDp = ICON_BOX_DP;
@@ -797,11 +791,11 @@ public final class Ui {
         box.setOrientation(LinearLayout.HORIZONTAL);
         box.setGravity(Gravity.CENTER_VERTICAL);
         if (value != null && !value.isEmpty()) {
-            TextView v = label(ctx, value, FIELD_LABEL_SP, accent(ctx), true);
+            TextView v = label(ctx, value, FIELD_LABEL_SP, text(ctx), true);
             v.setSingleLine(true);
             v.setMaxWidth(dp(ctx, 130));
             v.setPadding(dp(ctx, 12), dp(ctx, SPACING_DP), dp(ctx, 12), dp(ctx, SPACING_DP));
-            v.setBackground(rounded(accentSoft(ctx), dp(ctx, RADIUS_PILL)));
+            v.setBackground(rounded(surfaceMuted(ctx), dp(ctx, RADIUS_PILL)));
             box.addView(v);
         }
         android.widget.FrameLayout chip = new android.widget.FrameLayout(ctx);

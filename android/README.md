@@ -1,4 +1,4 @@
-# MuseLEHA 1.9.10 — mã nguồn (Android, chuyên Muse)
+# MuseLEHA 1.9.15 — mã nguồn (Android, chuyên Muse)
 
 Master UI: chỉ một hàng tab tài khoản trên cùng (avatar logo Muse +
 tên từng Muse **Inter Bold**, nhãn % token còn lại tự đọc nền theo
@@ -34,13 +34,17 @@ giờ kèm file, sao lưu/khôi phục giữ phiên đăng nhập (mật khẩu 
 AES-256-GCM MLEHA1), sao lưu tự động, khoá PIN/vân tay, nhân bản cấu
 hình, cửa sổ riêng/PiP.
 
-## Build (không Gradle, không thư viện ngoài)
+## Build (không Gradle; hai jar AndroidX vendor trong `vendor/`)
 JDK 17 tại `~/jdk`, Android SDK `~/Android/Sdk` (build-tools 35.0.0,
-platform android-34): `cd src && ./build.sh`. Keystore CN=Le Ha ở
+platform android-34): `cd android && ./build.sh`. Từ 1.9.14 build
+đóng gói androidx.webkit 1.12.1 + annotation-jvm 1.8.1 từ
+`vendor/` (Apache-2.0, hash kiểm trong build.sh, xem
+`vendor/PROVENANCE.md`) để proxy Android áp thật theo từng tiến
+trình tài khoản (ProxyController) + script danh tính document-start. Keystore CN=Le Ha ở
 `../signing/` không bao giờ vào source zip. APK ở
-`../delivery/MuseLEHA-1.9.10.apk`.
+`../delivery/MuseLEHA-1.9.15.apk`.
 
-Package `com.leha.museleha`, versionName 1.9.10, versionCode 37,
+Package `com.leha.museleha`, versionName 1.9.15, versionCode 42,
 minSdk 26, targetSdk 34. by Le Ha
 
 **Xoá tài khoản**: nhấn giữ tab tài khoản hoặc Menu Tài khoản > Quản lý

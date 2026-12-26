@@ -34,7 +34,8 @@ function normalizeAutoApproveSilent(value) {
 
 /**
  * Decide one candidate button.
- * input: { label, context, mode, silent, hasDialog }
+ * input: { label, context, mode, silent, hasDialog,
+ *          buttonCount, hasFormControls }
  * returns { action: 'click'|'skip-payment'|'ignore', hide, payment }
  *   hide=true only for a silent, non-payment dialog approval.
  */
@@ -85,6 +86,17 @@ function approveDecision(input) {
   var weak = !strong && matches(WEAK);
   if (!strong && !weak) return ignore;
   var hasDialog = !!(input && input.hasDialog);
+  // 1.9.13 bug fix: general dialogs (Muse Settings) are also
+  // role=dialog with Allow/Confirm buttons and must never be
+  // treated as approval prompts. Real tool/permission prompts
+  // are small: few buttons, no form controls/settings nav.
+  var buttonCount = (input && input.buttonCount) || 0;
+  if (buttonCount > 5) return ignore;
+  if (input && input.hasFormControls) return ignore;
+  if (buttonCount > 3
+      && /(cài đặt|settings|preferences|tùy chọn)/.test(ctx)) {
+    return ignore;
+  }
   // Weak labels (OK/Continue/…) only count inside a real dialog,
   // and a bare strong label outside a dialog needs approval-ish
   // context so ordinary chat content is never auto-clicked.

@@ -17,11 +17,16 @@ PKG="$SRC_DIR/java/com/leha/museleha"
 TEST="$SRC_DIR/test/com/leha/museleha"
 "$JAVAC" -encoding UTF-8 -d "$OUT" \
   "$PKG/FileNames.java" "$PKG/TeamEngine.java" \
-  "$PKG/VaultLogic.java" "$PKG/DeleteLogic.java" \
+  "$PKG/VaultLogic.java" "$PKG/DeleteLogic.java" "$PKG/Sandbox.java" \
+  "$PKG/Profiles.java" "$PKG/TabState.java" \
+  "$PKG/Crypto.java" "$PKG/AdBlock.java" "$PKG/PinLock.java" \
+  "$PKG/WireGuard.java" "$PKG/MediaSniff.java" \
+  "$PKG/PageEditor.java" "$PKG/Perf.java" \
   "$TEST/FileNamesTest.java" "$TEST/DownloadUrlTest.java" \
   "$TEST/TeamEngineTest.java" "$TEST/VaultLogicTest.java" \
-  "$TEST/DeleteLogicTest.java"
-for t in FileNamesTest DownloadUrlTest TeamEngineTest VaultLogicTest DeleteLogicTest; do
+  "$TEST/DeleteLogicTest.java" "$TEST/SandboxTest.java" \
+  "$TEST/ProfilesTabsTest.java" "$TEST/Feature1915Test.java" "$TEST/PerfTest.java"
+for t in FileNamesTest DownloadUrlTest TeamEngineTest VaultLogicTest DeleteLogicTest SandboxTest ProfilesTabsTest Feature1915Test PerfTest; do
   echo "== $t =="
   "$JAVA" -cp "$OUT" "com.leha.museleha.$t"
 done

@@ -93,6 +93,16 @@ public final class AutoEngine {
          * it while a fetch it started is in flight, so a page cannot
          * spoof the badge at arbitrary times.
          */
+        /** 1.9.15 page editor screenshot (local only). */
+        private Runnable editorShotUi;
+        public void setEditorShotUi(Runnable r) { editorShotUi = r; }
+
+        @JavascriptInterface
+        public void editorScreenshot() {
+            Runnable r = editorShotUi;
+            if (r != null) main.post(r);
+        }
+
         @JavascriptInterface
         public void tokenPercent(final int pct) {
             if (pct < 0 || pct > 100) return;
@@ -276,8 +286,24 @@ public final class AutoEngine {
             });
         }
 
+        private String lastApproveSnippet;
+        private long lastApproveAt;
+
         @JavascriptInterface
         public void approveLog(String promptText) {
+            // Dedupe identical approve callbacks (retry/recreated
+            // dialog) so log + chip never spam (1.9.13).
+            String dedupeKey = promptText == null ? ""
+                    : promptText.trim();
+            long nowMs = System.currentTimeMillis();
+            synchronized (this) {
+                if (dedupeKey.equals(lastApproveSnippet)
+                        && nowMs - lastApproveAt < 30000) {
+                    return;
+                }
+                lastApproveSnippet = dedupeKey;
+                lastApproveAt = nowMs;
+            }
             Store.Account account = Store.loadAccount(ctx, slot);
             String snippet = snippet(promptText);
             if (!ApprovePolicy.mayAutoApprove(account.approveMode,
@@ -580,6 +606,21 @@ public final class AutoEngine {
                 + "    &&rootText.length<4000&&hasDenySibling(root)&&CTX.test(text));"
                 + "  if(!inPrompt)return false;"
                 + "  if(weak&&!isDialogEl(root)&&!hasDenySibling(root))return false;"
+                // 1.9.13 bug fix: a general dialog (Muse Settings)
+                // is also role=dialog and contains Cho phép/Xác
+                // nhận buttons; it must never be treated as an
+                // approval prompt, hidden, or clicked. Real tool/
+                // permission prompts are small: few buttons, no
+                // form controls, no settings navigation.
+                + "  var btnCount=buttonsIn(root).length;"
+                + "  if(btnCount>5)return false;"
+                + "  if(root.querySelector&&root.querySelector("
+                + "'select,textarea,[role=\"switch\"],[role=\"tab\"],"
+                + "[role=\"tablist\"],input:not([type=\"checkbox\"])"
+                + ":not([type=\"button\"]):not([type=\"submit\"])'))"
+                + "return false;"
+                + "  if(btnCount>3&&/(cài đặt|settings|preferences|tùy chọn)/"
+                + ".test(text))return false;"
                 + "  var key=hash(label+'|'+text);"
                 + "  var st=S.seenPrompt[key];"
                 + "  var now=Date.now();"
@@ -600,7 +641,9 @@ public final class AutoEngine {
                 + "    tries:(st?st.tries:0)+1,last:now,done:false,hidden:hidden};"
                 + "  try{btn.click();}catch(e){"
                 + "    restoreShell(hidden);S.seenPrompt[key].hidden=[];return false;}"
-                + "  try{MuseLEHA.approveLog(text);}catch(e){}"
+                // Log/toast once per prompt, not per retry click.
+                + "  if(!st||!st.tries){try{MuseLEHA.approveLog(text);}"
+                + "catch(e){}}"
                 + "  (function(b,rt,k,hd){setTimeout(function(){"
                 + "    var entry=S.seenPrompt[k];"
                 + "    if(gone(b,rt)){if(entry){entry.done=true;entry.hidden=[];}}"

@@ -21,24 +21,22 @@ test('1.9.7 UI: two token badges from the core interface contract', () => {
   assert.ok(renderer.includes('a.tokenWeeklyPercent != null'));
   assert.ok(renderer.includes(': a.tokenPercent'));
   // Weekly badge coloured by remaining level; additional fixed purple/blue.
-  assert.ok(renderer.includes('token-pill weekly ${TokenUsage.level(weekly)}'));
+  assert.ok(renderer.includes('token-pill weekly ${TokenUsage.level(b.percent)}'));
   assert.ok(renderer.includes('token-pill additional'));
   assert.ok(css.includes('.token-pill.weekly.high'));
   assert.ok(css.includes('.token-pill.weekly.mid'));
   assert.ok(css.includes('.token-pill.weekly.low'));
   assert.ok(css.includes('--token-additional:#7c3aed'));
   assert.ok(css.includes('--token-additional-2:#2563eb'));
-  // Both slots ALWAYS shown; unknown supplementary = "--" placeholder.
-  assert.ok(renderer.includes('const weekLabel = weekly >= 0'));
-  assert.ok(renderer.includes('const addLabel = additional >= 0'));
-  assert.ok(renderer.includes("unlimited ? '∞' : '--'"));
-  assert.ok(renderer.includes('if (!Number.isFinite(n) || n < 0) return -1;'));
-  // Unknown weekly shows -- only when never read; unlimited shows infinity.
-  assert.ok(renderer.includes("const addLabel = additional >= 0"));
-  assert.ok(renderer.includes("'Token bổ sung --'"));
+  // 1.9.11 badge rule: supplementary only when it exists;
+  // no "--" placeholder (supersedes always-two-slots).
+  assert.ok(renderer.includes('AccountState.badges(a)'));
+  assert.ok(renderer.includes('hasAdditionalToken(a)'));
+  assert.ok(!renderer.includes("'Token bổ sung --'"));
+  assert.ok(!renderer.includes("unlimited ? '∞' : '--'"));
   assert.ok(renderer.indexOf('token-pill additional') < renderer.indexOf('token-pill weekly'), 'additional badge first');
-  assert.ok(renderer.includes("weekly >= 0 ? weekly + '%' : '--'"));
-  assert.ok(renderer.includes("'∞'"));
+  assert.ok(!renderer.includes("weekly >= 0 ? weekly + '%' : '--'"));
+  assert.ok(read('app/account-state.js').includes("'∞'"));
   // Tooltips.
   assert.ok(renderer.includes("'Hạn mức tuần còn ' + pct + '%'"));
   assert.ok(renderer.includes("'Token bổ sung còn ' + pct + '%'"));
@@ -59,7 +57,7 @@ test('1.9.7 UI: silent downloads, no in-app download toast', () => {
   assert.ok(!renderer.includes("toast('Đang tải:"));
   assert.ok(!renderer.includes("toast('Đã tải:"));
   assert.ok(!renderer.includes("toast('Tải file ' + ev.state"));
-  assert.ok(renderer.includes('Silent downloads (1.9.10)'));
+  assert.ok(renderer.includes('Silent downloads (1.9.11)'));
 });
 
 test('1.9.7 UI: About screen text and external buttons', () => {
@@ -73,7 +71,7 @@ test('1.9.7 UI: About screen text and external buttons', () => {
     'Đội Muse phối hợp giao việc và kiểm chéo',
     'Tự duyệt, tự tải file và lịch gửi việc theo từng tài khoản',
   ]) assert.ok(renderer.includes(feature), feature);
-  for (const row of ['Phiên bản', '1.9.10', 'Ngày phát hành', '26/12/2026',
+  for (const row of ['Phiên bản', '1.9.15', 'Ngày phát hành', '27/12/2026',
     'Phát triển bởi', 'Le Ha', 'Copyright', '© 2026 Le Ha',
     'Apache License 2.0', 'GitHub', 'Kiểm tra cập nhật']) {
     assert.ok(renderer.includes(row), row);

@@ -63,7 +63,12 @@ public final class Backup {
             // meta.json
             JSONObject meta = new JSONObject();
             meta.put("app", "MuseLEHA");
-            meta.put("version", "1.9.10");
+            meta.put("version", "1.9.15");
+            meta.put("containsSessions", true);
+            meta.put("warning", "Tệp chứa phiên đăng nhập "
+                    + "(cookie/token) của mọi tài khoản — ai có tệp "
+                    + "+ mật khẩu đều vào được tài khoản mà không "
+                    + "cần đăng nhập lại. Giữ tệp như giữ mật khẩu.");
             meta.put("createdAt", System.currentTimeMillis());
             List<Store.Account> accounts = Store.loadAccounts(ctx);
             int used = 0;
@@ -72,6 +77,7 @@ public final class Backup {
             putBytes(zos, "meta.json", meta.toString().getBytes(StandardCharsets.UTF_8));
 
             putFileIfExists(zos, new File(filesDir, "accounts.json"), "accounts.json");
+            putSanitizedProfiles(zos, new File(filesDir, "profiles.json"));
             putSanitizedSettings(zos, new File(filesDir, "settings.json"));
             File avatarFiles = new File(filesDir, "avatars");
             if (avatarFiles.isDirectory()) {
@@ -79,6 +85,10 @@ public final class Backup {
             }
             putFileIfExists(zos, new File(filesDir, "jobs.json"), "jobs.json");
             putFileIfExists(zos, new File(filesDir, "team.json"), "team.json");
+            putFileIfExists(zos, new File(filesDir, "adblock-rules.txt"),
+                    "adblock-rules.txt");
+            putFileIfExists(zos, new File(filesDir, "media-downloaded.txt"),
+                    "media-downloaded.txt");
             File jobFiles = new File(filesDir, "jobs");
             if (jobFiles.isDirectory()) {
                 zipDir(zos, jobFiles, "jobs");
@@ -105,15 +115,39 @@ public final class Backup {
             throws IOException {
         if (!f.isFile()) return;
         JSONObject o = Store.readJson(f);
-        if (o == null) {
-            putFileIfExists(zos, f, "settings.json");
-            return;
-        }
+        if (o == null) return; // unparseable: never risk secrets
         o.remove("pinHash");
+        o.remove("pinRecord");
         o.remove("pinSalt");
         o.remove("lockEnabled");
         o.remove("internalNavAt");
+        // KeyStore-encrypted auto-backup passphrase: device-bound,
+        // useless (and sensitive) in a backup.
+        o.remove("autoBackupPassEnc");
         putBytes(zos, "settings.json", o.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Profiles without lock/WireGuard secrets: PIN hash and the
+     *  KeyStore-encrypted WireGuard conf never leave the device
+     *  (re-set PIN / re-import .conf after restore). */
+    private static void putSanitizedProfiles(ZipOutputStream zos, File f)
+            throws IOException {
+        if (!f.isFile()) return;
+        JSONObject o = Store.readJson(f);
+        if (o == null) return; // unparseable: never risk secrets
+        JSONArray arr = o.optJSONArray("profiles");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject pr = arr.optJSONObject(i);
+                if (pr == null) continue;
+                pr.remove("pinRecord");
+                pr.remove("pinFailures");
+                pr.remove("pinLockedUntilMs");
+                pr.remove("wireguardEnc");
+            }
+        }
+        putBytes(zos, "profiles.json",
+                o.toString().getBytes(StandardCharsets.UTF_8));
     }
 
     private static void putFileIfExists(ZipOutputStream zos, File f, String entry) throws IOException {
@@ -176,6 +210,9 @@ public final class Backup {
         if (name.equals("meta.json") || name.equals("accounts.json")
                 || name.equals("settings.json") || name.equals("jobs.json")
                 || name.equals("library.json") || name.equals("team.json")
+                || name.equals("profiles.json")
+                || name.equals("adblock-rules.txt")
+                || name.equals("media-downloaded.txt")
                 || name.equals("tabs.json")) return true;
         if (name.startsWith("jobs/") && name.length() > 5) return true;
         if (name.startsWith("library/") && name.length() > 8) return true;
@@ -282,6 +319,7 @@ public final class Backup {
             new File(filesDir, Store.suffix(slot) + "-state.json").delete();
         }
         new File(filesDir, "accounts.json").delete();
+        new File(filesDir, "profiles.json").delete();
         new File(filesDir, "settings.json").delete();
         new File(filesDir, "jobs.json").delete();
         deleteRecursively(new File(filesDir, "jobs"));
@@ -291,10 +329,15 @@ public final class Backup {
         new File(filesDir, "open-order.json").delete();
         // Copy validated data in.
         copyIfExists(new File(extractedDir, "accounts.json"), new File(filesDir, "accounts.json"));
+        copyIfExists(new File(extractedDir, "profiles.json"), new File(filesDir, "profiles.json"));
         copyIfExists(new File(extractedDir, "settings.json"), new File(filesDir, "settings.json"));
         copyIfExists(new File(extractedDir, "jobs.json"), new File(filesDir, "jobs.json"));
         // Legacy library.json/library in old backups: allowed, ignored (1.8.16).
         copyIfExists(new File(extractedDir, "team.json"), new File(filesDir, "team.json"));
+        copyIfExists(new File(extractedDir, "adblock-rules.txt"),
+                new File(filesDir, "adblock-rules.txt"));
+        copyIfExists(new File(extractedDir, "media-downloaded.txt"),
+                new File(filesDir, "media-downloaded.txt"));
         File srcJobFiles = new File(extractedDir, "jobs");
         if (srcJobFiles.isDirectory()) {
             copyDir(srcJobFiles, new File(filesDir, "jobs"));

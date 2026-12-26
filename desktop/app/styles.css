@@ -1271,3 +1271,92 @@ body.panel-pinned #app{grid-template-columns:188px minmax(0,1fr) auto!important}
 .about-actions .btn{flex:1;min-height:var(--touch-min);padding:0 var(--sp-3);
   font-size:var(--fs-13)}
 .about-actions .btn-compact{flex:0 0 auto}
+
+/* 1.9.11 hibernate-visible: everything grayscale */
+.acc-item.sleeping-gray{filter:grayscale(1);opacity:.75}
+.acc-item.sleeping-gray .acc-label{color:#9aa0a6}
+.sleep-label{font-size:9px;font-weight:700;color:#9aa0a6}
+.token-pill.gray{background:#9aa0a6!important;color:#fff}
+
+/* 1.9.12 Danh tính & sandbox (per-account, compact readable) */
+.sb-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:8px 14px 12px}
+.sb-field{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted);font-weight:600;min-width:0}
+.sb-field.wide{grid-column:1/-1}
+.sb-field input,.sb-field select{width:100%;box-sizing:border-box;background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:9px;padding:8px 10px;font-size:13px;font-family:inherit;outline:none;min-width:0}
+.sb-field input:focus,.sb-field select:focus{border-color:var(--accent)}
+.sb-tools{display:flex;flex-wrap:wrap;gap:7px;padding:8px 14px 12px}
+.sb-tools .btn{padding:7px 12px;font-size:13px}
+.sb-blocked{font-weight:700;color:var(--text)}
+@media (max-width:560px){.sb-grid{grid-template-columns:1fr}}
+
+/* 1.9.14 Hồ sơ group header in the account strip: compact,
+   readable, never ellipsizes account names below it. */
+.profile-group-head{font-size:11px;font-weight:600;letter-spacing:.02em;
+  color:var(--muted,#6b7280);padding:8px 10px 2px;text-transform:none;
+  white-space:normal;overflow-wrap:anywhere}
+
+/* 1.9.15 serious professional menu/settings: neutral surfaces,
+   monochrome line icons, ONE accent (primary/active only). */
+.menu-row .ic,.row-item .ic{color:var(--muted)}
+.menu-row:hover .ic,.menu-row.active .ic{color:var(--accent)}
+.group,.modal{background:var(--panel)}
+.menu-row .sub,.row-item .sub{white-space:normal;overflow:visible;text-overflow:clip}
+
+/* 1.9.15 serious professional shell: neutral monochrome
+   surfaces everywhere, ONE accent (teal) for primary/active
+   only, thin monochrome line icons, no colourful tiles.
+   Danger stays red (safety signal), token levels stay as
+   small status pills only. */
+:root,html[data-theme-name="mono"],html[data-theme-name="warm"],
+html[data-theme-name="midnight"]{
+  --bg:#f4f4f5;--panel:#ffffff;--panel2:#ececee;--line:#dedee2;
+  --text:#18181b;--muted:#63636b;--accent:#0e7c86;
+  --accent2:#0b6a73;--ring:#ffffff;
+}
+html[data-theme="dark"],html[data-theme-name="mono"][data-theme="dark"],
+html[data-theme-name="warm"][data-theme="dark"],
+html[data-theme-name="midnight"][data-theme="dark"]{
+  --bg:#101012;--panel:#1a1a1d;--panel2:#26262b;--line:#33333a;
+  --text:#f4f4f5;--muted:#a1a1aa;--accent:#2dd4e0;
+  --accent2:#14b8c4;--ring:#1a1a1d;
+}
+html[data-theme="dark"] .btn.primary{color:#0b2b2e}
+.menu-row .ic,.row-item .ic,#ctx-menu .ic,.lib-card-head .ic{
+  color:var(--muted);stroke-width:1.7}
+.menu-row:hover .ic,.menu-row.active .ic,.row-item:hover .ic{
+  color:var(--accent)}
+.group,.modal,#panel,#ctx-menu{background:var(--panel)}
+.menu-row.menu-compact{min-height:40px;padding:6px 12px}
+.menu-row.menu-compact .menu-label,.menu-row .menu-label,
+.row-item .grow{white-space:normal;overflow:visible;
+  text-overflow:clip;line-height:1.3;
+  display:-webkit-box;-webkit-line-clamp:2;
+  -webkit-box-orient:vertical}
+.menu-row.menu-compact .sub-inline{white-space:normal;
+  overflow:visible;text-overflow:clip;text-align:right;
+  display:-webkit-box;-webkit-line-clamp:2;
+  -webkit-box-orient:vertical}
+.avatar{box-shadow:0 0 0 1.5px var(--ring),
+  0 0 0 3px var(--line)}
+.acc-item.active .avatar{box-shadow:0 0 0 1.5px var(--ring),
+  0 0 0 3.5px var(--accent)}
+.colors button{filter:grayscale(1);opacity:.55}
+.colors button.on{filter:none;opacity:1;
+  outline:2px solid var(--accent)}
+/* Logo: image already carries safe padding; extra CSS padding
+   shrank the LeHa wordmark unreadably at small sizes. */
+.logo-mark{padding:3%!important;object-fit:contain!important}
+.avatar .logo-mark{padding:4%!important}
+#app-rail .brand-mark{width:34px;height:34px;flex-basis:34px}
+#empty .empty-mark{width:92px;height:92px}
+/* 1.9.15 tabs: pinned / group / incognito */
+.tab.pinned{border-top:2px solid var(--accent)}
+.tab .tab-pin{display:inline-flex;color:var(--accent)}
+.tab .tab-pin .ic{width:12px;height:12px;flex-basis:12px}
+.tab-group{font-size:10px;font-weight:700;color:var(--muted);
+  border:1px solid var(--line);border-radius:999px;
+  padding:0 6px;line-height:16px;white-space:nowrap}
+.tab.incognito{background:var(--panel2);
+  border:1px dashed var(--muted)}
+.tab-incognito{font-size:10px;font-weight:700;
+  color:var(--muted);white-space:nowrap}

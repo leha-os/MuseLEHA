@@ -39,7 +39,7 @@ test('router excludes Off and 0%-both, additional/infinite first', () => {
   assert.strictEqual(r.needsHaTap, true);
   assert.deepStrictEqual(r.proposals.map((p) => p.slot), [4, 5, 3]);
   assert.deepStrictEqual(r.excluded.map((e) => e.slot), [1, 2]);
-  assert.ok(r.excluded[0].reason.includes('Off'));
+  assert.ok(r.excluded[0].reason.includes('Ngủ đông'));
   assert.ok(r.proposals[0].reason.includes('vô hạn'));
 });
 

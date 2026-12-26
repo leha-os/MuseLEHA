@@ -12,11 +12,11 @@
   "private": true,
   "scripts": {
     "start": "electron app/main.js",
-    "test": "node --test test/backup.test.js test/connectors.test.js test/desktop-195.test.js test/desktop-196.test.js test/desktop-197-core.test.js test/desktop-197-ui.test.js test/download-approve.test.js test/enter-key.test.js test/filename.test.js test/identity.test.js test/nav-log.test.js test/no-auto-reload.test.js test/schedule.test.js test/state-recovery.test.js test/tab-title.test.js test/team-apps.test.js test/token-usage.test.js test/workflow-templates.test.js test/workflows.test.js",
+    "test": "node --test test/backup.test.js test/connectors.test.js test/desktop-195.test.js test/desktop-196.test.js test/desktop-197-core.test.js test/desktop-197-ui.test.js test/download-approve.test.js test/enter-key.test.js test/filename.test.js test/identity.test.js test/nav-log.test.js test/no-auto-reload.test.js test/schedule.test.js test/state-recovery.test.js test/tab-title.test.js test/team-apps.test.js test/token-usage.test.js test/workflow-templates.test.js test/workflows.test.js test/menu-clipping-1910.test.js test/sleep-badges-1911.test.js test/sandbox-1912.test.js test/profiles-tabs-1914.test.js test/desktop-1915.test.js",
     "build:exe": "node tools/build-exe.js",
     "dist:win": "node tools/dist-win.js"
   },
-  "version": "1.9.10",
+  "version": "1.9.15",
   "author": "Le Ha",
   "build": {
     "appId": "com.leha.museleha.desktop",

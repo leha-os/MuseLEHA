@@ -15,7 +15,10 @@ import android.net.Uri;
 import android.os.Process;
 import android.view.ContextThemeWrapper;
 import android.webkit.CookieManager;
+import android.webkit.HttpAuthHandler;
 import android.webkit.JsResult;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -47,6 +50,12 @@ public abstract class AccountService extends Service {
 
     private WebView webView;
     private AutoEngine.Bridge bridge;
+    // 1.9.12 sandbox for this slot (same process as the account
+    // activity, so the same identity/proxy must apply here too).
+    private volatile Sandbox.Config sandboxCfg;
+    private String originalUa;
+    private final java.util.concurrent.atomic.AtomicInteger blockedPending =
+            new java.util.concurrent.atomic.AtomicInteger();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Set<String> runningOccurrences = new HashSet<>();
     private boolean keepAliveActive;
@@ -84,6 +93,9 @@ public abstract class AccountService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent != null ? intent.getAction() : null;
         Store.Account account = Store.loadAccount(this, slot());
+        if (!ACTION_STOP_KEEP_ALIVE.equals(action)) {
+            refreshSandbox(account);
+        }
         if (ACTION_STOP_KEEP_ALIVE.equals(action)) {
             keepAliveActive = false;
             if (!jobRunning) {
@@ -118,7 +130,17 @@ public abstract class AccountService extends Service {
             String url = state.lastUrl != null && state.lastUrl.startsWith("http")
                     && !Store.isRemovedAppUrl(state.lastUrl)
                     ? state.lastUrl : Store.homeUrlForSlot(this, slot());
-            webView.loadUrl(url);
+            Sandbox.Config cfg = sandboxCfg;
+            String[][] headers = cfg == null ? new String[0][]
+                    : Sandbox.doNotTrackHeaders(cfg.doNotTrack);
+            if (headers.length == 0) {
+                webView.loadUrl(url);
+            } else {
+                java.util.Map<String, String> map =
+                        new java.util.HashMap<>();
+                for (String[] h : headers) map.put(h[0], h[1]);
+                webView.loadUrl(url, map);
+            }
         }
         return START_STICKY;
     }
@@ -140,6 +162,29 @@ public abstract class AccountService extends Service {
         }
     }
 
+    /** Re-apply this slot's sandbox if the service WebView already
+     *  exists (settings may have changed since it was created). */
+    private void refreshSandbox(Store.Account account) {
+        Sandbox.Config cfg = Store.effectiveSandbox(this, account);
+        sandboxCfg = cfg;
+        if (webView == null) return;
+        try {
+            WebSettings s = webView.getSettings();
+            String effectiveUa = Sandbox.resolveUa(cfg.uaPreset,
+                    cfg.desktopSite, originalUa);
+            if (effectiveUa != null) s.setUserAgentString(effectiveUa);
+            s.setBlockNetworkImage(cfg.noImages);
+            s.setLoadsImagesAutomatically(!cfg.noImages);
+            CookieManager.getInstance().setAcceptThirdPartyCookies(
+                    webView, !cfg.blockThirdPartyCookies);
+            SandboxProxy.apply(cfg);
+            if (bridge != null) {
+                bridge.setUserAgent(s.getUserAgentString());
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     private void ensureWebView() {
         if (webView != null) return;
         Context themed = new ContextThemeWrapper(this, R.style.AppTheme);
@@ -153,20 +198,87 @@ public abstract class AccountService extends Service {
         s.setUseWideViewPort(true);
         s.setLoadWithOverviewMode(true);
         String ua = s.getUserAgentString();
-        if (ua != null) {
-            s.setUserAgentString(ua.replace("; wv", "").replace("Version/4.0 ", ""));
-        }
+        originalUa = ua == null ? null
+                : ua.replace("; wv", "").replace("Version/4.0 ", "");
+        Sandbox.Config cfg = Store.effectiveSandbox(this,
+                Store.loadAccount(this, slot()));
+        sandboxCfg = cfg;
+        String effectiveUa = Sandbox.resolveUa(cfg.uaPreset,
+                cfg.desktopSite, originalUa);
+        if (effectiveUa != null) s.setUserAgentString(effectiveUa);
+        s.setBlockNetworkImage(cfg.noImages);
+        s.setLoadsImagesAutomatically(!cfg.noImages);
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
-        cookies.setAcceptThirdPartyCookies(webView, true);
+        cookies.setAcceptThirdPartyCookies(webView,
+                !cfg.blockThirdPartyCookies);
+        // Process-wide ProxyController == per-account in this
+        // slot's own process (androidx.webkit vendored 1.9.13;
+        // see SandboxProxy). Applied before any service load.
+        SandboxProxy.apply(cfg);
         bridge = new AutoEngine.Bridge(this, slot());
         bridge.setUserAgent(s.getUserAgentString());
         webView.addJavascriptInterface(bridge, "MuseLEHA");
         webView.setWebViewClient(new WebViewClient() {
             @Override
+            public WebResourceResponse shouldInterceptRequest(
+                    WebView view, WebResourceRequest request) {
+                try {
+                    Sandbox.Config cfg = sandboxCfg;
+                    if (cfg != null && cfg.adBlock && request != null
+                            && request.getUrl() != null
+                            && Sandbox.isBlockedUrl(
+                                    request.getUrl().toString(),
+                                    request.isForMainFrame())) {
+                        if (blockedPending.incrementAndGet() >= 20) {
+                            Store.addBlocked(AccountService.this, slot(),
+                                    blockedPending.getAndSet(0));
+                        }
+                        return new WebResourceResponse("text/plain",
+                                "utf-8", new java.io.ByteArrayInputStream(
+                                        new byte[0]));
+                    }
+                } catch (Exception ignored) {
+                }
+                return super.shouldInterceptRequest(view, request);
+            }
+
+            @Override
+            public void onReceivedHttpAuthRequest(WebView view,
+                    HttpAuthHandler handler, String host, String realm) {
+                Sandbox.Config cfg = sandboxCfg;
+                if (cfg != null && cfg.proxyEnabled
+                        && cfg.proxyUser != null
+                        && !cfg.proxyUser.trim().isEmpty()
+                        && host != null && cfg.proxyHost != null
+                        && host.equalsIgnoreCase(cfg.proxyHost.trim())) {
+                    handler.proceed(cfg.proxyUser.trim(),
+                            cfg.proxyPassword == null
+                                    ? "" : cfg.proxyPassword);
+                    return;
+                }
+                super.onReceivedHttpAuthRequest(view, handler, host, realm);
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 CookieManager.getInstance().flush();
+                Sandbox.Config cfg = sandboxCfg;
+                if (cfg != null && url != null
+                        && url.startsWith("http")) {
+                    String js = Sandbox.identityScript(cfg.uaPreset,
+                            cfg.desktopSite,
+                            view.getSettings().getUserAgentString())
+                            + Sandbox.doNotTrackScript(cfg.doNotTrack)
+                            + Sandbox.timezoneScript(cfg.timezoneId);
+                    if (!js.isEmpty()) {
+                        try {
+                            view.evaluateJavascript(js, null);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
                 AutoEngine.attachAndInject(view, bridge, slot());
                 if (url != null && url.startsWith("http")) {
                     Store.saveState(AccountService.this, slot(), url, view.getTitle(), 0);
