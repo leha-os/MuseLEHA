@@ -1,4 +1,4 @@
-# MuseLEHA 1.9.8 — tooling: adopted vs deferred
+# MuseLEHA 1.9.10 — tooling: adopted vs deferred
 
 Rule for this pass: low-risk, no secrets, nothing added to the runtime
 build or shipped app. Everything below is config/docs only; no
@@ -19,7 +19,7 @@ build or shipped app. Everything below is config/docs only; no
 Notes:
 
 - Style Dictionary is deliberately **not wired into the runtime
-  build**: `Ui.java` constants remain the source of truth for 1.9.8.
+  build**: `Ui.java` constants remain the source of truth for 1.9.10.
   `tokens.json` mirrors them; generated output is for diffing/CSS
   adoption. Wiring it in (generated `UiTokens.java`, Desktop CSS vars)
   is a follow-up once the token set survives a release unchanged.
@@ -38,7 +38,7 @@ Notes:
 
 | Tool | Licence | Why deferred | Trial plan |
 |---|---|---|---|
-| electron-updater | MIT | Runtime dependency + publish/update-feed decisions (GitHub Releases provider, signing, staged rollout, downgrade policy) are release-process changes, not a UI pass. Adding it without a signed, tested update channel risks broken self-updates. | Trial on a branch: add as Desktop dependency, point `publish` at GitHub Releases, test update 1.9.6 → 1.9.8 on a clean Windows VM (check signature, restart-to-install, offline failure), keep the manual "Kiểm tra cập nhật" releases link as fallback, then decide. |
+| electron-updater | MIT | Runtime dependency + publish/update-feed decisions (GitHub Releases provider, signing, staged rollout, downgrade policy) are release-process changes, not a UI pass. Adding it without a signed, tested update channel risks broken self-updates. | Trial on a branch: add as Desktop dependency, point `publish` at GitHub Releases, test update 1.9.6 → 1.9.10 on a clean Windows VM (check signature, restart-to-install, offline failure), keep the manual "Kiểm tra cập nhật" releases link as fallback, then decide. |
 | Sentry (Android/Desktop) | MIT SDKs / BSL server | Needs a DSN/account decision, privacy review (account names, chat content must never be sent), and adds runtime size + network calls. | Decide hosting (sentry.io vs self-host), scrub PII by allowlist, trial in a debug build, measure APK/installer size delta before adopting. |
 | AndroidX | Apache-2.0 | The Android UI is intentionally programmatic with no AndroidX; adopting it is an architecture migration (appcompat/material, build changes) with regression risk across every screen. | Only if a concrete need appears (e.g. a component that cannot be built with framework widgets); migrate one screen behind the existing `Ui` API first. |
 

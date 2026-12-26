@@ -1,4 +1,4 @@
-# Đội Muse — 6 workflow tự động tối ưu token (1.9.8)
+# Đội Muse — 6 workflow tự động tối ưu token (1.9.10)
 
 Mẫu có sẵn trong Đội Muse (Android + Desktop), theo thói quen của
 chị Ha, do Muse Main gửi. Chọn mẫu là điền sẵn kích hoạt, các

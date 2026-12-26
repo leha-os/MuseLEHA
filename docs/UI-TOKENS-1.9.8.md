@@ -1,4 +1,4 @@
-# MuseLEHA 1.9.8 — UI tokens (single scale)
+# MuseLEHA 1.9.10 — UI tokens (single scale)
 
 One Menu-density token set for every Android screen. Ha's 25/12
 screenshot correction: other pages must be compact LIKE the Menu
@@ -72,11 +72,11 @@ content description "Đang bật"/"Đang tắt".
   dividers, switch contrast, sheet/header/row/input/pill sizes.
 - `MainActivity.java` — header 48dp/16sp; Settings grouped cards;
   About redo (large padded logo, name "MuseLEHA", description, four
-  features, one info frame: Phiên bản 1.9.8, Ngày phát hành
+  features, one info frame: Phiên bản 1.9.10, Ngày phát hành
   26/12/2026, Phát triển bởi Le Ha, Copyright © 2026 Le Ha, Apache
   License 2.0; GitHub + Kiểm tra cập nhật open the releases page via
   `ACTION_VIEW`; compact Đóng; single "Giới thiệu" title in the shell,
-  no duplicate sheet title); version label 1.9.6 → 1.9.8;
+  no duplicate sheet title); version label 1.9.6 → 1.9.10;
   "Vân tay/khuôn mặt"; backup/restore field labels.
 - `AccountSettingsActivity.java` — header/avatar/title tokens, grouped
   cards with dividers (incl. clone/file-type sheets), job rows inside
@@ -97,7 +97,7 @@ content description "Đang bật"/"Đang tắt".
   side (512×512 RGBA, content bbox 71,71–440,440); `icon.ico`
   regenerated at 16/24/32/48/64/128/256 with the same padding.
 
-## Account strip / rail badges (1.9.8)
+## Account strip / rail badges (1.9.10)
 
 - Additional/infinite token badge FIRST (leftmost, violet
   `#7C3AED`), weekly badge second (level colour). BOTH slots are
