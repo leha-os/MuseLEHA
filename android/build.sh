@@ -17,7 +17,7 @@ DELIVERY_DIR="$ROOT_DIR/delivery"
 
 export JAVA_HOME="${JAVA_HOME:-$HOME/jdk}"
 export PATH="$JAVA_HOME/bin:$PATH"
-ANDROID_SDK="${ANDROID_SDK:-$HOME/Android/Sdk}"
+ANDROID_SDK="${ANDROID_SDK:-${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}}"
 BT="$ANDROID_SDK/build-tools/35.0.0"
 PLATFORM="$ANDROID_SDK/platforms/android-34/android.jar"
 VERSION_NAME="1.9.8"
@@ -42,6 +42,13 @@ fi
 ALIAS="$(grep '^alias=' "$CRED_FILE" | cut -d= -f2-)"
 STORE_PW="$(grep '^storePassword=' "$CRED_FILE" | cut -d= -f2-)"
 KEY_PW="$(grep '^keyPassword=' "$CRED_FILE" | cut -d= -f2-)"
+if [ -n "${KEYSTORE_PATH:-}" ]; then
+  KEYSTORE="$KEYSTORE_PATH"
+  ALIAS="${KEY_ALIAS:-$ALIAS}"
+  STORE_PW="${KEYSTORE_PASSWORD:-$STORE_PW}"
+  KEY_PW="${KEY_PASSWORD:-$KEY_PW}"
+  echo "Release signing: configured keystore."
+fi
 
 if [ ! -f "$KEYSTORE" ]; then
   "$JAVA_HOME/bin/keytool" -genkeypair -v \
@@ -95,6 +102,8 @@ echo "[6/6] apksigner sign + verify"
   --out "$APK_OUT" "$BUILD_DIR/aligned.apk"
 "$BT/apksigner" verify --verbose "$APK_OUT"
 
+mkdir -p "$ROOT_DIR/dist"
+cp "$APK_OUT" "$ROOT_DIR/dist/"
 echo "Built: $APK_OUT"
 ls -l "$APK_OUT"
 sha256sum "$APK_OUT"
