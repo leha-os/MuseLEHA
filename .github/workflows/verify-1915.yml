@@ -1,0 +1,37 @@
+name: verify-1915
+"on": workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: android-actions/setup-android@v3
+      - name: Verify release assets, APK signing and SHA256SUMS
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/assets && cd /tmp/assets
+          gh release download v1.9.15 --repo leha-os/MuseLEHA
+          ls -lh
+          sha256sum MuseLEHA-1.9.15.apk MuseLEHA-Setup-1.9.15.exe MuseLEHA-1.9.15-win64.zip MuseLEHA-1.9.15-source.zip SHA256SUMS.txt
+          echo "--- SHA256SUMS.txt before ---"; cat SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          if ! grep -q MuseLEHA-1.9.15-source.zip SHA256SUMS.txt; then sha256sum MuseLEHA-1.9.15-source.zip >> SHA256SUMS.txt; gh release upload v1.9.15 SHA256SUMS.txt --repo leha-os/MuseLEHA --clobber; echo "Added source zip to SHA256SUMS.txt"; fi
+          echo "--- SHA256SUMS.txt final ---"; cat SHA256SUMS.txt; sha256sum SHA256SUMS.txt
+          echo "059a74cdd2f7450f01dc49440f81c6897da7c61b2193f06e6938202915d5cc70  MuseLEHA-1.9.15-source.zip" | sha256sum -c -
+          yes | sdkmanager 'build-tools;35.0.0' >/dev/null
+          APKSIGNER="$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner"
+          "$APKSIGNER" verify --verbose --print-certs MuseLEHA-1.9.15.apk | tee /tmp/certs.txt
+          grep -qi '8cb07afa7529f66edb8731a1bd64bcb9623bb7ea9b4ab881b69ae4f74c9a5cbc' /tmp/certs.txt && echo "CERT FINGERPRINT MATCHES configured keystore" || { echo "CERT FINGERPRINT MISMATCH"; exit 1; }
+          "$ANDROID_SDK_ROOT/build-tools/35.0.0/aapt" dump badging MuseLEHA-1.9.15.apk | head -5
+      - name: Remove temporary verify workflow
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -q .github/workflows/verify-1915.yml
+          git commit -m "Remove temporary 1.9.15 release verify workflow [skip ci]"
+          git push origin HEAD:main
