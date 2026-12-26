@@ -76,37 +76,51 @@ public final class AutoEngine {
             this.titleUi = cb;
         }
 
-        private volatile java.util.function.BiConsumer<Integer, Integer>
-                tokenUi;
-        public void setTokenUi(
-                java.util.function.BiConsumer<Integer, Integer> cb) {
+        private volatile java.util.function.IntConsumer tokenUi;
+        public void setTokenUi(java.util.function.IntConsumer cb) {
             this.tokenUi = cb;
         }
 
-        /**
-         * Async result of the single light token attempt
-         * (TokenUsage.FETCH_START_SCRIPT): weekly + additional
-         * remaining %, -1 per unknown side (both -1 = failed
-         * attempt, still reported so the activity clears its
-         * in-flight flag without polling). The activity only accepts
-         * it while an attempt it started is armed, so a page cannot
-         * spoof the badges at arbitrary times.
-         */
-        @JavascriptInterface
-        public void tokenPercents(final int weekly, final int additional) {
-            if (weekly < -1 || weekly > 100
-                    || additional < -1 || additional > 100) return;
-            java.util.function.BiConsumer<Integer, Integer> cb = tokenUi;
-            if (cb != null) main.post(() -> cb.accept(weekly, additional));
+        private volatile java.util.function.Consumer<String> tokenMetersUi;
+        public void setTokenMetersUi(
+                java.util.function.Consumer<String> cb) {
+            this.tokenMetersUi = cb;
         }
 
-        /** Back-compat single-value bridge (weekly only). */
+        /**
+         * Async result of the background remaining-token fetch
+         * (TokenUsage.FETCH_START_SCRIPT). The activity only accepts
+         * it while a fetch it started is in flight, so a page cannot
+         * spoof the badge at arbitrary times.
+         */
         @JavascriptInterface
         public void tokenPercent(final int pct) {
-            tokenPercents(pct, -1);
+            if (pct < 0 || pct > 100) return;
+            java.util.function.IntConsumer cb = tokenUi;
+            if (cb != null) main.post(() -> cb.accept(pct));
         }
 
         /** Chat name from the page (tab/strip title, all accounts). */
+        /** Two-meter result of the light token read (JSON). */
+        @JavascriptInterface
+        public void tokenMeters(final String json) {
+            if (json == null || json.length() > 2000) return;
+            java.util.function.Consumer<String> cb = tokenMetersUi;
+            if (cb != null) main.post(() -> cb.accept(json));
+        }
+
+        /** Auto-approve click kept failing: dialog restored, user told. */
+        @JavascriptInterface
+        public void approveFailed(String promptText) {
+            Store.Account account = Store.loadAccount(ctx, slot);
+            String snippet = snippet(promptText);
+            AutoLog.add(ctx, slot, "approve",
+                    "Tự duyệt không bấm được sau nhiều lần thử · "
+                            + account.displayName() + ": " + snippet);
+            ApproveUi ui = approveUi;
+            if (ui != null) main.post(() -> ui.onNeedsUser(snippet));
+        }
+
         @JavascriptInterface
         public void chatTitle(final String name) {
             if (name == null) return;
@@ -127,6 +141,8 @@ public final class AutoEngine {
             String mime;
             String url;
             long total;
+            int notifyId;
+            long lastNotifyAt;
         }
 
         /** Manual tap on a file/attachment: ALWAYS downloads, even when
@@ -138,16 +154,20 @@ public final class AutoEngine {
             final String ref = referer != null && referer.startsWith("http")
                     ? referer : pageUrl;
             main.post(() -> {
-                Downloader.markSeenIfNew(ctx, slot, url);
+                // 1.9.6: silent — shade notification only, posted by
+                // Downloader at tap time. No in-app progress UI.
                 String saved = Downloader.enqueueManual(ctx, slot, url,
-                        filename, null, userAgent, null, ref, downloadUi);
+                        filename, null, userAgent, null, ref, null);
                 if (saved != null) {
                     AutoLog.add(ctx, slot, "download", "Tải tệp: " + saved);
-                    if (downloadUi != null) downloadUi.onProgress(saved, 0, -1);
-                } else if (downloadUi != null) {
-                    downloadUi.onError(filename != null ? filename : url,
-                            "Liên kết tệp không hợp lệ",
-                            () -> manualDownload(url, filename, ref));
+                } else {
+                    Store.Account acc = Store.loadAccount(ctx, slot);
+                    Notify.showDownloadError(ctx,
+                            Downloader.nextNotifyId(slot), slot,
+                            "Tải tệp thất bại · " + acc.displayName(),
+                            (filename != null ? filename : url)
+                                    + " — liên kết tệp không hợp lệ",
+                            null, null);
                 }
             });
         }
@@ -160,14 +180,12 @@ public final class AutoEngine {
                 s.url = url;
                 s.tmp = java.io.File.createTempFile("blob-", ".part",
                         ctx.getCacheDir());
-                s.out = new java.io.FileOutputStream(s.tmp);
+                s.out = new java.io.BufferedOutputStream(
+                        new java.io.FileOutputStream(s.tmp), 256 * 1024);
                 s.name = name;
                 s.mime = mime;
+                s.notifyId = Downloader.startBlobProgress(ctx, slot, name);
                 synchronized (blobs) { blobs.put(id, s); }
-                String expected = Downloader.fileNameFromUrl(null, name);
-                if (downloadUi != null) {
-                    main.post(() -> downloadUi.onProgress(expected, 0, -1));
-                }
             } catch (Exception e) {
                 blobError(id, "Không tạo được tệp tạm: " + e.getMessage(),
                         url, name);
@@ -182,14 +200,17 @@ public final class AutoEngine {
             try {
                 byte[] bytes = android.util.Base64.decode(base64,
                         android.util.Base64.DEFAULT);
+                long done;
                 synchronized (s) {
                     s.out.write(bytes);
                     s.total += bytes.length;
+                    done = s.total;
                 }
-                String expected = Downloader.fileNameFromUrl(null, s.name);
-                long done = s.total;
-                if (downloadUi != null) {
-                    main.post(() -> downloadUi.onProgress(expected, done, -1));
+                long now = System.currentTimeMillis();
+                if (now - s.lastNotifyAt > 700) {
+                    s.lastNotifyAt = now;
+                    Downloader.updateBlobProgress(ctx, slot, s.notifyId,
+                            s.name, done);
                 }
             } catch (Exception e) {
                 blobError(id, "Ghi tệp lỗi: " + e.getMessage(),
@@ -208,7 +229,7 @@ public final class AutoEngine {
             AutoLog.add(ctx, slot, "download",
                     "Tải tệp (blob): " + s.name);
             Downloader.saveTempFile(ctx, slot, s.tmp, s.name, s.mime,
-                    downloadUi);
+                    null, s.notifyId);
         }
 
         @JavascriptInterface
@@ -227,23 +248,18 @@ public final class AutoEngine {
             AutoLog.add(ctx, slot, "download",
                     "Tải thất bại: " + fileName + " (" + message + ")");
             Store.Account account = Store.loadAccount(ctx, slot);
-            Notify.showDownloadError(ctx, 2000 + slot, slot,
+            Notify.showDownloadError(ctx,
+                    s != null && s.notifyId > 0 ? s.notifyId
+                            : Downloader.nextNotifyId(slot), slot,
                     "Tải tệp thất bại · " + account.displayName(),
                     fileName + " — " + message, null, null);
-            if (downloadUi != null) {
-                java.util.function.BiConsumer<String, String> handler =
-                        blobRetryHandler;
-                Runnable retry = retryUrl != null && handler != null
-                        ? () -> handler.accept(retryUrl, fileName) : null;
-                main.post(() -> downloadUi.onError(fileName, message, retry));
-            }
         }
 
         @JavascriptInterface
         public void download(final String url, final String filename) {
             if (url == null || !(url.startsWith("https://") || url.startsWith("http://"))) return;
             Store.Account account = Store.loadAccount(ctx, slot);
-            if (!account.autoDownload) return;
+            if (account.off || !account.autoDownload) return; // Off pauses background
             String name = Downloader.fileNameFromUrl(url, filename);
             int group = Downloader.typeGroupOf(name);
             if ((account.dlTypes & group) == 0) return;
@@ -251,11 +267,9 @@ public final class AutoEngine {
             main.post(() -> {
                 String saved = Downloader.enqueue(ctx, slot, url, filename, null, userAgent);
                 if (saved != null) {
+                    // Downloader already posted the silent shade
+                    // progress notification; no second notice.
                     AutoLog.add(ctx, slot, "download", "Tự tải tệp: " + saved);
-                    Notify.show(ctx, Notify.CH_DOWNLOAD, 2000 + slot, slot,
-                            "MuseLEHA tự tải tệp · " + account.displayName(),
-                            saved + " → Downloads/MuseLEHA/"
-                                    + Downloader.sanitize(account.displayName(), "Muse " + slot) + "/");
                 } else {
                     AutoLog.add(ctx, slot, "download", "Tự tải thất bại: " + name);
                 }
@@ -318,10 +332,12 @@ public final class AutoEngine {
         }
         Store.Account account = Store.loadAccount(webView.getContext(), slot);
         boolean smooth = Store.smoothMode(webView.getContext());
-        String config = "{autoDownload:" + account.autoDownload
+        // Off account: no auto-download/auto-approve scanning at all.
+        String config = "{autoDownload:"
+                + (account.autoDownload && !account.off)
                 + ",onlyNew:" + account.dlOnlyNew
                 + ",silentApprove:" + account.silentApprove
-                + ",approveMode:" + account.approveMode
+                + ",approveMode:" + (account.off ? 0 : account.approveMode)
                 + ",debounceMs:" + Perf.debounceMs(smooth)
                 + ",intervalMs:" + Perf.approveIntervalMs(smooth)
                 + ",enterToSend:" + Store.enterToSend(webView.getContext())
@@ -333,7 +349,7 @@ public final class AutoEngine {
         // round-trips on every page-finish).
         String all = DownloadScript.script()
                 + composerPageScript(Store.enterToSend(webView.getContext()));
-        if (Perf.needsObserver(account.autoDownload, account.approveMode)) {
+        if (!account.off && Perf.needsObserver(account.autoDownload, account.approveMode)) {
             all += buildScript(config);
         }
         webView.evaluateJavascript(all, null);
@@ -471,7 +487,12 @@ public final class AutoEngine {
                 + "var STRONG=/(approve|allow|accept|authorise|authorize|grant|confirm|đồng ý|cho phép|chấp nhận|xác nhận|duyệt)/;"
                 + "var WEAK=/^(continue|yes|ok|okay|proceed|run|execute|tiếp tục|được|rồi|chạy)(\\s+(tiếp tục|now|ngay|it))?(\\s*[.!])?$/;"
                 + "var DENY=/^(reject|deny|decline|cancel|dismiss|block|no|từ chối|huỷ|hủy|không|đóng|bỏ qua)/;"
-                + "var PAY=/thanh toán|mua hàng|mua ngay|trả phí|trả tiền|gia hạn|đăng ký gói|nâng cấp gói|phí dịch vụ|payment|purchase|checkout|pay now|buy now|price|pricing|subscription|billing|invoice|card number|credit card|thẻ tín dụng|số thẻ|\\$\\s?\\d|\\d[\\d\\.,]*\\s?(₫|vnd|usd|đ\\b)/i;"
+                // 1.9.7 narrow payment: an action (pay/buy/checkout/
+                // renew/upgrade...) or card fields. Bare price/
+                // subscription/billing/invoice/amount words in a tool
+                // prompt no longer block auto-approve.
+                + "var PAY=/thanh toán|mua hàng|mua ngay|trả phí|trả tiền|gia hạn( gói)?|đăng ký gói|nâng cấp gói|phí dịch vụ|payment|purchase|checkout|pay now|buy now|complete (the )?(payment|purchase|order)|place (the )?order|đặt hàng|card number|credit card|thẻ tín dụng|số thẻ|card details|thông tin thẻ/i;"
+                + "var PAYAMT=/(pay|purchase|buy|thanh toán|mua|trả)[^\\.]{0,60}(\\$\\s?\\d|\\d[\\d\\.,]*\\s?(₫|vnd|usd))/i;"
                 + "var IRREV=/irreversible|cannot be undone|can't be undone|permanently delete|delete permanently|delete forever|erase all|wipe (all|the)|format (the )?(disk|drive)|không thể hoàn tác|không thể khôi phục|xóa vĩnh viễn|xoá vĩnh viễn|xóa toàn bộ dữ liệu|xoá toàn bộ dữ liệu/i;"
                 + "var CTX=/(Muse|tool|công cụ|permission|quyền|request|yêu cầu|muốn|wants|allow|cho phép|approve|duyệt|run|chạy lệnh|execute)/i;"
                 + "function norm(t){return (''+(t||'')).replace(/\\s+/g,' ').trim().toLowerCase();}"
@@ -488,12 +509,14 @@ public final class AutoEngine {
                 + "  return / (modal|dialog|popup|popover|sheet|overlay)[\\s_-]/.test(cls);}"
                 + "function promptRoot(btn){var el=btn;"
                 + "  for(var i=0;i<10&&el;i++){if(isDialogEl(el))return el;el=el.parentElement;}"
-                + "  el=btn.parentElement;"
-                + "  for(var j=0;j<4&&el;j++){"
+                + "  el=btn.parentElement;var best=null;"
+                + "  for(var j=0;j<8&&el&&el!==document.body;j++){"
                 + "    var t=norm(el.innerText||el.textContent);"
-                + "    if(t.length>0&&t.length<700)return el;"
+                + "    if(t.length>0&&t.length<4000){best=el;"
+                + "      if(hasDenySibling(el)&&CTX.test(t))return el;}"
+                + "    if(el.tagName==='MAIN'||el.tagName==='ARTICLE')break;"
                 + "    el=el.parentElement;}"
-                + "  return btn.parentElement||btn;}"
+                + "  return best||btn.parentElement||btn;}"
                 + "function promptTextOf(btn){var root=promptRoot(btn);"
                 + "  return norm(root.innerText||root.textContent).slice(0,400);}"
                 + "function buttonsIn(root){"
@@ -540,7 +563,7 @@ public final class AutoEngine {
                 + "  if(!btn||btn.disabled)return false;"
                 + "  if(btn.getAttribute&&btn.getAttribute('aria-disabled')==='true')return false;"
                 + "  var label=labelOf(btn);"
-                + "  if(!label||label.length>48||DENY.test(label))return false;"
+                + "  if(!label||label.length>96||DENY.test(label))return false;"
                 + "  var strong=STRONG.test(label),weak=WEAK.test(label);"
                 + "  if(!strong&&!weak)return false;"
                 + "  var rect=btn.getBoundingClientRect();"
@@ -554,7 +577,7 @@ public final class AutoEngine {
                 // small prompt card, never body/html/main.
                 + "  var inPrompt=isDialogEl(root)||(root!==document.body"
                 + "    &&root.tagName!=='HTML'&&root.tagName!=='MAIN'"
-                + "    &&rootText.length<700&&hasDenySibling(root)&&CTX.test(text));"
+                + "    &&rootText.length<4000&&hasDenySibling(root)&&CTX.test(text));"
                 + "  if(!inPrompt)return false;"
                 + "  if(weak&&!isDialogEl(root)&&!hasDenySibling(root))return false;"
                 + "  var key=hash(label+'|'+text);"
@@ -563,13 +586,14 @@ public final class AutoEngine {
                 + "  if(st&&st.btn!==btn)st=null;"
                 + "  if(st&&now-st.first>30000)st=null;"
                 + "  if(st&&st.done)return false;"
-                + "  if(PAY.test(text)||IRREV.test(text)){"
+                + "  if(PAY.test(text)||PAYAMT.test(text)||IRREV.test(text)){"
                 + "    if(!st){S.seenPrompt[key]={btn:btn,first:now,done:true,tries:0,last:now};"
                 + "      try{MuseLEHA.paymentPrompt(text);}catch(e){}}"
                 + "    return false;}"
                 + "  if(st&&now-st.last<1200)return false;"
-                + "  if(st&&st.tries>=3){st.done=true;"
-                + "    if(st.hidden)restoreShell(st.hidden);return false;}"
+                + "  if(st&&st.tries>=8){st.done=true;"
+                + "    if(st.hidden)restoreShell(st.hidden);st.hidden=[];"
+                + "    try{MuseLEHA.approveFailed(text);}catch(e){}return false;}"
                 + "  var hidden=(st&&st.hidden)?st.hidden:[];"
                 + "  if(S.cfg.silentApprove&&!hidden.length)hidden=hideShell(root);"
                 + "  S.seenPrompt[key]={btn:btn,first:st?st.first:now,"
@@ -580,8 +604,10 @@ public final class AutoEngine {
                 + "  (function(b,rt,k,hd){setTimeout(function(){"
                 + "    var entry=S.seenPrompt[k];"
                 + "    if(gone(b,rt)){if(entry){entry.done=true;entry.hidden=[];}}"
-                + "    else if(entry&&entry.tries>=3){entry.done=true;"
-                + "      restoreShell(hd);entry.hidden=[];}"
+                + "    else if(entry&&entry.tries>=8){entry.done=true;"
+                + "      restoreShell(hd);entry.hidden=[];"
+                + "      try{MuseLEHA.approveFailed('');}catch(e){}}"
+                + "    else if(entry){/* keep hidden, interval retries */}"
                 + "  },900);})(btn,root,key,hidden);"
                 + "  return true;}"
                 + "function scanApproveIn(scope){"
@@ -589,11 +615,21 @@ public final class AutoEngine {
                 + "  var btns=buttonsIn(scope);"
                 + "  for(var i=0;i<btns.length;i++){if(tryApprove(btns[i]))return true;}"
                 + "  if(scope.tagName==='BUTTON'||(scope.getAttribute&&scope.getAttribute('role')==='button'))"
-                + "    return tryApprove(scope);"
+                + "    if(tryApprove(scope))return true;"
+                // Shadow DOM + same-origin iframes (bounded).
+                + "  try{var hosts=scope.querySelectorAll?scope.querySelectorAll('*'):[];"
+                + "    for(var h=0;h<hosts.length&&h<400;h++){"
+                + "      if(hosts[h].shadowRoot&&scanApproveIn(hosts[h].shadowRoot))return true;}"
+                + "    var frames=scope.querySelectorAll?scope.querySelectorAll('iframe'):[];"
+                + "    for(var f=0;f<frames.length;f++){try{"
+                + "      var doc=frames[f].contentDocument;"
+                + "      if(doc&&scanApproveIn(doc))return true;}catch(e){}}"
+                + "  }catch(e){}"
                 + "  return false;}"
                 + "function scanApprove(){"
                 + "  if(!S.active)return;"
-                + "  scanApproveIn(document);}"
+                // Stacked dialogs: handle up to 3 per scan.
+                + "  for(var n=0;n<3;n++){if(!scanApproveIn(document))break;}}"
                 + "function scan(){if(!S.active||document.visibilityState==='hidden')return;scanDownloads();scanApprove();}"
                 + "S.scanApprove=function(){if(S.active)scanApprove();};"
                 + "S.setActive=function(v){S.active=!!v;if(S.active)scan();};"
@@ -634,6 +670,13 @@ public final class AutoEngine {
                 + "  setTimeout(function(){scanDownloads();S.baselineDone=true;scan();},3000);"
                 + "}else{S.baselineDone=true;}"
                 + "scanApprove();"
+                // Safety-net interval (observer is primary): catches
+                // pre-existing/revealed dialogs and retries clicks,
+                // only while active + approve enabled.
+                + "if(S.cfg.approveMode&&S.cfg.intervalMs>0){"
+                + "  setInterval(function(){"
+                + "    if(S.active&&document.visibilityState!=='hidden')"
+                + "      scanApprove();},S.cfg.intervalMs);}"
                 + "setTimeout(scan,1500);"
                 + "})();";
     }

@@ -31,7 +31,12 @@ public final class FileNames {
                 "xls","xlsx","ppt","pptx","txt","md","csv","json","xml","html",
                 "htm","png","jpg","jpeg","gif","webp","svg","bmp","heic","mp4",
                 "mov","webm","mkv","avi","m4v","mp3","wav","m4a","ogg","flac",
-                "aac","epub","odt","ods","odp","rtf","log","exe","dmg","iso","jar"};
+                "aac","epub","odt","ods","odp","rtf","log","exe","dmg","iso","jar",
+                "msi","pkg","deb","rpm","bz2","xz","zst","xapk","apks","aab",
+                "mobi","azw3","psd","ai","sketch","fig","blend","dwg","dxf",
+                "step","stp","stl","obj","fbx","unitypackage","db","sqlite",
+                "bak","img","bin2","woff","woff2","ttf","otf","heic","heif",
+                "avif","tiff","tif","raw","cr2","nef","dng","opus","mid","midi"};
         for (String e : known) KNOWN_EXT.add(e);
         String[] tld = {"ai","com","net","org","io","vn","co","me","app","dev",
                 "xyz","info","biz","gov","edu","uk","us","de","jp","kr","cn"};
@@ -110,6 +115,10 @@ public final class FileNames {
         String path = u.split("[?#]")[0];
         String seg = path.substring(path.lastIndexOf('/') + 1);
         if (KNOWN_EXT.contains(extensionOf(seg))) return true;
+        // Explicit download intent in the query, whatever the path:
+        // ?download=1, ?export=download, ?attachment=..., dl=1.
+        if (u.matches(".*[?&](download|dl|attachment)=[^&]*.*")
+                || u.contains("export=download")) return true;
         return path.matches(".*/(download|downloads|attachments?|export)(/.*)?$")
                 || (path.contains("/files/") && seg.contains("."));
     }

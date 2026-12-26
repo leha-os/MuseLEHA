@@ -117,8 +117,7 @@ public class MainActivity extends Activity {
                 showSettings();
                 break;
             case "about":
-                showShell("Giới thiệu");
-                showAbout();
+                showAbout(false);
                 break;
             case "deleteAccount": {
                 int slot = intent.getIntExtra(EXTRA_SLOT, 0);
@@ -153,9 +152,15 @@ public class MainActivity extends Activity {
         int last = Store.lastSlot(this);
         Store.Account target = null;
         for (Store.Account a : accounts) {
-            if (a.slot == last && a.used()) target = a;
+            if (a.slot == last && a.used() && !a.off) target = a;
         }
         if (target == null) {
+            for (Store.Account a : accounts) {
+                if (a.used() && !a.off) { target = a; break; }
+            }
+        }
+        if (target == null) {
+            // All accounts Off: open the first so On stays reachable.
             for (Store.Account a : accounts) {
                 if (a.used()) { target = a; break; }
             }
@@ -183,8 +188,10 @@ public class MainActivity extends Activity {
     // ---------- shell / settings UI ----------
 
     private LinearLayout shellBody;
+    private Runnable shellBackAction;
 
     private void showShell(String title) {
+        shellBackAction = null;
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Ui.bg(this));
@@ -197,48 +204,56 @@ public class MainActivity extends Activity {
     }
 
     private View header(String title) {
-        // Shared Ui.pageHeader tokens (settings = schedule = menu).
-        LinearLayout leading = new LinearLayout(this);
-        leading.setOrientation(LinearLayout.HORIZONTAL);
-        leading.setGravity(Gravity.CENTER_VERTICAL);
-        leading.addView(Ui.iconButton(this, R.drawable.ic_arrow_left,
-                "Quay lại", Ui.text(this), v -> finish()));
-        View logo = Ui.logo(this, 32);
-        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(
-                Ui.dp(this, 32), Ui.dp(this, 32));
-        logoLp.setMargins(Ui.dp(this, Ui.SPACE_XS), 0,
-                Ui.dp(this, Ui.SPACE_MD), 0);
-        logo.setLayoutParams(logoLp);
-        leading.addView(logo);
-        return Ui.pageHeader(this, leading, title, "MuseLEHA",
-                Ui.iconButton(this,
-                        Ui.night(this) ? R.drawable.ic_sun
-                                : R.drawable.ic_moon,
-                        Ui.night(this) ? "Sáng" : "Tối", Ui.text(this),
-                        v -> {
-                            Ui.toggleTheme(this);
-                            recreate();
-                        }));
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setMinimumHeight(Ui.dp(this, Ui.HEADER_HEIGHT_DP));
+        bar.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP),
+                Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP));
+        bar.addView(Ui.iconButton(this, R.drawable.ic_arrow_left, "Quay lại",
+                Ui.text(this), v -> {
+                    if (shellBackAction != null) shellBackAction.run();
+                    else finish();
+                }));
+        bar.addView(Ui.logo(this, Ui.ICON_BOX_DP));
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setPadding(Ui.dp(this, 8), 0, 0, 0);
+        TextView t = Ui.label(this, title, Ui.PAGE_TITLE_SP, Ui.text(this), true);
+        t.setSingleLine(true);
+        texts.addView(t);
+        TextView sub = Ui.label(this, "MuseLEHA", Ui.SECTION_SP,
+                Ui.muted(this), false);
+        sub.setSingleLine(true);
+        texts.addView(sub);
+        bar.addView(texts, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bar.addView(Ui.iconButton(this,
+                Ui.night(this) ? R.drawable.ic_sun : R.drawable.ic_moon,
+                Ui.night(this) ? "Sáng" : "Tối", Ui.text(this), v -> {
+                    Ui.toggleTheme(this);
+                    recreate();
+                }));
+        return bar;
     }
 
     private void themePicker() {
         String[] names = {"Hệ thống", "Sáng", "Tối", "Mono", "Warm", "Midnight"};
         String[] modes = {"system", "light", "dark", "mono", "warm", "midnight"};
-        int[] icons = new int[names.length];
-        java.util.Arrays.fill(icons, R.drawable.ic_palette);
-        int checked = java.util.Arrays.asList(modes)
-                .indexOf(Ui.themeMode(this));
-        Ui.choiceSheet(this, R.drawable.ic_palette, "Kiểu giao diện",
-                names, icons, checked, i -> {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("Kiểu giao diện")
+                .setItems(names, (d, i) -> {
                     Ui.setThemeMode(this, modes[i]);
                     recreate();
-                });
+                }).show();
     }
 
     private void showSettings() {
         showShell("Cài đặt chung");
         ScrollView scroll = new ScrollView(this);
-        LinearLayout content = Ui.contentColumn(this);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(0, 0, 0, Ui.dp(this, Ui.SPACING_DP * 3));
 
         content.addView(Ui.groupTitle(this, Ui.night(this)
                 ? R.drawable.ic_sun : R.drawable.ic_moon, "Hiển thị"));
@@ -322,7 +337,7 @@ public class MainActivity extends Activity {
                             () -> AppLock.setPinDialog(this, this::showSettings))));
             security.addView(Ui.divider(this));
             security.addView(Ui.row(this, R.drawable.ic_fingerprint,
-                    "Vân tay / khuôn mặt", null,
+                    "Vân tay/khuôn mặt", null,
                     Ui.toggle(this, AppLock.biometricWanted(this), v -> {
                         Store.putSetting(this, "lockBiometric", v);
                         if (v && !AppLock.biometricAvailable(this)) {
@@ -402,7 +417,7 @@ public class MainActivity extends Activity {
         content.addView(Ui.groupTitle(this, R.drawable.ic_info, "Ứng dụng"));
         LinearLayout app = Ui.card(this);
         app.addView(Ui.row(this, R.drawable.ic_info, "Giới thiệu", null,
-                Ui.valueChevron(this, "1.9.7"), v -> showAbout()));
+                Ui.valueChevron(this, "1.9.8"), v -> showAbout(true)));
         content.addView(app);
 
         scroll.addView(content);
@@ -575,36 +590,144 @@ public class MainActivity extends Activity {
                 });
     }
 
-    private void showAbout() {
+    /**
+     * About (1.9.7): one non-scrolling frame in the shell (header carries
+     * the single "Giới thiệu" title — no duplicate sheet title). Large
+     * padded logo (contain), name, description, four short features, one
+     * info frame, GitHub/update buttons opening the releases page in the
+     * system browser, compact Close.
+     */
+    private void showAbout(boolean fromSettings) {
+        showShell("Giới thiệu");
+        shellBackAction = fromSettings ? this::showSettings : this::finish;
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER_HORIZONTAL);
-        box.addView(Ui.logo(this, 56));
-        TextView name = Ui.label(this, "MuseLEHA 1.9.7", 17,
+        box.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP * 2),
+                Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP * 3));
+        // Large logo, contain + ~14% inset inside Ui.logo (never cropped).
+        box.addView(Ui.logo(this, 72));
+        TextView name = Ui.label(this, "MuseLEHA", Ui.PAGE_TITLE_SP,
                 Ui.text(this), true);
+        name.setTypeface(Ui.fontBold(this));
         name.setGravity(Gravity.CENTER);
-        name.setPadding(0, Ui.dp(this, 10), 0, 0);
+        name.setPadding(0, Ui.dp(this, Ui.SPACING_DP * 2), 0, 0);
         box.addView(name);
         TextView desc = Ui.label(this,
-                "15 tài khoản Muse, 1 tài khoản = 1 Muse, avatar trên "
-                        + "đầu để chuyển nhanh, Đội Muse phối hợp tự order "
-                        + "việc và kiểm chéo.\n\n© Le Ha",
-                14, Ui.muted(this), false);
+                "Không gian làm việc đa tài khoản Muse trên Android và Windows.",
+                Ui.FIELD_LABEL_SP, Ui.muted(this), false);
         desc.setGravity(Gravity.CENTER);
         desc.setEllipsize(null);
-        desc.setPadding(0, Ui.dp(this, 8), 0, 0);
+        desc.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP),
+                Ui.dp(this, Ui.PAGE_MARGIN_DP), 0);
         box.addView(desc);
-        Ui.sheet(this, R.drawable.ic_info, "Giới thiệu", null, box,
-                java.util.Collections.singletonList(
-                        new Ui.Action(R.drawable.ic_check, "Đóng",
-                                true, false, () -> {
-                    // From the menu the shell is empty: go back.
-                    if (shellBody != null
-                            && shellBody.getChildCount() == 0) finish();
-                }))).setOnCancelListener(d -> {
-                    if (shellBody != null
-                            && shellBody.getChildCount() == 0) finish();
+
+        String[] features = {
+                "Quản lý tối đa 15 tài khoản độc lập",
+                "Chuyển tài khoản nhanh, giữ phiên làm việc riêng",
+                "Đội Muse phối hợp giao việc và kiểm chéo",
+                "Tự duyệt, tự tải file và lịch gửi việc theo từng tài khoản"};
+        int[] featureIcons = {R.drawable.ic_layers, R.drawable.ic_refresh,
+                R.drawable.ic_users, R.drawable.ic_zap};
+        LinearLayout featureBox = new LinearLayout(this);
+        featureBox.setOrientation(LinearLayout.VERTICAL);
+        featureBox.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP),
+                Ui.dp(this, Ui.SPACING_DP * 3), Ui.dp(this, Ui.PAGE_MARGIN_DP), 0);
+        for (int i = 0; i < features.length; i++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(Ui.dp(this, Ui.SPACING_DP * 7));
+            row.addView(Ui.icon(this, featureIcons[i], Ui.accent(this),
+                    Ui.ICON_GLYPH_DP - 4));
+            TextView ft = Ui.label(this, features[i], Ui.FIELD_LABEL_SP,
+                    Ui.text(this), false);
+            ft.setEllipsize(null);
+            ft.setPadding(Ui.dp(this, Ui.SPACING_DP * 2), 0, 0, 0);
+            row.addView(ft, new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            featureBox.addView(row);
+        }
+        box.addView(featureBox, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // One info frame: label/value rows with dividers.
+        LinearLayout info = Ui.groupedCard(this);
+        LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        infoLp.setMargins(0, Ui.dp(this, Ui.SPACING_DP * 3), 0, 0);
+        info.setLayoutParams(infoLp);
+        String[][] infoRows = {
+                {"Phiên bản", "1.9.8"},
+                {"Ngày phát hành", "26/12/2026"},
+                {"Phát triển bởi", "Le Ha"},
+                {"Copyright", "© 2026 Le Ha"},
+                {"Giấy phép", "Apache License 2.0"}};
+        for (int i = 0; i < infoRows.length; i++) {
+            if (i > 0) info.addView(Ui.dividerInset(this, Ui.PAGE_MARGIN_DP));
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(Ui.dp(this, Ui.SPACING_DP * 8));
+            row.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), 0,
+                    Ui.dp(this, Ui.PAGE_MARGIN_DP), 0);
+            TextView k = Ui.label(this, infoRows[i][0], Ui.SECONDARY_SP,
+                    Ui.muted(this), false);
+            row.addView(k, new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView val = Ui.label(this, infoRows[i][1], Ui.FIELD_LABEL_SP,
+                    Ui.text(this), true);
+            val.setSingleLine(true);
+            row.addView(val);
+            info.addView(row);
+        }
+        box.addView(info);
+
+        LinearLayout links = new LinearLayout(this);
+        links.setOrientation(LinearLayout.HORIZONTAL);
+        links.setPadding(0, Ui.dp(this, Ui.SPACING_DP * 3), 0, 0);
+        View github = Ui.iconLabelButton(this, R.drawable.ic_globe, "GitHub",
+                false, false, v -> openReleasesPage());
+        links.addView(github, new LinearLayout.LayoutParams(0,
+                Ui.dp(this, Ui.PRIMARY_BUTTON_HEIGHT_DP), 1f));
+        View update = Ui.iconLabelButton(this, R.drawable.ic_download,
+                "Kiểm tra cập nhật", true, false, v -> openReleasesPage());
+        LinearLayout.LayoutParams upLp = new LinearLayout.LayoutParams(0,
+                Ui.dp(this, Ui.PRIMARY_BUTTON_HEIGHT_DP), 1f);
+        upLp.setMargins(Ui.dp(this, Ui.SPACING_DP * 2), 0, 0, 0);
+        update.setLayoutParams(upLp);
+        links.addView(update);
+        box.addView(links, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View close = Ui.iconLabelButton(this, R.drawable.ic_x, "Đóng",
+                false, false, v -> {
+                    if (fromSettings) showSettings();
+                    else finish();
                 });
+        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, Ui.TOUCH_MIN_DP));
+        closeLp.gravity = Gravity.CENTER_HORIZONTAL;
+        closeLp.setMargins(0, Ui.dp(this, Ui.SPACING_DP * 2), 0, 0);
+        close.setLayoutParams(closeLp);
+        box.addView(close);
+        shellBody.addView(box, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+    }
+
+    /** Releases page in the system browser (not an in-app WebView). */
+    private void openReleasesPage() {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW,
+                    Uri.parse("https://github.com/leha-os/MuseLEHA/releases/latest")));
+        } catch (Exception e) {
+            Toast.makeText(this, "Không mở được trình duyệt",
+                    Toast.LENGTH_SHORT).show();
+        }
     }
 
     /**
@@ -726,11 +849,11 @@ public class MainActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.HORIZONTAL);
         box.setGravity(Gravity.CENTER_VERTICAL);
-        int p = Ui.dp(this, 20);
+        int p = Ui.dp(this, Ui.PAGE_MARGIN_DP);
         box.setPadding(p, p, p, p);
         box.addView(new ProgressBar(this));
-        progressText = Ui.label(this, text, 15, Ui.text(this), false);
-        progressText.setPadding(Ui.dp(this, 16), 0, 0, 0);
+        progressText = Ui.label(this, text, Ui.ROW_TEXT_SP, Ui.text(this), false);
+        progressText.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), 0, 0, 0);
         box.addView(progressText);
         progressDialog = new AlertDialog.Builder(this)
                 .setView(box)
@@ -778,13 +901,14 @@ public class MainActivity extends Activity {
                 Ui.warning(this), Ui.surfaceMuted(this)));
         TextView warn = Ui.label(this,
                 "Tệp chứa phiên đăng nhập. Nên đặt mật khẩu.",
-                13, Ui.muted(this), false);
+                Ui.FIELD_LABEL_SP, Ui.muted(this), false);
         warn.setEllipsize(null);
         warnRow.addView(warn, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         Ui.sheet(this, R.drawable.ic_save, "Sao lưu", null,
-                dialogBox(warnRow, pw, pw2), java.util.Arrays.asList(
+                dialogBox(warnRow, Ui.fieldLabel(this, "Mật khẩu sao lưu"), pw,
+                        Ui.fieldLabel(this, "Nhập lại mật khẩu"), pw2), java.util.Arrays.asList(
                         new Ui.Action(R.drawable.ic_x, "Huỷ", false, false,
                                 this::finishIfShellEmpty),
                         Ui.primary(R.drawable.ic_save, "Tiếp tục sao lưu", () -> {
@@ -927,7 +1051,7 @@ public class MainActivity extends Activity {
         pw.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         Ui.styleInput(this, pw);
         Ui.sheet(this, R.drawable.ic_lock, "Nhập mật khẩu sao lưu", null,
-                dialogBox(pw), java.util.Arrays.asList(
+                dialogBox(Ui.fieldLabel(this, "Mật khẩu sao lưu"), pw), java.util.Arrays.asList(
                         new Ui.Action(R.drawable.ic_x, "Huỷ", false, false, () -> {
                             tmpIn.delete();
                             finishIfShellEmpty();

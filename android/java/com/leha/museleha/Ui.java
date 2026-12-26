@@ -32,50 +32,59 @@ import java.util.List;
 import java.util.function.Consumer;
 
 /**
- * Master UI design system: programmatic UI, no androidx, no layout
- * XML. ONE token set for every owned screen — settings, schedule,
- * add-account sheet and menu all build from the colours, radii,
- * spacing and Inter sizes below (pageHeader/contentColumn/sheet/
- * card/row), never screen-local values. Light bg #F5F6FA / dark bg
- * #0F1117, soft elevation, no hard grey borders.
- * Every action is a vector icon + Vietnamese label; text-only buttons and
- * glyph buttons are not part of this system. Font: Inter Regular/SemiBold/Bold (bundled unmodified, SIL OFL 1.1,
- * full Vietnamese diacritics) with system fallback if loading fails.
+ * Single-scale UI design system (1.9.7): programmatic UI, no androidx, no
+ * layout XML. One token set for every screen (menu included — there is no
+ * compact second scale): Menu-density scale on EVERY screen (Ha 25/12: other pages
+ * compact like the Menu sheet, not Menu enlarged to them):
+ * page margin 12dp, header 48dp, page title 16sp, section 10.5sp,
+ * setting row min 44dp, icon box 30dp, row text 13.5sp,
+ * secondary 11.5sp, input/primary button 44dp, field label 12sp,
+ * radio/touch min 44dp, card radius 16dp, button/input radius 12dp,
+ * 4dp spacing unit. Light bg #F5F6FA / dark bg #0F1117 (existing palette,
+ * see colour methods below). Every action is a vector icon + Vietnamese
+ * label. Font: Inter Regular/SemiBold/Bold (bundled unmodified, SIL OFL
+ * 1.1, full Vietnamese diacritics) with system fallback if loading fails;
+ * Plus Jakarta Sans resources stay bundled for existing callers.
  */
 public final class Ui {
     private Ui() {}
 
-    /**
-     * Compact menu mode: set only while building the main Menu sheet
-     * (AccountActivity.showMenu) so its 30 icon+label items fit one
-     * page without scrolling — smaller Inter text, tighter rows,
-     * group titles and sheet chrome. Every other screen keeps the
-     * standard Master UI sizes. Reset right after the sheet is built.
-     */
-    public static boolean compactMenu;
-
-    // ---------- tokens (shared: settings/schedule/add/menu) ----------
-    public static final int RADIUS_CARD = 23;
-    public static final int RADIUS_ROW = 20;
-    public static final int RADIUS_SHEET = 26;
-    public static final int RADIUS_TILE = 13;
-    public static final int RADIUS_BUTTON = 14;
+    // ---------- tokens (1.9.7, single scale — shared by all screens) ----------
+    /** 4dp spacing unit; every gap/padding is a multiple of this. */
+    public static final int SPACING_DP = 4;
+    public static final int PAGE_MARGIN_DP = 12;
+    public static final int HEADER_HEIGHT_DP = 48;
+    public static final float PAGE_TITLE_SP = 16f;
+    public static final float SECTION_SP = 10.5f;
+    public static final int SETTING_ROW_MIN_DP = 44;
+    public static final int ICON_BOX_DP = 30;
+    public static final int ICON_GLYPH_DP = 17;
+    public static final float ROW_TEXT_SP = 13.5f;
+    public static final float SECONDARY_SP = 11.5f;
+    public static final int INPUT_HEIGHT_DP = 44;
+    public static final int PRIMARY_BUTTON_HEIGHT_DP = 44;
+    public static final float FIELD_LABEL_SP = 12f;
+    /** Minimum touch target for radios, checkboxes, pills, icon buttons. */
+    public static final int TOUCH_MIN_DP = 44;
+    public static final int RADIO_TOUCH_MIN_DP = TOUCH_MIN_DP;
+    public static final int RADIUS_CARD = 16;
+    public static final int RADIUS_BUTTON = 12;
+    public static final int RADIUS_INPUT = 12;
+    public static final int RADIUS_ICON = 10;
     public static final int RADIUS_PILL = 999;
-    public static final int SPACE_XS = 4;
-    public static final int SPACE_SM = 8;
-    public static final int SPACE_MD = 12;
-    public static final int SPACE_LG = 16;
-    public static final int SPACE_XL = 20;
-    public static final int PAGE_BOTTOM = 24;
-    public static final float TEXT_TITLE = 18f;
-    public static final float TEXT_ROW = 15f;
-    public static final float TEXT_SUB = 12f;
-    public static final float TEXT_GROUP = 12.5f;
-    // Compact menu (one page, smaller than standard rows).
-    public static final int COMPACT_ROW_DP = 32;
-    public static final int COMPACT_TILE_DP = 22;
-    public static final float COMPACT_TEXT = 11f;
-    public static final float COMPACT_GROUP_TEXT = 10f;
+    // Base palette anchors (theme variants resolve in the methods below).
+    public static final int BG_LIGHT = 0xFFF5F6FA;
+    public static final int BG_DARK = 0xFF0F1117;
+    public static final int SURFACE_LIGHT = 0xFFFFFFFF;
+    public static final int SURFACE_DARK = 0xFF171B24;
+    public static final int ACCENT_LIGHT = 0xFF0E7C86;
+    public static final int ACCENT_DARK = 0xFF2BB3BE;
+    public static final int TEXT_LIGHT = 0xFF141A24;
+    public static final int TEXT_DARK = 0xFFF2F5FA;
+    public static final int MUTED_LIGHT = 0xFF66707E;
+    public static final int MUTED_DARK = 0xFF9AA7B8;
+    public static final int DIVIDER_LIGHT = 0xFFE8EAF1;
+    public static final int DIVIDER_DARK = 0xFF262D3B;
 
     public static int dp(Context ctx, float v) {
         return Math.round(v * ctx.getResources().getDisplayMetrics().density);
@@ -325,18 +334,18 @@ public final class Ui {
     }
 
     public static ImageView icon(Context ctx, int resId, int tint) {
-        return icon(ctx, resId, tint, 22);
+        return icon(ctx, resId, tint, ICON_GLYPH_DP);
     }
 
     /** Final MuseLEHA logo (option 5, font 5) (own colours, never tinted).
-     *  1.8.9: FIT_CENTER + inset padding so the full-bleed square mark
-     *  is never clipped by its container/ring at any size. */
+     *  FIT_CENTER (contain, never crop/cover) + ~14% inset padding on
+     *  every side so the mark is never clipped by its container/ring. */
     public static ImageView logo(Context ctx, int sizeDp) {
         ImageView iv = new ImageView(ctx);
         iv.setImageResource(R.drawable.logo_final);
         iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
         iv.setAdjustViewBounds(false);
-        int pad = Math.max(2, dp(ctx, sizeDp) / 8);
+        int pad = Math.max(2, Math.round(dp(ctx, sizeDp) * 0.14f));
         iv.setPadding(pad, pad, pad, pad);
         iv.setContentDescription("MuseLEHA");
         int s = dp(ctx, sizeDp);
@@ -363,7 +372,8 @@ public final class Ui {
         LinearLayout box = new LinearLayout(ctx);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER);
-        box.setMinimumWidth(Math.max(dp(ctx, 46), dp(ctx, 10) + (int) Math.ceil(label.length() * dp(ctx, 6))));
+        box.setMinimumWidth(Math.max(dp(ctx, TOUCH_MIN_DP), dp(ctx, 12) + (int) Math.ceil(label.length() * dp(ctx, 6))));
+        box.setMinimumHeight(dp(ctx, TOUCH_MIN_DP));
         box.setPadding(dp(ctx, 4), dp(ctx, 4), dp(ctx, 4), dp(ctx, 3));
         box.setClickable(true);
         box.setFocusable(true);
@@ -373,8 +383,8 @@ public final class Ui {
                 ColorStateList.valueOf(dividerColor(ctx)),
                 rounded(Color.TRANSPARENT, dp(ctx, RADIUS_BUTTON)),
                 rounded(Color.WHITE, dp(ctx, RADIUS_BUTTON))));
-        box.addView(icon(ctx, resId, tint, 21));
-        TextView tv = label(ctx, label, 9.5f, tint, true);
+        box.addView(icon(ctx, resId, tint, ICON_GLYPH_DP));
+        TextView tv = label(ctx, label, SECTION_SP - 1f, tint, true);
         tv.setSingleLine(true);
         tv.setGravity(Gravity.CENTER);
         tv.setPadding(0, dp(ctx, 1), 0, 0);
@@ -390,9 +400,9 @@ public final class Ui {
         LinearLayout box = new LinearLayout(ctx);
         box.setOrientation(LinearLayout.HORIZONTAL);
         box.setGravity(Gravity.CENTER);
-        box.setMinimumHeight(dp(ctx, compactMenu ? 34 : 48));
-        box.setPadding(dp(ctx, compactMenu ? 12 : 16), dp(ctx, compactMenu ? 5 : 8),
-                dp(ctx, compactMenu ? 12 : 16), dp(ctx, compactMenu ? 5 : 8));
+        box.setMinimumHeight(dp(ctx, TOUCH_MIN_DP));
+        box.setPadding(dp(ctx, PAGE_MARGIN_DP), dp(ctx, SPACING_DP),
+                dp(ctx, PAGE_MARGIN_DP), dp(ctx, SPACING_DP));
         box.setClickable(true);
         box.setFocusable(true);
         box.setContentDescription(label);
@@ -405,13 +415,13 @@ public final class Ui {
         box.setClipToOutline(true);
         box.setBackground(ripple(ctx, base, dp(ctx, RADIUS_BUTTON)));
         box.setElevation(dp(ctx, Perf.elevationDp(Store.smoothMode(ctx), 1)));
-        ImageView iv = icon(ctx, resId, fg, 19);
+        ImageView iv = icon(ctx, resId, fg, ICON_GLYPH_DP);
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
-                dp(ctx, 19), dp(ctx, 19));
-        ilp.setMargins(0, 0, dp(ctx, 8), 0);
+                dp(ctx, ICON_GLYPH_DP), dp(ctx, ICON_GLYPH_DP));
+        ilp.setMargins(0, 0, dp(ctx, SPACING_DP), 0);
         iv.setLayoutParams(ilp);
         box.addView(iv);
-        TextView tv = label(ctx, label, compactMenu ? 12.5f : 14.5f, fg, true);
+        TextView tv = label(ctx, label, ROW_TEXT_SP, fg, true);
         tv.setSingleLine(true);
         tv.setGravity(Gravity.CENTER);
         tv.setTag("buttonLabel");
@@ -442,7 +452,8 @@ public final class Ui {
         LinearLayout box = new LinearLayout(ctx);
         box.setOrientation(LinearLayout.HORIZONTAL);
         box.setGravity(Gravity.CENTER_VERTICAL);
-        box.setPadding(dp(ctx, 12), dp(ctx, 7), dp(ctx, 14), dp(ctx, 7));
+        box.setMinimumHeight(dp(ctx, TOUCH_MIN_DP));
+        box.setPadding(dp(ctx, 12), dp(ctx, SPACING_DP * 2), dp(ctx, 12), dp(ctx, SPACING_DP * 2));
         box.setClickable(true);
         box.setFocusable(true);
         box.setContentDescription(label);
@@ -451,14 +462,14 @@ public final class Ui {
         box.setBackground(ripple(ctx,
                 selected ? accent(ctx) : surfaceMuted(ctx), dp(ctx, RADIUS_PILL)));
         if (resId != 0) {
-            ImageView iv = icon(ctx, resId, fg, 16);
+            ImageView iv = icon(ctx, resId, fg, ICON_GLYPH_DP - 4);
             LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
-                    dp(ctx, 16), dp(ctx, 16));
-            ilp.setMargins(0, 0, dp(ctx, 6), 0);
+                    dp(ctx, ICON_GLYPH_DP - 4), dp(ctx, ICON_GLYPH_DP - 4));
+            ilp.setMargins(0, 0, dp(ctx, SPACING_DP * 2), 0);
             iv.setLayoutParams(ilp);
             box.addView(iv);
         }
-        TextView tv = label(ctx, label, 13, fg, selected);
+        TextView tv = label(ctx, label, FIELD_LABEL_SP, fg, selected);
         tv.setSingleLine(true);
         box.addView(tv);
         if (click != null) box.setOnClickListener(click);
@@ -568,88 +579,50 @@ public final class Ui {
         return frame;
     }
 
-    // ---------- shared page chrome (settings/schedule/add/menu) ----------
-    /** Scrolling page column with the shared bottom spacing. */
-    public static LinearLayout contentColumn(Context ctx) {
-        LinearLayout content = new LinearLayout(ctx);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(0, 0, 0, dp(ctx, PAGE_BOTTOM));
-        return content;
-    }
-
-    /**
-     * Page header: leading icon tile (or avatar view), Inter Bold
-     * title + muted sublabel, optional trailing view. Settings,
-     * schedule and general-settings screens all use this so their
-     * headers cannot drift apart; sheets (add/menu) use sheet(),
-     * which reads the same tokens.
-     */
-    public static LinearLayout pageHeader(Context ctx, View leading,
-                                          String title, String sub,
-                                          View trailing) {
-        LinearLayout header = new LinearLayout(ctx);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(ctx, SPACE_LG), dp(ctx, 10),
-                dp(ctx, SPACE_SM), dp(ctx, SPACE_XS));
-        if (leading != null) header.addView(leading);
-        LinearLayout texts = new LinearLayout(ctx);
-        texts.setOrientation(LinearLayout.VERTICAL);
-        TextView t = label(ctx, title, TEXT_TITLE, text(ctx), true);
-        t.setTypeface(fontBold(ctx)); // Muse names always Inter Bold
-        t.setSingleLine(true);
-        t.setTag("pageTitle");
-        texts.addView(t);
-        if (sub != null && !sub.isEmpty()) {
-            TextView s = label(ctx, sub, TEXT_SUB, muted(ctx), false);
-            s.setSingleLine(true);
-            texts.addView(s);
-        }
-        header.addView(texts, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        if (trailing != null) header.addView(trailing);
-        return header;
-    }
-
-    /** Tiny token badge (weekly or "+additional"), Inter Bold pill. */
-    public static TextView tokenBadge(Context ctx, String text, int pct) {
-        TextView badge = new TextView(ctx);
-        badge.setText(text);
-        badge.setTextSize(8.5f);
-        badge.setMinWidth(dp(ctx, 26));
-        badge.setTypeface(fontBold(ctx));
-        badge.setTextColor(Color.WHITE);
-        badge.setGravity(Gravity.CENTER);
-        badge.setSingleLine(true);
-        badge.setPadding(dp(ctx, 3), 0, dp(ctx, 3), 0);
-        badge.setBackground(pill(ctx, TokenUsage.levelColor(pct)));
-        return badge;
-    }
-
     // ---------- grouped cards / rows ----------
-    /** Group title: small accent icon + uppercase Vietnamese label. */
+    /** Group/section title: small accent glyph + 11sp uppercase label,
+     *  aligned to the 16dp page margin. */
     public static LinearLayout groupTitle(Context ctx, int resId, String text) {
         LinearLayout box = new LinearLayout(ctx);
         box.setOrientation(LinearLayout.HORIZONTAL);
         box.setGravity(Gravity.CENTER_VERTICAL);
-        box.setPadding(dp(ctx, compactMenu ? 4 : SPACE_XL), dp(ctx, compactMenu ? 4 : 22),
-                dp(ctx, compactMenu ? 4 : SPACE_LG), dp(ctx, compactMenu ? 0 : 10));
+        box.setPadding(dp(ctx, PAGE_MARGIN_DP), dp(ctx, SPACING_DP * 3),
+                dp(ctx, PAGE_MARGIN_DP), dp(ctx, SPACING_DP));
         if (resId != 0) {
-            android.widget.FrameLayout chip = iconTile(ctx, resId,
-                    accent(ctx), accentSoft(ctx));
-            int chipDp = compactMenu ? 14 : 28;
+            ImageView iv = icon(ctx, resId, accent(ctx), ICON_GLYPH_DP - 4);
             LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
-                    dp(ctx, chipDp), dp(ctx, chipDp));
-            ilp.setMargins(0, 0, dp(ctx, compactMenu ? 6 : 9), 0);
-            chip.setLayoutParams(ilp);
-            box.addView(chip);
+                    dp(ctx, ICON_GLYPH_DP - 4), dp(ctx, ICON_GLYPH_DP - 4));
+            ilp.setMargins(0, 0, dp(ctx, SPACING_DP * 2), 0);
+            iv.setLayoutParams(ilp);
+            box.addView(iv);
         }
-        TextView tv = label(ctx, text.toUpperCase(),
-                compactMenu ? COMPACT_GROUP_TEXT : TEXT_GROUP, text(ctx), true);
+        TextView tv = label(ctx, text.toUpperCase(), SECTION_SP, muted(ctx), true);
         tv.setLetterSpacing(0.08f);
         tv.setSingleLine(true);
         box.addView(tv);
         return box;
+    }
+
+    /** Field label above a form input: 12.5sp semibold, muted. */
+    public static TextView fieldLabel(Context ctx, String text) {
+        TextView tv = label(ctx, text, FIELD_LABEL_SP, muted(ctx), true);
+        tv.setPadding(0, dp(ctx, SPACING_DP * 2), 0, dp(ctx, SPACING_DP / 2));
+        tv.setSingleLine(true);
+        return tv;
+    }
+
+    /** Page title label: 17sp semibold. */
+    public static TextView pageTitle(Context ctx, String text) {
+        TextView tv = label(ctx, text, PAGE_TITLE_SP, text(ctx), true);
+        tv.setSingleLine(true);
+        return tv;
+    }
+
+    /** Secondary/supporting label: 12sp muted. */
+    public static TextView secondaryLabel(Context ctx, String text) {
+        TextView tv = label(ctx, text, SECONDARY_SP, muted(ctx), false);
+        tv.setEllipsize(null);
+        return tv;
     }
 
     /** Back-compat section header (prefer groupTitle with an icon). */
@@ -658,26 +631,48 @@ public final class Ui {
     }
 
     /**
-     * Group container (Master UI 1.7.1): transparent; each row inside is
-     * its own radius-20 card with soft shadow and 8dp spacing, so lists
-     * never read as plain divider tables.
+     * Grouped card (1.9.7): one surface, radius 20dp, 16dp page margins;
+     * rows inside are transparent and separated by divider() lines, so a
+     * settings group reads as one card instead of stacked mini-cards.
      */
     public static LinearLayout card(Context ctx) {
         LinearLayout box = new LinearLayout(ctx);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setClipToOutline(false);
+        box.setBackground(rounded(surface(ctx), dp(ctx, RADIUS_CARD)));
+        box.setClipToOutline(true);
+        box.setElevation(dp(ctx, Perf.elevationDp(Store.smoothMode(ctx), 2)));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(dp(ctx, SPACE_LG), 0, dp(ctx, SPACE_LG), 0);
+        lp.setMargins(dp(ctx, PAGE_MARGIN_DP), 0, dp(ctx, PAGE_MARGIN_DP), 0);
         box.setLayoutParams(lp);
         return box;
     }
 
-    /** Spacer only — Master UI lists use card spacing, not divider lines. */
+    /** Alias with the grouped-card name for new callers. */
+    public static LinearLayout groupedCard(Context ctx) {
+        return card(ctx);
+    }
+
+    /** Hairline divider inside a grouped card, inset past the icon box. */
     public static View divider(Context ctx) {
         View v = new View(ctx);
-        v.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 2)));
+        v.setBackgroundColor(dividerColor(ctx));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(ctx, 1)));
+        lp.setMargins(dp(ctx, PAGE_MARGIN_DP + ICON_BOX_DP + 8), 0,
+                dp(ctx, PAGE_MARGIN_DP), 0);
+        v.setLayoutParams(lp);
+        return v;
+    }
+
+    /** Divider with a custom left inset (e.g. 16dp for icon-less rows). */
+    public static View dividerInset(Context ctx, int leftDp) {
+        View v = new View(ctx);
+        v.setBackgroundColor(dividerColor(ctx));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(ctx, 1)));
+        lp.setMargins(dp(ctx, leftDp), 0, dp(ctx, PAGE_MARGIN_DP), 0);
+        v.setLayoutParams(lp);
         return v;
     }
 
@@ -701,13 +696,13 @@ public final class Ui {
             tint = pair[0]; bgColor = pair[1];
         }
         android.widget.FrameLayout tile = new android.widget.FrameLayout(ctx);
-        int tileDp = compactMenu ? COMPACT_TILE_DP : 40;
-        int glyphDp = compactMenu ? 14 : 20;
+        int tileDp = ICON_BOX_DP;
+        int glyphDp = ICON_GLYPH_DP;
         int s = dp(ctx, tileDp);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(s, s);
-        lp.setMargins(0, 0, dp(ctx, compactMenu ? 6 : SPACE_MD), 0);
+        lp.setMargins(0, 0, dp(ctx, 8), 0);
         tile.setLayoutParams(lp);
-        tile.setBackground(rounded(bgColor, dp(ctx, compactMenu ? 8 : RADIUS_TILE)));
+        tile.setBackground(rounded(bgColor, dp(ctx, RADIUS_ICON)));
         ImageView iv = icon(ctx, resId, tint, glyphDp);
         iv.setLayoutParams(new android.widget.FrameLayout.LayoutParams(
                 dp(ctx, glyphDp), dp(ctx, glyphDp), Gravity.CENTER));
@@ -730,29 +725,21 @@ public final class Ui {
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(dp(ctx, compactMenu ? COMPACT_ROW_DP : 62));
-        if (compactMenu) {
-            row.setPadding(dp(ctx, 5), dp(ctx, 1), dp(ctx, 5), dp(ctx, 1));
-        } else {
-            row.setPadding(dp(ctx, 14), dp(ctx, 11), dp(ctx, 14), dp(ctx, 11));
-        }
+        row.setMinimumHeight(dp(ctx, SETTING_ROW_MIN_DP));
+        row.setPadding(dp(ctx, PAGE_MARGIN_DP), dp(ctx, SPACING_DP),
+                dp(ctx, PAGE_MARGIN_DP), dp(ctx, SPACING_DP));
         row.setContentDescription(title);
         row.setClipToOutline(true);
-        row.setElevation(dp(ctx, Perf.elevationDp(Store.smoothMode(ctx), 2)));
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        rlp.setMargins(0, 0, 0, dp(ctx, compactMenu ? 3 : SPACE_SM));
         row.setLayoutParams(rlp);
         if (click != null) {
             row.setClickable(true);
             row.setFocusable(true);
-            row.setBackground(boundedRipple(ctx, surface(ctx),
-                    compactMenu ? 11 : RADIUS_ROW));
+            // Transparent inside the grouped card; ripple stays bounded.
+            row.setBackground(boundedRipple(ctx, Color.TRANSPARENT, 0));
             row.setOnClickListener(click);
-        } else {
-            row.setBackground(rounded(surface(ctx),
-                    dp(ctx, compactMenu ? 11 : RADIUS_ROW)));
         }
         if (resId != 0) {
             row.addView(iconTile(ctx, resId,
@@ -762,18 +749,14 @@ public final class Ui {
         }
         LinearLayout texts = new LinearLayout(ctx);
         texts.setOrientation(LinearLayout.VERTICAL);
-        TextView t = label(ctx, title, compactMenu ? COMPACT_TEXT : TEXT_ROW,
+        TextView t = label(ctx, title, ROW_TEXT_SP,
                 danger ? danger(ctx) : text(ctx), true);
-        // Compact menu: short label may wrap to 2 lines in its half
-        // cell; the sublabel is dropped (state/destination live in
-        // the label itself) so every row stays one compact height.
-        t.setSingleLine(!compactMenu);
-        if (compactMenu) t.setMaxLines(2);
+        t.setSingleLine(true);
         texts.addView(t);
-        if (!compactMenu && sub != null && !sub.isEmpty()) {
-            TextView s = label(ctx, sub, TEXT_SUB, muted(ctx), false);
+        if (sub != null && !sub.isEmpty()) {
+            TextView s = label(ctx, sub, SECONDARY_SP, muted(ctx), false);
             s.setSingleLine(true);
-            s.setPadding(0, dp(ctx, 2), 0, 0);
+            s.setPadding(0, dp(ctx, SPACING_DP / 2), 0, 0);
             texts.addView(s);
         }
         row.addView(texts, new LinearLayout.LayoutParams(0,
@@ -800,47 +783,58 @@ public final class Ui {
         box.setOrientation(LinearLayout.HORIZONTAL);
         box.setGravity(Gravity.CENTER_VERTICAL);
         if (value != null && !value.isEmpty()) {
-            TextView v = label(ctx, value, 12.5f, accent(ctx), true);
+            TextView v = label(ctx, value, FIELD_LABEL_SP, accent(ctx), true);
             v.setSingleLine(true);
             v.setMaxWidth(dp(ctx, 130));
-            v.setPadding(dp(ctx, 10), dp(ctx, 4), dp(ctx, 10), dp(ctx, 4));
+            v.setPadding(dp(ctx, 12), dp(ctx, SPACING_DP), dp(ctx, 12), dp(ctx, SPACING_DP));
             v.setBackground(rounded(accentSoft(ctx), dp(ctx, RADIUS_PILL)));
             box.addView(v);
         }
         android.widget.FrameLayout chip = new android.widget.FrameLayout(ctx);
         chip.setBackground(rounded(surfaceMuted(ctx), dp(ctx, RADIUS_PILL)));
-        ImageView chev = icon(ctx, R.drawable.ic_chevron_right, muted(ctx), 16);
+        ImageView chev = icon(ctx, R.drawable.ic_chevron_right, muted(ctx), ICON_GLYPH_DP - 4);
         chev.setLayoutParams(new android.widget.FrameLayout.LayoutParams(
-                dp(ctx, 16), dp(ctx, 16), Gravity.CENTER));
+                dp(ctx, ICON_GLYPH_DP - 4), dp(ctx, ICON_GLYPH_DP - 4), Gravity.CENTER));
         chip.addView(chev);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 dp(ctx, 28), dp(ctx, 28));
-        lp.setMargins(dp(ctx, 8), 0, 0, 0);
+        lp.setMargins(dp(ctx, SPACING_DP), 0, 0, 0);
         chip.setLayoutParams(lp);
         box.addView(chip);
         return box;
     }
 
+    /**
+     * Switch with clearly distinguishable states: ON = filled accent track
+     * + white thumb; OFF = mid-grey track (visible on both surfaces) +
+     * light thumb. 48dp minimum touch height.
+     */
     public static Switch toggle(Context ctx, boolean checked,
                                 Consumer<Boolean> onChange) {
         Switch sw = new Switch(ctx);
         sw.setChecked(checked);
+        sw.setMinimumHeight(dp(ctx, TOUCH_MIN_DP));
+        sw.setMinimumWidth(dp(ctx, 48));
+        sw.setContentDescription(checked ? "Đang bật" : "Đang tắt");
         int[][] states = {{android.R.attr.state_checked}, {}};
         sw.setThumbTintList(new ColorStateList(states,
-                new int[]{Color.WHITE, night(ctx) ? 0xFF8A979D : 0xFFFAFAFA}));
+                new int[]{Color.WHITE, night(ctx) ? 0xFFE8ECF2 : 0xFFFFFFFF}));
         sw.setTrackTintList(new ColorStateList(states,
-                new int[]{accent(ctx), night(ctx) ? 0xFF3A454B : 0xFFCFD8DB}));
+                new int[]{accent(ctx), night(ctx) ? 0xFF55606E : 0xFF8A94A6}));
         if (onChange != null) {
-            sw.setOnCheckedChangeListener((v, isChecked) -> onChange.accept(isChecked));
+            sw.setOnCheckedChangeListener((v, isChecked) -> {
+                sw.setContentDescription(isChecked ? "Đang bật" : "Đang tắt");
+                onChange.accept(isChecked);
+            });
         }
         return sw;
     }
 
     /** Status pill: soft bg + coloured label (Đang bật/Đã kết nối…). */
     public static TextView statusPill(Context ctx, String text, boolean ok) {
-        TextView v = label(ctx, text, 12, ok ? success(ctx) : muted(ctx), true);
+        TextView v = label(ctx, text, SECONDARY_SP, ok ? success(ctx) : muted(ctx), true);
         v.setSingleLine(true);
-        v.setPadding(dp(ctx, 10), dp(ctx, 4), dp(ctx, 10), dp(ctx, 4));
+        v.setPadding(dp(ctx, 12), dp(ctx, SPACING_DP), dp(ctx, 12), dp(ctx, SPACING_DP));
         v.setBackground(rounded(ok
                 ? (night(ctx) ? 0xFF173325 : 0xFFE2F4E9)
                 : surfaceMuted(ctx), dp(ctx, RADIUS_PILL)));
@@ -855,36 +849,36 @@ public final class Ui {
         LinearLayout box = new LinearLayout(ctx);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER_HORIZONTAL);
-        box.setPadding(dp(ctx, 32), dp(ctx, 28), dp(ctx, 32), dp(ctx, 20));
+        box.setPadding(dp(ctx, PAGE_MARGIN_DP), dp(ctx, SPACING_DP * 4), dp(ctx, PAGE_MARGIN_DP), dp(ctx, SPACING_DP * 3));
         box.setBackground(rounded(surface(ctx), dp(ctx, RADIUS_CARD)));
         box.setElevation(dp(ctx, Perf.elevationDp(Store.smoothMode(ctx), 2)));
         LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        elp.setMargins(0, 0, 0, dp(ctx, 8));
+        elp.setMargins(dp(ctx, PAGE_MARGIN_DP), 0, dp(ctx, PAGE_MARGIN_DP), dp(ctx, SPACING_DP * 2));
         box.setLayoutParams(elp);
         android.widget.FrameLayout tile = iconTile(ctx, resId, accent(ctx),
                 accentSoft(ctx));
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
-                dp(ctx, 52), dp(ctx, 52));
-        tlp.setMargins(0, 0, 0, dp(ctx, 12));
+                dp(ctx, 36), dp(ctx, 36));
+        tlp.setMargins(0, 0, 0, dp(ctx, 8));
         tile.setLayoutParams(tlp);
         box.addView(tile);
-        TextView t = label(ctx, title, 15.5f, text(ctx), true);
+        TextView t = label(ctx, title, ROW_TEXT_SP, text(ctx), true);
         t.setGravity(Gravity.CENTER);
         box.addView(t);
         if (sub != null && !sub.isEmpty()) {
-            TextView s = label(ctx, sub, 13, muted(ctx), false);
+            TextView s = label(ctx, sub, SECONDARY_SP, muted(ctx), false);
             s.setGravity(Gravity.CENTER);
-            s.setPadding(0, dp(ctx, 5), 0, 0);
+            s.setPadding(0, dp(ctx, SPACING_DP), 0, 0);
             box.addView(s);
         }
         if (action != null && actionLabel != null) {
             View btn = iconLabelButton(ctx, actionIcon, actionLabel,
                     true, false, action);
             LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 48));
-            blp.setMargins(0, dp(ctx, 16), 0, 0);
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, PRIMARY_BUTTON_HEIGHT_DP));
+            blp.setMargins(0, dp(ctx, SPACING_DP * 2), 0, 0);
             btn.setLayoutParams(blp);
             box.addView(btn);
         }
@@ -893,17 +887,17 @@ public final class Ui {
 
     /** Style a text input: soft fill, radius 14, themed text/hint/font. */
     public static EditText styleInput(Context ctx, EditText input) {
-        input.setBackground(rounded(surfaceMuted(ctx), dp(ctx, RADIUS_BUTTON)));
+        input.setBackground(rounded(surfaceMuted(ctx), dp(ctx, RADIUS_INPUT)));
+        input.setMinimumHeight(dp(ctx, INPUT_HEIGHT_DP));
         input.setTextColor(text(ctx));
         input.setHintTextColor(muted(ctx));
         input.setTypeface(font(ctx, false));
-        input.setTextSize(TEXT_ROW);
-        input.setPadding(dp(ctx, 14), dp(ctx, SPACE_MD),
-                dp(ctx, 14), dp(ctx, SPACE_MD));
+        input.setTextSize(ROW_TEXT_SP);
+        input.setPadding(dp(ctx, PAGE_MARGIN_DP), dp(ctx, 8), dp(ctx, PAGE_MARGIN_DP), dp(ctx, 8));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.setMargins(0, dp(ctx, SPACE_SM), 0, dp(ctx, SPACE_SM));
+        lp.setMargins(0, dp(ctx, SPACING_DP), 0, dp(ctx, SPACING_DP));
         input.setLayoutParams(lp);
         return input;
     }
@@ -956,16 +950,16 @@ public final class Ui {
                                     List<Action> actions) {
         LinearLayout root = new LinearLayout(ctx);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackground(roundedTop(bg(ctx), dp(ctx, RADIUS_SHEET)));
-        root.setPadding(dp(ctx, compactMenu ? 10 : SPACE_XL), dp(ctx, compactMenu ? 4 : 10),
-                dp(ctx, compactMenu ? 10 : SPACE_XL), dp(ctx, compactMenu ? 8 : 18));
+        root.setBackground(roundedTop(bg(ctx), dp(ctx, RADIUS_CARD)));
+        root.setPadding(dp(ctx, PAGE_MARGIN_DP), dp(ctx, 8),
+                dp(ctx, PAGE_MARGIN_DP), dp(ctx, PAGE_MARGIN_DP));
 
         View grabber = new View(ctx);
         grabber.setBackground(rounded(dividerColor(ctx), dp(ctx, RADIUS_PILL)));
         LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
                 dp(ctx, 40), dp(ctx, 4));
         glp.gravity = Gravity.CENTER_HORIZONTAL;
-        glp.setMargins(0, 0, 0, dp(ctx, compactMenu ? 4 : 14));
+        glp.setMargins(0, 0, 0, dp(ctx, 8));
         grabber.setLayoutParams(glp);
         root.addView(grabber);
 
@@ -974,17 +968,16 @@ public final class Ui {
         header.setGravity(Gravity.CENTER_VERTICAL);
         if (titleIcon != 0) header.addView(iconTile(ctx, titleIcon,
                 accent(ctx), accentSoft(ctx)));
-        TextView t = label(ctx, title, compactMenu ? 14.5f : 17.5f, text(ctx), true);
-        t.setTypeface(fontBold(ctx));
+        TextView t = label(ctx, title, PAGE_TITLE_SP, text(ctx), true);
         t.setMaxLines(2);
         header.addView(t, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         root.addView(header);
 
         if (message != null && !message.isEmpty()) {
-            TextView m = label(ctx, message, 13, muted(ctx), false);
+            TextView m = label(ctx, message, FIELD_LABEL_SP, muted(ctx), false);
             m.setEllipsize(null);
-            m.setPadding(0, dp(ctx, 8), 0, 0);
+            m.setPadding(0, dp(ctx, SPACING_DP * 2), 0, 0);
             m.setLineSpacing(dp(ctx, 3), 1f);
             root.addView(m);
         }
@@ -992,7 +985,7 @@ public final class Ui {
             LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
-            clp.setMargins(0, dp(ctx, 8), 0, 0);
+            clp.setMargins(0, dp(ctx, SPACING_DP * 2), 0, 0);
             if (content instanceof ScrollView) {
                 // Cap scrollable sheet content so the header and the
                 // icon+label actions always stay on screen.
@@ -1001,7 +994,7 @@ public final class Ui {
                 try {
                     content.measure(
                             View.MeasureSpec.makeMeasureSpec(
-                                    Math.max(0, screenW - dp(ctx, 40)),
+                                    Math.max(0, screenW - dp(ctx, PAGE_MARGIN_DP * 2)),
                                     View.MeasureSpec.EXACTLY),
                             View.MeasureSpec.makeMeasureSpec(0,
                                     View.MeasureSpec.UNSPECIFIED));
@@ -1024,7 +1017,7 @@ public final class Ui {
             LinearLayout actionBox = new LinearLayout(ctx);
             actionBox.setOrientation(actions.size() > 2
                     ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
-            actionBox.setPadding(0, dp(ctx, compactMenu ? 6 : SPACE_LG), 0, 0);
+            actionBox.setPadding(0, dp(ctx, SPACING_DP * 2), 0, 0);
             for (int i = 0; i < actions.size(); i++) {
                 final Action a = actions.get(i);
                 View btn = iconLabelButton(ctx, a.icon, a.label,
@@ -1036,12 +1029,12 @@ public final class Ui {
                 if (actions.size() > 2) {
                     blp = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
-                            dp(ctx, compactMenu ? 36 : 50));
-                    if (i > 0) blp.setMargins(0, dp(ctx, 10), 0, 0);
+                            dp(ctx, PRIMARY_BUTTON_HEIGHT_DP));
+                    if (i > 0) blp.setMargins(0, dp(ctx, SPACING_DP * 2), 0, 0);
                 } else {
                     blp = new LinearLayout.LayoutParams(0,
-                            dp(ctx, compactMenu ? 36 : 50), 1f);
-                    if (i > 0) blp.setMargins(dp(ctx, 10), 0, 0, 0);
+                            dp(ctx, PRIMARY_BUTTON_HEIGHT_DP), 1f);
+                    if (i > 0) blp.setMargins(dp(ctx, SPACING_DP * 2), 0, 0, 0);
                 }
                 btn.setLayoutParams(blp);
                 actionBox.addView(btn);

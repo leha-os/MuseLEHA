@@ -65,7 +65,7 @@ public final class Store {
         c.autoDownload=a.autoDownload;c.dlTypes=a.dlTypes;
         c.dlOnlyNew=a.dlOnlyNew;c.approveMode=a.approveMode;
         c.keepAlive=a.keepAlive;c.silentApprove=a.silentApprove;
-        c.app=a.app;c.note=a.note;c.pinned=a.pinned;c.sortOrder=a.sortOrder;
+        c.app=a.app;c.note=a.note;c.pinned=a.pinned;c.sortOrder=a.sortOrder;c.off=a.off;
         return c;
     }
 
@@ -187,6 +187,10 @@ public final class Store {
         public String app = "muse";
         public String note = "";   // shown only in edit/settings; dot on avatar
         public boolean pinned = false; // priority accounts first in the strip
+        // 1.9.7 Off: hidden from strip + all background activity
+        // paused (token/auto/keep-alive/jobs), login/profile kept
+        // exactly as-is for next week. Never logs out.
+        public boolean off = false;
         public int sortOrder = 0; // user drag order in the strip (0 = slot)
 
         public boolean hasNote() { return note != null && !note.trim().isEmpty(); }
@@ -235,6 +239,7 @@ public final class Store {
                         a.app = "muse"; // 1.8.16 Muse-only: legacy app field ignored
                         a.note = o.optString("note", "");
                         a.pinned = o.optBoolean("pinned", false);
+                        a.off = o.optBoolean("off", false);
                         a.sortOrder = o.optInt("sortOrder", i);
                         // Legacy fields from older versions are ignored:
                         // 1 account = 1 Muse, accounts/logins untouched.
@@ -272,6 +277,7 @@ public final class Store {
                 o.put("app", "muse");
                 o.put("note", a.note == null ? "" : a.note);
                 o.put("pinned", a.pinned);
+                o.put("off", a.off);
                 o.put("sortOrder", a.sortOrder == 0 ? a.slot : a.sortOrder);
                 arr.put(o);
             }
@@ -297,6 +303,7 @@ public final class Store {
         a.app = "muse";
         a.note = "";
         a.pinned = false;
+        a.off = false;
         a.sortOrder = a.slot;
     }
 
@@ -509,7 +516,12 @@ public final class Store {
         public String title = "";
         public long lastOpened;
         public int tokenPercent = -1; // weekly remaining %, -1 unknown
-        public int tokenAdditionalPercent = -1; // additional remaining %
+        // 1.9.7 second meter: additional tokens. -1 = absent/unknown
+        // (badge hidden, never a fake 0%); unlimited confirmed by the
+        // source with no percent shows infinity instead.
+        public int tokenAdditionalPercent = -1;
+        public boolean tokenAdditionalUnlimited = false;
+        public String tokenAdditionalLeft = "";
         public long tokenAt = 0;
     }
 
@@ -520,9 +532,10 @@ public final class Store {
             State c = new State();
             c.lastUrl=cached.lastUrl;c.title=cached.title;
             c.lastOpened=cached.lastOpened;
-            c.tokenPercent=cached.tokenPercent;
+            c.tokenPercent=cached.tokenPercent;c.tokenAt=cached.tokenAt;
             c.tokenAdditionalPercent=cached.tokenAdditionalPercent;
-            c.tokenAt=cached.tokenAt;
+            c.tokenAdditionalUnlimited=cached.tokenAdditionalUnlimited;
+            c.tokenAdditionalLeft=cached.tokenAdditionalLeft;
             return c;
         }
         State s = new State();
@@ -532,15 +545,18 @@ public final class Store {
             s.title = o.optString("title", "");
             s.lastOpened = o.optLong("lastOpened", 0);
             s.tokenPercent = o.optInt("tokenPercent", -1);
-            s.tokenAdditionalPercent =
-                    o.optInt("tokenAdditionalPercent", -1);
+            s.tokenAdditionalPercent = o.optInt("tokenAdditionalPercent", -1);
+            s.tokenAdditionalUnlimited =
+                    o.optBoolean("tokenAdditionalUnlimited", false);
+            s.tokenAdditionalLeft = o.optString("tokenAdditionalLeft", "");
             s.tokenAt = o.optLong("tokenAt", 0);
         }
         State snap = new State();
         snap.lastUrl=s.lastUrl;snap.title=s.title;snap.lastOpened=s.lastOpened;
-        snap.tokenPercent=s.tokenPercent;
+        snap.tokenPercent=s.tokenPercent;snap.tokenAt=s.tokenAt;
         snap.tokenAdditionalPercent=s.tokenAdditionalPercent;
-        snap.tokenAt=s.tokenAt;
+        snap.tokenAdditionalUnlimited=s.tokenAdditionalUnlimited;
+        snap.tokenAdditionalLeft=s.tokenAdditionalLeft;
         stateCache.put(slot, snap);
         stateCacheKey.put(slot, key);
         return s;
@@ -561,16 +577,18 @@ public final class Store {
             o.put("title", newTitle);
             o.put("lastOpened", newOpened);
             o.put("tokenPercent", old.tokenPercent);
-            o.put("tokenAdditionalPercent",
-                    old.tokenAdditionalPercent);
+            o.put("tokenAdditionalPercent", old.tokenAdditionalPercent);
+            o.put("tokenAdditionalUnlimited", old.tokenAdditionalUnlimited);
+            o.put("tokenAdditionalLeft", old.tokenAdditionalLeft);
             o.put("tokenAt", old.tokenAt);
             writeJsonFast(file(ctx, suffix(slot) + "-state.json"), o);
             State snap = new State();
             snap.lastUrl = newUrl; snap.title = newTitle;
             snap.lastOpened = newOpened;
-            snap.tokenPercent = old.tokenPercent;
+            snap.tokenPercent = old.tokenPercent; snap.tokenAt = old.tokenAt;
             snap.tokenAdditionalPercent = old.tokenAdditionalPercent;
-            snap.tokenAt = old.tokenAt;
+            snap.tokenAdditionalUnlimited = old.tokenAdditionalUnlimited;
+            snap.tokenAdditionalLeft = old.tokenAdditionalLeft;
             stateCache.put(slot, snap);
             stateCacheKey.put(slot, fileKey(file(ctx, suffix(slot) + "-state.json")));
         } catch (Exception ignored) {
@@ -578,43 +596,73 @@ public final class Store {
     }
 
     public static void saveToken(Context ctx, int slot, int pct) {
-        saveToken(ctx, slot, pct, -1);
+        if (pct < 0 || pct > 100) return;
+        State old = loadState(ctx, slot);
+        saveTokenMeters(ctx, slot, pct, old.tokenAdditionalPercent,
+                old.tokenAdditionalUnlimited, old.tokenAdditionalLeft);
     }
 
-    /**
-     * Cache weekly + additional remaining %. A -1 side keeps its
-     * previous value (partial data never blanks a known badge);
-     * both -1 is a no-op. tokenAt moves only on a real value.
-     */
-    public static void saveToken(Context ctx, int slot, int pct,
-                                 int additionalPct) {
-        boolean weeklyOk = pct >= 0 && pct <= 100;
-        boolean additionalOk = additionalPct >= 0 && additionalPct <= 100;
-        if (!weeklyOk && !additionalOk) return;
+    /** Save both token meters. A meter reported unknown (-1) never
+     *  erases a known stored value: badges must not disappear or
+     *  fall back to -- on account switch / a failed light read.
+     *  Only a source-confirmed value (incl. real 0%) replaces it. */
+    public static void saveTokenMeters(Context ctx, int slot, int weekly,
+            int additional, boolean additionalUnlimited,
+            String additionalLeft) {
         try {
             State old = loadState(ctx, slot);
-            int weekly = weeklyOk ? pct : old.tokenPercent;
-            int additional = additionalOk ? additionalPct
-                    : old.tokenAdditionalPercent;
+            int w = weekly >= 0 && weekly <= 100 ? weekly : old.tokenPercent;
+            int a = additional >= 0 && additional <= 100
+                    ? additional : old.tokenAdditionalPercent;
+            boolean unlim = additionalUnlimited
+                    || (additional < 0 && old.tokenAdditionalUnlimited);
+            String left = additionalLeft != null
+                    && !additionalLeft.isEmpty() ? additionalLeft
+                    : old.tokenAdditionalLeft;
             JSONObject o = new JSONObject();
             o.put("lastUrl", old.lastUrl);
             o.put("title", old.title);
             o.put("lastOpened", old.lastOpened);
-            o.put("tokenPercent", weekly);
-            o.put("tokenAdditionalPercent", additional);
+            o.put("tokenPercent", w);
+            o.put("tokenAdditionalPercent", a);
+            o.put("tokenAdditionalUnlimited", unlim);
+            o.put("tokenAdditionalLeft", left == null ? "" : left);
             long now = System.currentTimeMillis();
             o.put("tokenAt", now);
             writeJsonFast(file(ctx, suffix(slot) + "-state.json"), o);
             State snap = new State();
             snap.lastUrl = old.lastUrl; snap.title = old.title;
             snap.lastOpened = old.lastOpened;
-            snap.tokenPercent = weekly;
-            snap.tokenAdditionalPercent = additional;
-            snap.tokenAt = now;
+            snap.tokenPercent = w; snap.tokenAt = now;
+            snap.tokenAdditionalPercent = a;
+            snap.tokenAdditionalUnlimited = unlim;
+            snap.tokenAdditionalLeft = left == null ? "" : left;
             stateCache.put(slot, snap);
             stateCacheKey.put(slot,
                     fileKey(file(ctx, suffix(slot) + "-state.json")));
         } catch (Exception ignored) {}
+    }
+
+    /** Change key over every account's token state + off flag, so a
+     *  strip in another process rebuilds when any badge changes
+     *  (accounts.json mtime alone missed token-only updates). */
+    public static long tokenStateKey(Context ctx) {
+        long h = 1469598103934665603L;
+        for (Account a : loadAccounts(ctx)) {
+            State st = loadState(ctx, a.slot);
+            long v = a.slot * 1000003L + (a.off ? 7 : 0)
+                    + (st.tokenPercent + 2) * 131L
+                    + (st.tokenAdditionalPercent + 2) * 137L
+                    + (st.tokenAdditionalUnlimited ? 139 : 0)
+                    + st.tokenAt / 1000L;
+            h = (h ^ v) * 1099511628211L;
+        }
+        return h;
+    }
+
+    public static boolean isOff(Context ctx, int slot) {
+        try { return loadAccount(ctx, slot).off; }
+        catch (Exception e) { return false; }
     }
 
     public static void deleteState(Context ctx, int slot) {

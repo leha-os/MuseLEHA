@@ -148,27 +148,29 @@ public class TeamActivity extends Activity {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 6));
+        bar.setMinimumHeight(Ui.dp(this, Ui.HEADER_HEIGHT_DP));
+        bar.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP),
+                Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP));
         bar.addView(Ui.iconButton(this, R.drawable.ic_arrow_left, "Quay lại",
                 Ui.text(this), v -> onBackPressed()));
-        TextView t = Ui.label(this, title, 19, Ui.text(this), true);
+        TextView t = Ui.label(this, title, Ui.PAGE_TITLE_SP, Ui.text(this), true);
         t.setSingleLine(true);
-        t.setPadding(Ui.dp(this, 6), 0, 0, 0);
+        t.setPadding(Ui.dp(this, Ui.SPACING_DP * 2), 0, 0, 0);
         bar.addView(t, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         for (View action : topActions) bar.addView(action);
         root.addView(bar);
         LinearLayout tabs = new LinearLayout(this);
         tabs.setOrientation(LinearLayout.HORIZONTAL);
-        tabs.setPadding(Ui.dp(this, 12), Ui.dp(this, 4), Ui.dp(this, 12), Ui.dp(this, 8));
+        tabs.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP), Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP));
         View wfTab = Ui.iconLabelButton(this, R.drawable.ic_users, "Workflow", true, false, v -> { screen = SCREEN_LIST; render(); });
-        tabs.addView(wfTab, new LinearLayout.LayoutParams(0, Ui.dp(this, 48), 1f));
+        tabs.addView(wfTab, new LinearLayout.LayoutParams(0, Ui.dp(this, Ui.TOUCH_MIN_DP), 1f));
         root.addView(tabs);
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(0, 0, 0, Ui.dp(this, 28));
+        body.setPadding(0, 0, 0, Ui.dp(this, Ui.SPACING_DP * 3));
         scroll.addView(body);
         root.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -215,16 +217,16 @@ public class TeamActivity extends Activity {
         LinearLayout pill = new LinearLayout(this);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setPadding(Ui.dp(this, 10), Ui.dp(this, 5), Ui.dp(this, 12), Ui.dp(this, 5));
+        pill.setPadding(Ui.dp(this, 12), Ui.dp(this, Ui.SPACING_DP), Ui.dp(this, 12), Ui.dp(this, Ui.SPACING_DP));
         pill.setBackground(Ui.rounded(bg, Ui.dp(this, Ui.RADIUS_PILL)));
         pill.setContentDescription(wf.statusLabel());
-        android.widget.ImageView iv = Ui.icon(this, icon, fg, 15);
+        android.widget.ImageView iv = Ui.icon(this, icon, fg, Ui.ICON_GLYPH_DP - 4);
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
-                Ui.dp(this, 15), Ui.dp(this, 15));
-        ilp.setMargins(0, 0, Ui.dp(this, 5), 0);
+                Ui.dp(this, Ui.ICON_GLYPH_DP - 4), Ui.dp(this, Ui.ICON_GLYPH_DP - 4));
+        ilp.setMargins(0, 0, Ui.dp(this, Ui.SPACING_DP), 0);
         iv.setLayoutParams(ilp);
         pill.addView(iv);
-        TextView tv = Ui.label(this, wf.statusLabel(), 12.5f, fg, true);
+        TextView tv = Ui.label(this, wf.statusLabel(), Ui.SECONDARY_SP, fg, true);
         tv.setSingleLine(true);
         pill.addView(tv);
         return pill;
@@ -268,12 +270,7 @@ public class TeamActivity extends Activity {
                 Ui.iconButton(this, R.drawable.ic_plus, "Tạo mới",
                         Ui.accent(this), v -> startCreate()));
         List<TeamStore.Workflow> workflows = TeamStore.loadAll(this);
-        TextView intro = Ui.label(this,
-                "Làm → Kiểm chéo → Chốt final.",
-                13.5f, Ui.muted(this), false);
-        intro.setPadding(Ui.dp(this, 20), Ui.dp(this, 4), Ui.dp(this, 20), 0);
-        intro.setLineSpacing(Ui.dp(this, 3), 1f);
-        body.addView(intro);
+        body.addView(stepper());
         renderCommonFrame(body);
         if (workflows.isEmpty()) {
             body.addView(Ui.emptyState(this, R.drawable.ic_users,
@@ -283,12 +280,12 @@ public class TeamActivity extends Activity {
                     v -> startCreate()));
             LinearLayout tpl = new LinearLayout(this);
             tpl.setOrientation(LinearLayout.HORIZONTAL);
-            tpl.setPadding(Ui.dp(this, 16), 0, Ui.dp(this, 16), 0);
+            tpl.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), 0, Ui.dp(this, Ui.PAGE_MARGIN_DP), 0);
             View tplBtn = Ui.iconLabelButton(this, R.drawable.ic_zap,
                     "Dùng mẫu có sẵn", true, false,
                     v -> chooseTemplate());
             tpl.addView(tplBtn, new LinearLayout.LayoutParams(0,
-                    Ui.dp(this, 52), 1f));
+                    Ui.dp(this, Ui.PRIMARY_BUTTON_HEIGHT_DP), 1f));
             body.addView(tpl);
         } else {
             body.addView(Ui.groupTitle(this, R.drawable.ic_list, "Quy trình"));
@@ -296,56 +293,142 @@ public class TeamActivity extends Activity {
                 body.addView(workflowCard(wf));
             }
         }
-        LinearLayout tpl2 = new LinearLayout(this);
-        tpl2.setOrientation(LinearLayout.HORIZONTAL);
-        tpl2.setPadding(Ui.dp(this, 16), Ui.dp(this, 4), Ui.dp(this, 16), 0);
-        tpl2.addView(Ui.iconLabelButton(this, R.drawable.ic_zap,
-                "Workflow mẫu", false, false, v -> chooseTemplate()),
-                new LinearLayout.LayoutParams(0, Ui.dp(this, 52), 1f));
-        body.addView(tpl2);
+        if (!workflows.isEmpty()) {
+            LinearLayout tpl2 = new LinearLayout(this);
+            tpl2.setOrientation(LinearLayout.HORIZONTAL);
+            tpl2.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP),
+                    Ui.dp(this, Ui.PAGE_MARGIN_DP), 0);
+            tpl2.addView(Ui.iconLabelButton(this, R.drawable.ic_zap,
+                    "Workflow mẫu", false, false, v -> chooseTemplate()),
+                    new LinearLayout.LayoutParams(0, Ui.dp(this, Ui.PRIMARY_BUTTON_HEIGHT_DP), 1f));
+            body.addView(tpl2);
+        }
         body.addView(Ui.groupTitle(this, R.drawable.ic_info, "Giới hạn cần biết"));
         LinearLayout note = Ui.card(this);
         TextView noteText = Ui.label(this,
                 "Chạy qua web Muse; bật Tự tải tệp để thu file. "
                         + "Bạn duyệt bản final trước khi gửi ra ngoài.",
-                13, Ui.muted(this), false);
-        noteText.setPadding(Ui.dp(this, 16), Ui.dp(this, 14),
-                Ui.dp(this, 16), Ui.dp(this, 14));
-        noteText.setLineSpacing(Ui.dp(this, 3), 1f);
+                Ui.SECONDARY_SP, Ui.muted(this), false);
+        noteText.setEllipsize(null);
+        noteText.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, 6),
+                Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, 12));
+        noteText.setLineSpacing(Ui.dp(this, Ui.SPACING_DP / 2), 1f);
         note.addView(noteText);
         body.addView(note);
     }
 
-    /** 1.8.9 one common frame: presence, threads, messages/product
+    /** Compact stepper: Làm → Kiểm chéo → Chốt final, one row in a card. */
+    private View stepper() {
+        LinearLayout card = Ui.groupedCard(this);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER);
+        row.setMinimumHeight(Ui.dp(this, Ui.TOUCH_MIN_DP));
+        row.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP),
+                Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP * 2));
+        row.setContentDescription("Làm → Kiểm chéo → Chốt final");
+        String[] steps = {"Làm", "Kiểm chéo", "Chốt final"};
+        int[] icons = {R.drawable.ic_edit, R.drawable.ic_search,
+                R.drawable.ic_check_circle};
+        for (int i = 0; i < steps.length; i++) {
+            if (i > 0) {
+                TextView arrow = Ui.label(this, "→", Ui.FIELD_LABEL_SP,
+                        Ui.muted(this), true);
+                arrow.setPadding(Ui.dp(this, Ui.SPACING_DP * 2), 0,
+                        Ui.dp(this, Ui.SPACING_DP * 2), 0);
+                row.addView(arrow);
+            }
+            row.addView(Ui.icon(this, icons[i], Ui.accent(this),
+                    Ui.ICON_GLYPH_DP - 4));
+            TextView step = Ui.label(this, steps[i], Ui.FIELD_LABEL_SP,
+                    Ui.text(this), true);
+            step.setSingleLine(true);
+            step.setPadding(Ui.dp(this, Ui.SPACING_DP), 0, 0, 0);
+            row.addView(step);
+        }
+        card.addView(row);
+        return card;
+    }
+
+    /** Member chip: avatar + name + role (Chủ đội/Thành viên) + status
+     *  dot + "Đang mở"/"Chưa mở". Chips scroll sideways so the status,
+     *  chat and composer stay on one screen. */
+    private View memberChip(View avatar, String name, String role, boolean open) {
+        LinearLayout chip = new LinearLayout(this);
+        chip.setOrientation(LinearLayout.HORIZONTAL);
+        chip.setGravity(Gravity.CENTER_VERTICAL);
+        chip.setMinimumHeight(Ui.dp(this, Ui.TOUCH_MIN_DP));
+        chip.setPadding(Ui.dp(this, Ui.SPACING_DP * 2), Ui.dp(this, Ui.SPACING_DP),
+                Ui.dp(this, 12), Ui.dp(this, Ui.SPACING_DP));
+        chip.setBackground(Ui.rounded(Ui.surface(this), Ui.dp(this, Ui.RADIUS_BUTTON)));
+        chip.setElevation(Ui.dp(this, 1));
+        chip.setContentDescription(name + " · " + role + " · "
+                + (open ? "Đang mở" : "Chưa mở"));
+        chip.addView(avatar);
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setPadding(Ui.dp(this, Ui.SPACING_DP), 0, 0, 0);
+        TextView n = Ui.label(this, name, Ui.FIELD_LABEL_SP, Ui.text(this), true);
+        n.setSingleLine(true);
+        texts.addView(n);
+        LinearLayout status = new LinearLayout(this);
+        status.setOrientation(LinearLayout.HORIZONTAL);
+        status.setGravity(Gravity.CENTER_VERTICAL);
+        View dot = new View(this);
+        dot.setBackground(Ui.circle(open ? Ui.success(this) : Ui.muted(this)));
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(
+                Ui.dp(this, Ui.SPACING_DP * 2), Ui.dp(this, Ui.SPACING_DP * 2));
+        dotLp.setMargins(0, 0, Ui.dp(this, Ui.SPACING_DP), 0);
+        dot.setLayoutParams(dotLp);
+        status.addView(dot);
+        TextView st = Ui.label(this, role + " · " + (open ? "Đang mở" : "Chưa mở"),
+                Ui.SECTION_SP, Ui.muted(this), false);
+        st.setSingleLine(true);
+        status.addView(st);
+        texts.addView(status);
+        chip.addView(texts);
+        return chip;
+    }
+
+    /** One common frame: presence, threads, messages/product
      *  cards with approval, composer with auto-relay toggle. */
     private void renderCommonFrame(LinearLayout body) {
         body.addView(Ui.groupTitle(this, R.drawable.ic_message,
                 "Khung trao đổi chung"));
-        // Presence: Bạn + every used Muse (warm = in open order).
-        LinearLayout presence = Ui.card(this);
-        StringBuilder pres = new StringBuilder("Bạn · Chủ đội");
+        // Presence chips: Bạn (Chủ đội) + every used Muse (Thành viên).
         java.util.List<Integer> warm = Store.openOrder(this);
+        LinearLayout chipRow = new LinearLayout(this);
+        chipRow.setOrientation(LinearLayout.HORIZONTAL);
+        chipRow.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP),
+                Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP));
+        View you = memberChip(Ui.avatar(this, "B", Ui.accent(this),
+                Ui.ICON_BOX_DP - 4, Ui.FIELD_LABEL_SP), "Bạn", "Chủ đội", true);
+        chipRow.addView(you);
         for (Store.Account a : Store.loadAccounts(this)) {
             if (!a.used()) continue;
-            pres.append("\n").append(a.displayName()).append(" · ")
-                    .append(warm.contains(a.slot)
-                            ? "Đang mở sẵn" : "Chưa mở");
+            View chip = memberChip(Ui.avatarView(this, a, Ui.ICON_BOX_DP - 4,
+                    Ui.FIELD_LABEL_SP), a.displayName(), "Thành viên",
+                    warm.contains(a.slot));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            clp.setMargins(Ui.dp(this, Ui.SPACING_DP * 2), 0, 0, 0);
+            chip.setLayoutParams(clp);
+            chipRow.addView(chip);
         }
-        TextView presText = Ui.label(this, pres.toString(), 13,
-                Ui.muted(this), false);
-        presText.setPadding(Ui.dp(this, 16), Ui.dp(this, 12),
-                Ui.dp(this, 16), Ui.dp(this, 12));
-        presText.setLineSpacing(Ui.dp(this, 4), 1f);
-        presence.addView(presText);
-        body.addView(presence);
+        android.widget.HorizontalScrollView chipScroll =
+                new android.widget.HorizontalScrollView(this);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        chipScroll.addView(chipRow);
+        body.addView(chipScroll);
 
         java.util.List<TeamChatStore.Message> messages =
                 TeamChatStore.load(this);
         // Thread filter chips: Tất cả / Trao đổi chung / workflows.
         LinearLayout chips = new LinearLayout(this);
         chips.setOrientation(LinearLayout.HORIZONTAL);
-        chips.setPadding(Ui.dp(this, 16), Ui.dp(this, 8),
-                Ui.dp(this, 16), Ui.dp(this, 2));
+        chips.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP),
+                Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP * 2));
         String[][] chipDefs = {{"all", "Tất cả"},
                 {"direct", "Trao đổi chung"}};
         for (String[] def : chipDefs) {
@@ -354,8 +437,8 @@ public class TeamActivity extends Activity {
                     def[1], key.equals(teamThread), false,
                     v -> { teamThread = key; render(); });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    0, Ui.dp(this, 42), 1f);
-            if (!"all".equals(key)) lp.setMargins(Ui.dp(this, 8), 0, 0, 0);
+                    0, Ui.dp(this, Ui.TOUCH_MIN_DP), 1f);
+            if (!"all".equals(key)) lp.setMargins(Ui.dp(this, Ui.SPACING_DP * 2), 0, 0, 0);
             chips.addView(b, lp);
         }
         body.addView(chips);
@@ -407,9 +490,10 @@ public class TeamActivity extends Activity {
         if (shown == 0) {
             TextView empty = Ui.label(this,
                     "Chưa có trao đổi nào. Nhắn ở ô dưới để giao việc cho cả đội.",
-                    13, Ui.muted(this), false);
-            empty.setPadding(Ui.dp(this, 16), Ui.dp(this, 12),
-                    Ui.dp(this, 16), Ui.dp(this, 12));
+                    Ui.SECONDARY_SP, Ui.muted(this), false);
+            empty.setEllipsize(null);
+            empty.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, 6),
+                    Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, 12));
             feed.addView(empty);
         }
         body.addView(feed);
@@ -449,19 +533,19 @@ public class TeamActivity extends Activity {
                 Ui.toggle(this, teamAutoRelay,
                         v -> { teamAutoRelay = v; render(); }), null));
         EditText input = new EditText(this);
-        input.setHint("Nhắn chung cho cả đội / giao việc…");
-        input.setMinLines(2);
+        input.setHint("Nhắn chung cho cả đội/giao việc…");
+        input.setMinLines(1);
         Ui.styleInput(this, input);
         LinearLayout inputPad = new LinearLayout(this);
-        inputPad.setPadding(Ui.dp(this, 16), Ui.dp(this, 8),
-                Ui.dp(this, 16), Ui.dp(this, 4));
+        inputPad.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP),
+                Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP));
         inputPad.addView(input, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
         composer.addView(inputPad);
         LinearLayout sendRow = new LinearLayout(this);
-        sendRow.setPadding(Ui.dp(this, 16), Ui.dp(this, 6),
-                Ui.dp(this, 16), Ui.dp(this, 12));
+        sendRow.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP),
+                Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, 12));
         sendRow.addView(Ui.iconLabelButton(this, R.drawable.ic_send,
                 "Gửi cho đội", true, false, v -> {
                     String text = input.getText().toString().trim();
@@ -512,7 +596,7 @@ public class TeamActivity extends Activity {
                                 : "Một số Muse chưa nhận được");
                     }
                     render();
-                }), new LinearLayout.LayoutParams(0, Ui.dp(this, 50), 1f));
+                }), new LinearLayout.LayoutParams(0, Ui.dp(this, Ui.PRIMARY_BUTTON_HEIGHT_DP), 1f));
         composer.addView(sendRow);
         body.addView(composer);
     }
@@ -520,14 +604,14 @@ public class TeamActivity extends Activity {
     private View workflowCard(TeamStore.Workflow wf) {
         LinearLayout card = Ui.card(this);
         LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) card.getLayoutParams();
-        lp.setMargins(Ui.dp(this, 16), 0, Ui.dp(this, 16), Ui.dp(this, 12));
+        lp.setMargins(Ui.dp(this, Ui.PAGE_MARGIN_DP), 0, Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, 12));
         card.setLayoutParams(lp);
         card.setClickable(true);
-        card.setBackground(Ui.rounded(Ui.surface(this), Ui.dp(this, 23)));
+        card.setBackground(Ui.rounded(Ui.surface(this), Ui.dp(this, Ui.RADIUS_CARD)));
         card.setClipToOutline(true);
         card.setElevation(Ui.dp(this, 2));
         card.setForeground(Ui.boundedRipple(this,
-                android.graphics.Color.TRANSPARENT, 23));
+                android.graphics.Color.TRANSPARENT, Ui.RADIUS_CARD));
         card.setFocusable(true);
         card.setContentDescription(wf.name);
         card.setOnClickListener(v -> {
@@ -539,30 +623,30 @@ public class TeamActivity extends Activity {
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        head.setPadding(Ui.dp(this, 16), Ui.dp(this, 14), Ui.dp(this, 12), 0);
-        TextView name = Ui.label(this, wf.name, 16.5f, Ui.text(this), true);
+        head.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, 8), Ui.dp(this, 8), 0);
+        TextView name = Ui.label(this, wf.name, Ui.ROW_TEXT_SP, Ui.text(this), true);
         name.setSingleLine(true);
         head.addView(name, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         head.addView(statusPill(wf));
         card.addView(head);
-        TextView roles = Ui.label(this, roleLine(wf), 13, Ui.muted(this), false);
-        roles.setPadding(Ui.dp(this, 16), Ui.dp(this, 6), Ui.dp(this, 16), 0);
+        TextView roles = Ui.label(this, roleLine(wf), Ui.SECONDARY_SP, Ui.muted(this), false);
+        roles.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP), Ui.dp(this, Ui.PAGE_MARGIN_DP), 0);
         roles.setSingleLine(true);
         card.addView(roles);
         TextView wake = Ui.label(this, wakeupLine(wf)
                 + " · tối đa " + wf.maxRounds + " vòng kiểm chéo",
-                13, Ui.muted(this), false);
-        wake.setPadding(Ui.dp(this, 16), Ui.dp(this, 3), Ui.dp(this, 16), 0);
+                Ui.SECONDARY_SP, Ui.muted(this), false);
+        wake.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP / 2), Ui.dp(this, Ui.PAGE_MARGIN_DP), 0);
         wake.setSingleLine(true);
         card.addView(wake);
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setPadding(Ui.dp(this, 12), Ui.dp(this, 10),
+        actions.setPadding(Ui.dp(this, 8), Ui.dp(this, Ui.SPACING_DP),
                 Ui.dp(this, 12), Ui.dp(this, 12));
         View run = Ui.iconLabelButton(this, R.drawable.ic_play, "Chạy ngay",
                 false, false, v -> runNow(wf.id));
-        actions.addView(run, new LinearLayout.LayoutParams(0, Ui.dp(this, 46), 1f));
+        actions.addView(run, new LinearLayout.LayoutParams(0, Ui.dp(this, Ui.TOUCH_MIN_DP), 1f));
         View open = Ui.iconLabelButton(this, R.drawable.ic_eye, "Chi tiết",
                 false, false, v -> {
                     detailId = wf.id;
@@ -571,8 +655,8 @@ public class TeamActivity extends Activity {
                     render();
                 });
         LinearLayout.LayoutParams olp = new LinearLayout.LayoutParams(
-                0, Ui.dp(this, 46), 1f);
-        olp.setMargins(Ui.dp(this, 10), 0, 0, 0);
+                0, Ui.dp(this, Ui.TOUCH_MIN_DP), 1f);
+        olp.setMargins(Ui.dp(this, Ui.SPACING_DP * 2), 0, 0, 0);
         open.setLayoutParams(olp);
         actions.addView(open);
         card.addView(actions);
@@ -604,18 +688,20 @@ public class TeamActivity extends Activity {
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        head.setPadding(Ui.dp(this, 16), Ui.dp(this, 14), Ui.dp(this, 16), Ui.dp(this, 6));
-        TextView task = Ui.label(this, wf.task, 14.5f, Ui.text(this), false);
-        task.setLineSpacing(Ui.dp(this, 3), 1f);
+        head.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, 8), Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP));
+        TextView task = Ui.label(this, wf.task, Ui.ROW_TEXT_SP, Ui.text(this), false);
+        task.setLineSpacing(Ui.dp(this, Ui.SPACING_DP / 2), 1f);
         head.addView(task, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         head.addView(statusPill(wf));
         card.addView(head);
         if (TeamEngine.ST_ERROR.equals(wf.status) && !wf.errorReason.isEmpty()) {
             TextView err = Ui.label(this, "Lỗi: " + wf.errorReason,
-                    13.5f, Ui.danger(this), true);
-            err.setPadding(Ui.dp(this, 16), Ui.dp(this, 4), Ui.dp(this, 16), Ui.dp(this, 8));
-            err.setLineSpacing(Ui.dp(this, 3), 1f);
+                    Ui.FIELD_LABEL_SP, Ui.danger(this), true);
+            err.setEllipsize(null);
+            err.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP),
+                    Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP * 2));
+            err.setLineSpacing(Ui.dp(this, Ui.SPACING_DP / 2), 1f);
             card.addView(err);
         }
         card.addView(Ui.divider(this));
@@ -656,10 +742,11 @@ public class TeamActivity extends Activity {
             TextView gateText = Ui.label(this,
                     "Chốt final đã xong. Xem báo cáo rồi duyệt để gửi tới đích, "
                             + "hoặc không gửi ra ngoài.",
-                    13.5f, Ui.muted(this), false);
-            gateText.setPadding(Ui.dp(this, 16), Ui.dp(this, 14),
-                    Ui.dp(this, 16), Ui.dp(this, 6));
-            gateText.setLineSpacing(Ui.dp(this, 3), 1f);
+                    Ui.FIELD_LABEL_SP, Ui.muted(this), false);
+            gateText.setEllipsize(null);
+            gateText.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, 8),
+                    Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP));
+            gateText.setLineSpacing(Ui.dp(this, Ui.SPACING_DP / 2), 1f);
             gate.addView(gateText);
             gate.addView(actionRow(
                     Ui.iconLabelButton(this, R.drawable.ic_eye, "Xem báo cáo",
@@ -758,10 +845,10 @@ public class TeamActivity extends Activity {
                 if (shown > 0) log.addView(Ui.divider(this));
                 TextView tv = Ui.label(this,
                         fmt.format(new Date(e.time)) + " · " + e.text,
-                        13, Ui.text(this), false);
-                tv.setPadding(Ui.dp(this, 16), Ui.dp(this, 9),
-                        Ui.dp(this, 16), Ui.dp(this, 9));
-                tv.setLineSpacing(Ui.dp(this, 2), 1f);
+                        Ui.SECONDARY_SP, Ui.text(this), false);
+                tv.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP * 2),
+                        Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP * 2));
+                tv.setLineSpacing(Ui.dp(this, Ui.SPACING_DP / 2), 1f);
                 log.addView(tv);
                 shown++;
             }
@@ -812,12 +899,12 @@ public class TeamActivity extends Activity {
     private View actionRow(View left, View right) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(Ui.dp(this, 12), Ui.dp(this, 6), Ui.dp(this, 12), Ui.dp(this, 6));
-        row.addView(left, new LinearLayout.LayoutParams(0, Ui.dp(this, 48), 1f));
+        row.setPadding(Ui.dp(this, 12), Ui.dp(this, Ui.SPACING_DP), Ui.dp(this, 12), Ui.dp(this, Ui.SPACING_DP));
+        row.addView(left, new LinearLayout.LayoutParams(0, Ui.dp(this, Ui.TOUCH_MIN_DP), 1f));
         if (right != null) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    0, Ui.dp(this, 48), 1f);
-            lp.setMargins(Ui.dp(this, 10), 0, 0, 0);
+                    0, Ui.dp(this, Ui.TOUCH_MIN_DP), 1f);
+            lp.setMargins(Ui.dp(this, Ui.SPACING_DP * 2), 0, 0, 0);
             right.setLayoutParams(lp);
             row.addView(right);
         }
@@ -836,8 +923,8 @@ public class TeamActivity extends Activity {
             toast("Chưa có báo cáo final. Chạy quy trình tới bước Chốt final trước.");
             return;
         }
-        TextView tv = Ui.label(this, report, 13.5f, Ui.text(this), false);
-        tv.setLineSpacing(Ui.dp(this, 3), 1f);
+        TextView tv = Ui.label(this, report, Ui.FIELD_LABEL_SP, Ui.text(this), false);
+        tv.setLineSpacing(Ui.dp(this, Ui.SPACING_DP / 2), 1f);
         tv.setTextIsSelectable(true);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(tv);
@@ -877,50 +964,108 @@ public class TeamActivity extends Activity {
         render();
     }
 
+    /** Six built-in token-optimizing workflow templates (1.9.7). */
     private void chooseTemplate() {
-        String[] labels = {"Làm – Kiểm – Chốt", "Nghiên cứu – Tổng hợp",
-                "Code – Review – Test", "Thiết kế – Phản biện",
-                "Nội dung – Biên tập"};
-        int[] icons = {R.drawable.ic_users, R.drawable.ic_search,
-                R.drawable.ic_list, R.drawable.ic_palette, R.drawable.ic_edit};
+        String[] labels = new String[WorkflowTemplates.TEMPLATES.size()];
+        int[] icons = new int[labels.length];
+        for (int i = 0; i < labels.length; i++) {
+            labels[i] = WorkflowTemplates.TEMPLATES.get(i).name;
+            icons[i] = R.drawable.ic_zap;
+        }
         Ui.choiceSheet(this, R.drawable.ic_zap, "Workflow mẫu",
-                labels, icons, -1, this::startTemplate);
+                labels, icons, -1, this::showTemplate);
     }
 
-    /** 1-tap template: Làm/Kiểm chéo/Chốt final + checklist mẫu, 2 vòng,
-     *  cổng duyệt bật. User only fills the task and saves. */
-    private void startTemplate(int which) {
+    private List<WorkflowTemplates.AccountInfo> routerAccounts() {
+        List<WorkflowTemplates.AccountInfo> out = new ArrayList<>();
+        for (Store.Account a : Store.orderedAccounts(this)) {
+            if (!a.used()) continue;
+            Store.State st = Store.loadState(this, a.slot);
+            out.add(new WorkflowTemplates.AccountInfo(a.slot,
+                    a.displayName(), true, a.off, false,
+                    st.tokenPercent, st.tokenAdditionalPercent,
+                    st.tokenAdditionalUnlimited));
+        }
+        return out;
+    }
+
+    /**
+     * Template detail: trigger/steps/token-saving/stop, status,
+     * token/Off account cards and the router proposal. Router
+     * only proposes — roles are filled only when Ha taps
+     * "Chị bấm giao việc theo đề xuất" (or picks roles herself).
+     */
+    private void showTemplate(int which) {
+        if (which < 0 || which >= WorkflowTemplates.TEMPLATES.size()) return;
+        final WorkflowTemplates.Template t =
+                WorkflowTemplates.TEMPLATES.get(which);
+        final WorkflowTemplates.RouterResult router =
+                WorkflowTemplates.propose(routerAccounts());
+        StringBuilder msg = new StringBuilder();
+        msg.append("Trạng thái: ")
+                .append(WorkflowTemplates.statusLabel("cho-duyet"))
+                .append("\nKích hoạt: ").append(t.trigger).append("\n\n");
+        for (int i = 0; i < t.steps.size(); i++) {
+            msg.append(i + 1).append(". ").append(t.steps.get(i)).append('\n');
+        }
+        msg.append("\nTiết kiệm token: ").append(t.tokenSaving);
+        msg.append("\n\nĐiểm dừng/báo cáo: ").append(t.stop);
+        msg.append("\n\nĐề xuất phân vai theo token (chưa giao việc):");
+        if (router.proposals.isEmpty()) {
+            msg.append("\nChưa có tài khoản phù hợp (còn token, không Off).");
+        }
+        for (WorkflowTemplates.Proposal pr : router.proposals) {
+            msg.append('\n').append(TeamEngine.stepLabel(pr.role))
+                    .append(": ").append(pr.account.name)
+                    .append(" — ").append(pr.reason);
+        }
+        for (WorkflowTemplates.Excluded ex : router.excluded) {
+            msg.append('\n').append(ex.account.name)
+                    .append(" — không đề xuất: ").append(ex.reason)
+                    .append(" (").append(WorkflowTemplates.tokenLine(ex.account))
+                    .append(')');
+        }
+        List<Ui.Action> actions = new ArrayList<>();
+        actions.add(Ui.primary(R.drawable.ic_check,
+                "Chị bấm giao việc theo đề xuất",
+                () -> startTemplate(t, router, true)));
+        actions.add(new Ui.Action(R.drawable.ic_edit,
+                "Tự chọn phân vai", false, false,
+                () -> startTemplate(t, router, false)));
+        actions.add(Ui.cancelAction());
+        ScrollView scroll = new ScrollView(this);
+        TextView tv = Ui.label(this, msg.toString(), Ui.SECONDARY_SP,
+                Ui.text(this), false);
+        tv.setEllipsize(null);
+        tv.setLineSpacing(Ui.dp(this, Ui.SPACING_DP / 2), 1f);
+        scroll.addView(tv);
+        Ui.sheet(this, R.drawable.ic_zap, t.name, null, scroll, actions);
+    }
+
+    /** Prefill editor from a template. Roles come from the router
+     *  proposal ONLY on Ha's tap (confirmProposal); otherwise the
+     *  role slots stay empty for her to pick. Never auto-assign. */
+    private void startTemplate(WorkflowTemplates.Template t,
+                               WorkflowTemplates.RouterResult router,
+                               boolean confirmProposal) {
         startCreate();
-        String[] names = {"Làm – Kiểm – Chốt", "Nghiên cứu – Tổng hợp",
-                "Code – Review – Test", "Thiết kế – Phản biện",
-                "Nội dung – Biên tập"};
-        draft.name = names[Math.max(0, Math.min(which, names.length - 1))];
-        draft.task = "";
+        draft.name = t.name;
+        draft.task = t.taskText();
         draft.checklist.clear();
-        draft.checklist.add("Đúng yêu cầu nhiệm vụ, không thiếu phần nào");
-        draft.checklist.add("Số liệu/nội dung chính xác, có dẫn chứng");
-        draft.checklist.add("Trình bày rõ ràng, không lỗi chính tả");
-        draft.checklist.add("Có file kết quả đính kèm (nếu nhiệm vụ cần file)");
-        if (which == 1) {
-            draft.checklist.clear();
-            draft.checklist.add("Có nguồn dẫn chứng cho mỗi kết luận");
-            draft.checklist.add("Tổng hợp rõ điểm giống/khác giữa các nguồn");
-            draft.checklist.add("Nêu rủi ro và phần chưa chắc chắn");
-        } else if (which == 2) {
-            draft.checklist.clear();
-            draft.checklist.add("Code chạy được, có bằng chứng test");
-            draft.checklist.add("Không phá tính năng cũ, không lộ secret");
-            draft.checklist.add("Review nêu lỗi theo mức độ nghiêm trọng");
-        } else if (which == 3) {
-            draft.checklist.clear();
-            draft.checklist.add("Đúng brief, bố cục rõ, không trùng chức năng");
-            draft.checklist.add("Phản biện nêu ít nhất 3 điểm yếu");
-            draft.checklist.add("Bản chốt kèm lý do chọn phương án");
-        } else if (which == 4) {
-            draft.checklist.clear();
-            draft.checklist.add("Đúng giọng và định dạng yêu cầu");
-            draft.checklist.add("Không lỗi chính tả, không dài dòng");
-            draft.checklist.add("Tiêu đề và mở đầu cuốn hút, đúng nội dung");
+        draft.checklist.addAll(t.checklist);
+        draft.lam.slot = 0;
+        draft.kiem.slot = 0;
+        draft.chot.slot = 0;
+        if (confirmProposal) {
+            for (WorkflowTemplates.Proposal pr : router.proposals) {
+                if (TeamEngine.STEP_LAM.equals(pr.role)) {
+                    draft.lam.slot = pr.account.slot;
+                } else if (TeamEngine.STEP_KIEM.equals(pr.role)) {
+                    draft.kiem.slot = pr.account.slot;
+                } else if (TeamEngine.STEP_CHOT.equals(pr.role)) {
+                    draft.chot.slot = pr.account.slot;
+                }
+            }
         }
         draft.maxRounds = 2;
         draft.approvalGate = true;
@@ -984,9 +1129,11 @@ public class TeamActivity extends Activity {
         body.addView(Ui.groupTitle(this, R.drawable.ic_note, "Nhiệm vụ"));
         LinearLayout taskCard = Ui.card(this);
         LinearLayout taskPad = padded(taskCard);
+        taskPad.addView(Ui.fieldLabel(this, "Tên quy trình"));
         final EditText nameInput = input("Tên quy trình (vd: Báo cáo tuần)",
                 d.name, false);
         taskPad.addView(nameInput);
+        taskPad.addView(Ui.fieldLabel(this, "Nhiệm vụ cụ thể"));
         final EditText taskInput = input(
                 "Nhiệm vụ cụ thể cho đội Muse…", d.task, true);
         taskPad.addView(taskInput);
@@ -999,8 +1146,9 @@ public class TeamActivity extends Activity {
         TextView checklistHint = Ui.label(this,
                 "Mỗi dòng một tiêu chí. Muse Kiểm chéo chấm từng mục, "
                         + "chưa đạt sẽ gửi lỗi về Muse Làm sửa.",
-                12.5f, Ui.muted(this), false);
-        checklistHint.setLineSpacing(Ui.dp(this, 2), 1f);
+                Ui.SECONDARY_SP, Ui.muted(this), false);
+        checklistHint.setEllipsize(null);
+        checklistHint.setLineSpacing(Ui.dp(this, Ui.SPACING_DP / 2), 1f);
         checklistPad.addView(checklistHint);
         StringBuilder checklistText = new StringBuilder();
         for (String c : d.checklist) checklistText.append(c).append('\n');
@@ -1049,7 +1197,7 @@ public class TeamActivity extends Activity {
             }
         }
         files.addView(actionRow(Ui.iconLabelButton(this, R.drawable.ic_folder,
-                "Đính kèm file / ảnh", true, false, v -> {
+                "Đính kèm file/ảnh", true, false, v -> {
                     syncDraft(nameInput, taskInput, checklistInput);
                     pickInputFiles();
                 }), null));
@@ -1124,8 +1272,8 @@ public class TeamActivity extends Activity {
                 }), null));
         control.addView(Ui.divider(this));
         TextView roundsLabel = Ui.label(this, "Số vòng kiểm chéo tối đa",
-                13, Ui.muted(this), true);
-        roundsLabel.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 16), 0);
+                Ui.FIELD_LABEL_SP, Ui.muted(this), true);
+        roundsLabel.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, 8), Ui.dp(this, Ui.PAGE_MARGIN_DP), 0);
         control.addView(roundsLabel);
         control.addView(pillRow(new String[]{"1 vòng", "2 vòng", "3 vòng",
                         "4 vòng", "5 vòng"},
@@ -1138,8 +1286,8 @@ public class TeamActivity extends Activity {
                     render();
                 }));
         TextView delayLabel = Ui.label(this, "Nghỉ giữa các bước (phút)",
-                13, Ui.muted(this), true);
-        delayLabel.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), 0);
+                Ui.FIELD_LABEL_SP, Ui.muted(this), true);
+        delayLabel.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP * 2), Ui.dp(this, Ui.PAGE_MARGIN_DP), 0);
         control.addView(delayLabel);
         int[] delays = {0, 1, 2, 5, 10, 15};
         int delayIndex = 2;
@@ -1159,11 +1307,11 @@ public class TeamActivity extends Activity {
 
         LinearLayout saveRow = new LinearLayout(this);
         saveRow.setOrientation(LinearLayout.HORIZONTAL);
-        saveRow.setPadding(Ui.dp(this, 16), Ui.dp(this, 20), Ui.dp(this, 16), 0);
+        saveRow.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP * 3), Ui.dp(this, Ui.PAGE_MARGIN_DP), 0);
         View cancel = Ui.iconLabelButton(this, R.drawable.ic_x, "Huỷ",
                 false, false, v -> cancelEdit());
         saveRow.addView(cancel, new LinearLayout.LayoutParams(
-                0, Ui.dp(this, 52), 1f));
+                0, Ui.dp(this, Ui.PRIMARY_BUTTON_HEIGHT_DP), 1f));
         View save = Ui.iconLabelButton(this, R.drawable.ic_save, "Lưu quy trình",
                 true, false, v -> {
                     syncDraft(nameInput, taskInput, checklistInput);
@@ -1183,8 +1331,8 @@ public class TeamActivity extends Activity {
                     refreshNow();
                 });
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                0, Ui.dp(this, 52), 1f);
-        slp.setMargins(Ui.dp(this, 10), 0, 0, 0);
+                0, Ui.dp(this, Ui.PRIMARY_BUTTON_HEIGHT_DP), 1f);
+        slp.setMargins(Ui.dp(this, Ui.SPACING_DP * 2), 0, 0, 0);
         save.setLayoutParams(slp);
         saveRow.addView(save);
         body.addView(saveRow);
@@ -1193,7 +1341,7 @@ public class TeamActivity extends Activity {
     private LinearLayout padded(LinearLayout card) {
         LinearLayout pad = new LinearLayout(this);
         pad.setOrientation(LinearLayout.VERTICAL);
-        pad.setPadding(Ui.dp(this, 16), Ui.dp(this, 10), Ui.dp(this, 16), Ui.dp(this, 12));
+        pad.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP), Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, 8));
         card.addView(pad);
         return pad;
     }
@@ -1202,14 +1350,14 @@ public class TeamActivity extends Activity {
                          java.util.function.Consumer<Integer> onPick) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 14), Ui.dp(this, 12));
+        row.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP), Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, 12));
         for (int i = 0; i < labels.length; i++) {
             final int index = i;
             View pill = Ui.pill(this, icons[i], labels[i], index == selected,
                     v -> onPick.accept(index));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            if (i > 0) lp.setMargins(Ui.dp(this, 8), 0, 0, 0);
+            if (i > 0) lp.setMargins(Ui.dp(this, Ui.SPACING_DP * 2), 0, 0, 0);
             pill.setLayoutParams(lp);
             row.addView(pill);
         }

@@ -10,7 +10,12 @@ import android.os.Build;
 
 /** Notifications for auto-download, auto-approve/payment, jobs, keep-alive. */
 public final class Notify {
-    public static final String CH_DOWNLOAD = "downloads";
+    // 1.9.6: NEW channel id on purpose. Android locks a channel's
+    // importance at first creation, so the old "downloads" channel
+    // (IMPORTANCE_DEFAULT = sound + heads-up peek) can never be made
+    // silent in place. Downloads must only sit in the status-bar
+    // shade: IMPORTANCE_LOW, no sound, no peek, no badge.
+    public static final String CH_DOWNLOAD = "downloads_silent";
     public static final String CH_APPROVE = "approvals";
     public static final String CH_JOB = "jobs";
     public static final String CH_KEEPALIVE = "keepalive";
@@ -23,12 +28,20 @@ public final class Notify {
 
     private Notify() {}
 
+    private static volatile boolean channelsReady = false;
+
     public static void ensureChannels(Context ctx) {
+        if (channelsReady) return;
         NotificationManager nm = (NotificationManager)
                 ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
-        nm.createNotificationChannel(new NotificationChannel(CH_DOWNLOAD,
-                "Tệp tải tự động", NotificationManager.IMPORTANCE_DEFAULT));
+        NotificationChannel dl = new NotificationChannel(CH_DOWNLOAD,
+                "Tải tệp", NotificationManager.IMPORTANCE_LOW);
+        dl.setDescription("Tiến trình tải tệp — chỉ hiện khi vuốt thanh trạng thái xuống");
+        dl.setShowBadge(false);
+        dl.enableVibration(false);
+        dl.setSound(null, null);
+        nm.createNotificationChannel(dl);
         nm.createNotificationChannel(new NotificationChannel(CH_APPROVE,
                 "Tự duyệt / thanh toán", NotificationManager.IMPORTANCE_HIGH));
         nm.createNotificationChannel(new NotificationChannel(CH_JOB,
@@ -39,6 +52,7 @@ public final class Notify {
                 "Tài khoản chạy nền", NotificationManager.IMPORTANCE_LOW);
         keep.setShowBadge(false);
         nm.createNotificationChannel(keep);
+        channelsReady = true;
     }
 
     public static PendingIntent openAccountIntent(Context ctx, int slot) {
@@ -75,19 +89,35 @@ public final class Notify {
         NotificationManager nm = (NotificationManager)
                 ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
+        String label = text;
+        if (total > 0 && done > 0) {
+            label = text + " · " + Math.min(100, done * 100 / total) + "% · "
+                    + mb(done) + "/" + mb(total) + " MB";
+        } else if (done > 0) {
+            label = text + " · " + mb(done) + " MB";
+        }
         Notification.Builder b = new Notification.Builder(ctx, CH_DOWNLOAD)
                 .setSmallIcon(android.R.drawable.stat_sys_download)
                 .setContentTitle(title)
-                .setContentText(text)
+                .setContentText(label)
                 .setContentIntent(openAccountIntent(ctx, slot))
                 .setOngoing(true)
+                .setShowWhen(false)
+                .setCategory(Notification.CATEGORY_PROGRESS)
                 .setOnlyAlertOnce(true);
+        if (Build.VERSION.SDK_INT >= 29) b.setSilent(true);
         if (total > 0) {
             b.setProgress(100, (int) Math.min(100, done * 100 / total), false);
         } else {
             b.setProgress(0, 0, true);
         }
         try { nm.notify(id, b.build()); } catch (Exception ignored) {}
+    }
+
+    private static String mb(long bytes) {
+        double v = bytes / 1048576.0;
+        return v >= 100 ? String.valueOf(Math.round(v))
+                : String.format(java.util.Locale.US, "%.1f", v);
     }
 
     /** Download done; tapping the notification opens the file. */
@@ -115,6 +145,7 @@ public final class Notify {
                 .setContentText(text)
                 .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setContentIntent(open)
+                .setOnlyAlertOnce(true)
                 .setAutoCancel(true)
                 .build();
         try { nm.notify(id, n); } catch (Exception ignored) {}
@@ -148,6 +179,7 @@ public final class Notify {
                 .setStyle(new Notification.BigTextStyle().bigText(text
                         + (retryUrl != null ? " — chạm để thử lại." : "")))
                 .setContentIntent(open)
+                .setOnlyAlertOnce(true)
                 .setAutoCancel(true)
                 .build();
         try { nm.notify(id, n); } catch (Exception ignored) {}

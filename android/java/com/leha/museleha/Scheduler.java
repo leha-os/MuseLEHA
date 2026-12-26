@@ -45,7 +45,9 @@ public final class Scheduler {
     public static void schedule(Context ctx, Jobs.Job job) {
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
         if (am == null) return;
-        if (!job.enabled || job.nextRun <= 0) {
+        if (!job.enabled || job.nextRun <= 0
+                || Store.isOff(ctx, job.slot)) {
+            // Off: job paused (kept, not deleted/disabled).
             am.cancel(alarmIntent(ctx, job, job.nextRun));
             return;
         }
@@ -216,6 +218,7 @@ public final class Scheduler {
     }
 
     public static boolean startKeepAlive(Context ctx, int slot) {
+        if (Store.isOff(ctx, slot)) return false; // Off: no keep-alive
         try {
             Class<?> svc = Class.forName("com.leha.museleha.Acc"
                     + String.format("%02d", slot) + "Service");
@@ -249,6 +252,7 @@ public final class Scheduler {
         List<Jobs.Job> jobs = Jobs.loadAll(ctx);
         for (Jobs.Job job : jobs) {
             if (!job.enabled || job.nextRun <= 0) continue;
+            if (Store.isOff(ctx, job.slot)) continue; // paused while Off
             if (job.nextRun > now - 90_000) continue; // future or alarm firing now
             String occ = job.occurrenceKey(job.nextRun);
             if (occ.equals(job.lastRunKey)) continue;

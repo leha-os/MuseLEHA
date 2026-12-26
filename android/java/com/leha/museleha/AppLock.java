@@ -93,7 +93,7 @@ public final class AppLock {
         pin.setInputType(InputType.TYPE_CLASS_NUMBER
                 | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         pin.setGravity(Gravity.CENTER);
-        pin.setTextSize(20);
+        pin.setTextSize(18);
         Ui.styleInput(activity, pin);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 Ui.dp(activity, 200), LinearLayout.LayoutParams.WRAP_CONTENT);

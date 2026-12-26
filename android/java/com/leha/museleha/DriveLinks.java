@@ -48,11 +48,30 @@ public final class DriveLinks {
         return fileId(url) != null && !url.contains("/folders/");
     }
 
+    /** Native Google Docs/Sheets/Slides/Drawings export endpoint, or
+     *  null for ordinary Drive files. A /document/d/<id>/edit link has
+     *  no downloadable original; usercontent would bounce to HTML. */
+    public static String nativeExportUrl(String url) {
+        if (url == null) return null;
+        Matcher m = Pattern.compile(
+            "docs\\.google\\.com/(document|spreadsheets|presentation|drawings)/d/([A-Za-z0-9_-]{10,})")
+            .matcher(url);
+        if (!m.find()) return null;
+        String type = m.group(1);
+        String format = "document".equals(type) ? "docx"
+                : "spreadsheets".equals(type) ? "xlsx"
+                : "presentation".equals(type) ? "pptx" : "pdf";
+        return "https://docs.google.com/" + type + "/d/" + m.group(2)
+                + "/export?format=" + format;
+    }
+
     /** Endpoints to try, in order, when one returns HTML/login/403. */
     public static List<String> alternateUrls(String url) {
         List<String> out = new ArrayList<>();
         String id = fileId(url);
         if (id == null) { if (url != null) out.add(url); return out; }
+        String nativeExport = nativeExportUrl(url);
+        if (nativeExport != null) out.add(nativeExport);
         out.add("https://drive.usercontent.google.com/download?id=" + id
                 + "&export=download&confirm=t");
         // A second Google account signed into the same profile can make
@@ -75,6 +94,10 @@ public final class DriveLinks {
     /** View/share/uc URL -> direct download URL; other URLs unchanged. */
     public static String directDownloadUrl(String url) {
         if (url == null) return null;
+        String nativeExport = nativeExportUrl(url);
+        if (nativeExport != null && !url.contains("/export")) {
+            return nativeExport;
+        }
         if (url.contains("drive.usercontent.google.com")
                 && (url.contains("confirm=") || url.contains("uuid="))) {
             return url;

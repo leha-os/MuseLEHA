@@ -17,12 +17,16 @@ import java.util.regex.Pattern;
 public final class ApprovePolicy {
     private ApprovePolicy() {}
 
+    // 1.9.7 narrow: payment ACTION or card fields. Bare price/
+    // subscription/billing/invoice/amount words no longer block.
     private static final Pattern PAYMENT = Pattern.compile(
-            "thanh toán|mua hàng|mua ngay|trả phí|trả tiền|gia hạn"
+            "thanh toán|mua hàng|mua ngay|trả phí|trả tiền|gia hạn( gói)?"
             + "|đăng ký gói|nâng cấp gói|phí dịch vụ|payment|purchase"
-            + "|checkout|pay now|buy now|price|pricing|subscription"
-            + "|billing|invoice|card number|credit card|thẻ tín dụng"
-            + "|số thẻ|\\$\\s?\\d|\\d[\\d.,]*\\s?(₫|vnd|usd|đ\\b)",
+            + "|checkout|pay now|buy now|complete (the )?(payment|purchase|order)"
+            + "|place (the )?order|đặt hàng|card number|credit card"
+            + "|thẻ tín dụng|số thẻ|card details|thông tin thẻ"
+            + "|(pay|purchase|buy|thanh toán|mua|trả)[^.]{0,60}"
+            + "(\\$\\s?\\d|\\d[\\d.,]*\\s?(₫|vnd|usd))",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
     private static final Pattern IRREVERSIBLE = Pattern.compile(

@@ -105,38 +105,46 @@ public class AccountSettingsActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Ui.bg(this));
 
-        // Shared Ui.pageHeader (same tokens as schedule/settings
-        // panels and menu/add sheets); back stays here because this
-        // is a sub-screen, not the main bar.
-        Store.Account account = Store.loadAccount(this, slot);
-        LinearLayout leading = new LinearLayout(this);
-        leading.setOrientation(LinearLayout.HORIZONTAL);
-        leading.setGravity(Gravity.CENTER_VERTICAL);
-        leading.addView(Ui.iconButton(this, R.drawable.ic_arrow_left,
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setMinimumHeight(Ui.dp(this, Ui.HEADER_HEIGHT_DP));
+        header.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP),
+                Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP));
+        header.addView(Ui.iconButton(this, R.drawable.ic_arrow_left,
                 "Quay lại", Ui.text(this), v -> onBackPressed()));
+        Store.Account account = Store.loadAccount(this, slot);
         headerAvatarBox = new android.widget.FrameLayout(this);
         LinearLayout.LayoutParams avLp = new LinearLayout.LayoutParams(
-                Ui.dp(this, 38), Ui.dp(this, 38));
-        avLp.setMargins(Ui.dp(this, Ui.SPACE_XS), 0,
-                Ui.dp(this, Ui.SPACE_MD), 0);
+                Ui.dp(this, Ui.ICON_BOX_DP), Ui.dp(this, Ui.ICON_BOX_DP));
+        avLp.setMargins(Ui.dp(this, Ui.SPACING_DP), 0, Ui.dp(this, 12), 0);
         headerAvatarBox.setLayoutParams(avLp);
         refreshHeaderAvatar(account);
-        leading.addView(headerAvatarBox);
-        LinearLayout header = Ui.pageHeader(this, leading,
-                account.displayName(), "Cài đặt tài khoản · MuseLEHA",
-                Ui.iconButton(this,
-                        Ui.night(this) ? R.drawable.ic_sun
-                                : R.drawable.ic_moon,
-                        Ui.night(this) ? "Sáng" : "Tối", Ui.text(this),
-                        v -> {
-                            Ui.toggleTheme(this);
-                            recreate();
-                        }));
-        titleView = header.findViewWithTag("pageTitle");
+        header.addView(headerAvatarBox);
+        LinearLayout titleTexts = new LinearLayout(this);
+        titleTexts.setOrientation(LinearLayout.VERTICAL);
+        titleView = Ui.label(this, account.displayName(), Ui.PAGE_TITLE_SP,
+                Ui.text(this), true);
+        titleView.setSingleLine(true);
+        titleTexts.addView(titleView);
+        TextView sub = Ui.label(this, "Cài đặt tài khoản · MuseLEHA",
+                Ui.SECTION_SP, Ui.muted(this), false);
+        sub.setSingleLine(true);
+        titleTexts.addView(sub);
+        header.addView(titleTexts, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        header.addView(Ui.iconButton(this,
+                Ui.night(this) ? R.drawable.ic_sun : R.drawable.ic_moon,
+                Ui.night(this) ? "Sáng" : "Tối", Ui.text(this), v -> {
+                    Ui.toggleTheme(this);
+                    recreate();
+                }));
         root.addView(header);
 
         ScrollView scroll = new ScrollView(this);
-        content = Ui.contentColumn(this);
+        content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(0, 0, 0, Ui.dp(this, Ui.SPACING_DP * 3));
         scroll.addView(content);
         root.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -146,9 +154,9 @@ public class AccountSettingsActivity extends Activity {
     private void refreshHeaderAvatar(Store.Account account) {
         if (headerAvatarBox == null) return;
         headerAvatarBox.removeAllViews();
-        View avatar = Ui.avatarView(this, account, 38, 16);
+        View avatar = Ui.avatarView(this, account, Ui.ICON_BOX_DP, Ui.ROW_TEXT_SP);
         avatar.setLayoutParams(new android.widget.FrameLayout.LayoutParams(
-                Ui.dp(this, 38), Ui.dp(this, 38)));
+                Ui.dp(this, Ui.ICON_BOX_DP), Ui.dp(this, Ui.ICON_BOX_DP)));
         headerAvatarBox.addView(avatar);
     }
 
@@ -295,10 +303,10 @@ public class AccountSettingsActivity extends Activity {
         startActivity(i);
     }
 
-    private LinearLayout dialogBox(View view) {
+    private LinearLayout dialogBox(View... views) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.addView(view);
+        for (View view : views) box.addView(view);
         return box;
     }
 
@@ -310,7 +318,8 @@ public class AccountSettingsActivity extends Activity {
         input.setSelection(input.getText().length());
         Ui.styleInput(this, input);
         Ui.sheet(this, R.drawable.ic_edit, "Đổi tên tài khoản", null,
-                dialogBox(input), java.util.Arrays.asList(
+                dialogBox(Ui.fieldLabel(this, "Tên tài khoản"), input),
+                java.util.Arrays.asList(
                         Ui.cancelAction(),
                         Ui.primary(R.drawable.ic_check, "Lưu tên", () -> {
                             String name = input.getText().toString().trim();
@@ -333,7 +342,8 @@ public class AccountSettingsActivity extends Activity {
         Ui.styleInput(this, input);
         Ui.sheet(this, R.drawable.ic_note,
                 "Ghi chú · " + account.displayName(), null,
-                dialogBox(input), java.util.Arrays.asList(
+                dialogBox(Ui.fieldLabel(this, "Ghi chú"), input),
+                java.util.Arrays.asList(
                         Ui.cancelAction(),
                         Ui.primary(R.drawable.ic_check, "Lưu ghi chú", () -> {
                             account.note = input.getText().toString();
@@ -447,10 +457,13 @@ public class AccountSettingsActivity extends Activity {
                 "Lịch gửi việc (kèm file đính kèm)"};
         int[] icons = {R.drawable.ic_zap, R.drawable.ic_calendar};
         boolean[] checked = {true, true};
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout box = Ui.groupedCard(this);
+        box.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
         for (int i = 0; i < labels.length; i++) {
             final int index = i;
+            if (i > 0) box.addView(Ui.divider(this));
             box.addView(Ui.row(this, icons[i], labels[i], null,
                     Ui.toggle(this, checked[i], v -> checked[index] = v),
                     null));
@@ -504,10 +517,13 @@ public class AccountSettingsActivity extends Activity {
         boolean[] checked = new boolean[5];
         for (int i = 0; i < 4; i++) checked[i] = (account.dlTypes & bits[i]) != 0;
         checked[4] = account.dlOnlyNew;
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout box = Ui.groupedCard(this);
+        box.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
         for (int i = 0; i < labels.length; i++) {
             final int index = i;
+            if (i > 0) box.addView(Ui.divider(this));
             box.addView(Ui.row(this, icons[i], labels[i], null,
                     Ui.toggle(this, checked[i], v -> {
                         if (index == 4) {
@@ -616,9 +632,9 @@ public class AccountSettingsActivity extends Activity {
             View add = Ui.iconLabelButton(this, R.drawable.ic_plus,
                     "Thêm việc", true, false, v -> editJobDialog(null));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 52));
-            lp.setMargins(Ui.dp(this, 16), Ui.dp(this, 16),
-                    Ui.dp(this, 16), 0);
+                    ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, Ui.PRIMARY_BUTTON_HEIGHT_DP));
+            lp.setMargins(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.PAGE_MARGIN_DP),
+                    Ui.dp(this, Ui.PAGE_MARGIN_DP), 0);
             add.setLayoutParams(lp);
             content.addView(add);
         }
@@ -628,18 +644,16 @@ public class AccountSettingsActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(Ui.dp(this, 60));
-        row.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8));
+        row.setMinimumHeight(Ui.dp(this, Ui.SETTING_ROW_MIN_DP));
+        row.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP * 2),
+                Ui.dp(this, Ui.SPACING_DP * 2), Ui.dp(this, Ui.SPACING_DP * 2));
         row.setClickable(true);
         row.setClipToOutline(true);
-        row.setElevation(Ui.dp(this, 2));
-        android.widget.LinearLayout.LayoutParams jlp =
-                new android.widget.LinearLayout.LayoutParams(
-                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
-        jlp.setMargins(0, 0, 0, Ui.dp(this, 8));
-        row.setLayoutParams(jlp);
-        row.setBackground(Ui.boundedRipple(this, Ui.surface(this), 20));
+        row.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        row.setBackground(Ui.boundedRipple(this,
+                android.graphics.Color.TRANSPARENT, 0));
         row.setOnClickListener(v -> editJobDialog(job));
         row.setOnLongClickListener(v -> {
             jobMenu(job);
@@ -650,7 +664,7 @@ public class AccountSettingsActivity extends Activity {
                 Ui.accent(this), Ui.accentSoft(this)));
         LinearLayout texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
-        TextView prompt = Ui.label(this, Scheduler.snippet(job.prompt), 15,
+        TextView prompt = Ui.label(this, Scheduler.snippet(job.prompt), Ui.ROW_TEXT_SP,
                 Ui.text(this), false);
         prompt.setSingleLine(true);
         prompt.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -663,7 +677,7 @@ public class AccountSettingsActivity extends Activity {
                 : " · " + job.attachments.size() + " file";
         TextView meta = Ui.label(this,
                 when + " · " + job.repeatLabel() + attach,
-                12, Ui.muted(this), false);
+                Ui.SECONDARY_SP, Ui.muted(this), false);
         meta.setSingleLine(true);
         texts.addView(meta);
         row.addView(texts, new LinearLayout.LayoutParams(0,
@@ -734,7 +748,8 @@ public class AccountSettingsActivity extends Activity {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 4));
+            row.setMinimumHeight(Ui.dp(this, Ui.TOUCH_MIN_DP));
+            row.setPadding(0, Ui.dp(this, Ui.SPACING_DP), 0, Ui.dp(this, Ui.SPACING_DP));
             if (at.isImage() && at.file(this).isFile()) {
                 ImageView thumb = new ImageView(this);
                 BitmapFactory.Options opts = new BitmapFactory.Options();
@@ -743,8 +758,8 @@ public class AccountSettingsActivity extends Activity {
                         at.file(this).getAbsolutePath(), opts));
                 thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
                 LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
-                        Ui.dp(this, 40), Ui.dp(this, 40));
-                tp.setMargins(0, 0, Ui.dp(this, 10), 0);
+                        Ui.dp(this, Ui.ICON_BOX_DP), Ui.dp(this, Ui.ICON_BOX_DP));
+                tp.setMargins(0, 0, Ui.dp(this, 12), 0);
                 thumb.setLayoutParams(tp);
                 row.addView(thumb);
             } else {
@@ -755,11 +770,11 @@ public class AccountSettingsActivity extends Activity {
             }
             LinearLayout texts = new LinearLayout(this);
             texts.setOrientation(LinearLayout.VERTICAL);
-            TextView name = Ui.label(this, at.name, 14, Ui.text(this), false);
+            TextView name = Ui.label(this, at.name, Ui.ROW_TEXT_SP, Ui.text(this), false);
             name.setSingleLine(true);
             name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
             texts.addView(name);
-            texts.addView(Ui.label(this, Backup.humanSize(at.size), 12,
+            texts.addView(Ui.label(this, Backup.humanSize(at.size), Ui.SECONDARY_SP,
                     Ui.muted(this), false));
             row.addView(texts, new LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -857,7 +872,7 @@ public class AccountSettingsActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
 
-        box.addView(Ui.groupTitle(this, R.drawable.ic_message, "Nội dung"));
+        box.addView(Ui.fieldLabel(this, "Nội dung việc"));
         final EditText promptInput = new EditText(this);
         promptInput.setHint("Nội dung việc");
         promptInput.setText(job.prompt);
@@ -869,13 +884,15 @@ public class AccountSettingsActivity extends Activity {
         box.addView(promptInput);
 
         // Repeat mode first: it decides which pickers show.
-        box.addView(Ui.groupTitle(this, R.drawable.ic_refresh, "Lặp lại"));
+        box.addView(Ui.fieldLabel(this, "Lặp lại"));
         RadioGroup repeatGroup = new RadioGroup(this);
         String[] repeatLabels = {"Đúng ngày giờ", "Hằng ngày", "Ngày trong tuần"};
         for (int i = 0; i < repeatLabels.length; i++) {
             RadioButton rb = new RadioButton(this);
             rb.setText(repeatLabels[i]);
             rb.setTextColor(Ui.text(this));
+            rb.setTextSize(Ui.ROW_TEXT_SP);
+            rb.setMinimumHeight(Ui.dp(this, Ui.RADIO_TOUCH_MIN_DP));
             rb.setTypeface(Ui.font(this, false));
             rb.setId(i + 1);
             rb.setChecked(job.repeat == i);
@@ -905,8 +922,8 @@ public class AccountSettingsActivity extends Activity {
         });
         dateBtnHolder[0] = dateBtn;
         LinearLayout.LayoutParams dateLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 48));
-        dateLp.setMargins(0, Ui.dp(this, 6), 0, Ui.dp(this, 6));
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, Ui.PRIMARY_BUTTON_HEIGHT_DP));
+        dateLp.setMargins(0, Ui.dp(this, Ui.SPACING_DP), 0, Ui.dp(this, Ui.SPACING_DP));
         dateBtn.setLayoutParams(dateLp);
         box.addView(dateBtn);
 
@@ -923,8 +940,8 @@ public class AccountSettingsActivity extends Activity {
                         }, hourMinute[0], hourMinute[1], true).show());
         timeBtnHolder[0] = timeBtn;
         LinearLayout.LayoutParams timeLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 48));
-        timeLp.setMargins(0, Ui.dp(this, 6), 0, Ui.dp(this, 6));
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, Ui.PRIMARY_BUTTON_HEIGHT_DP));
+        timeLp.setMargins(0, Ui.dp(this, Ui.SPACING_DP), 0, Ui.dp(this, Ui.SPACING_DP));
         timeBtn.setLayoutParams(timeLp);
         box.addView(timeBtn);
 
@@ -936,6 +953,8 @@ public class AccountSettingsActivity extends Activity {
             CheckBox cb = new CheckBox(this);
             cb.setText(dayNames[i]);
             cb.setTextColor(Ui.text(this));
+            cb.setTextSize(Ui.FIELD_LABEL_SP);
+            cb.setMinimumHeight(Ui.dp(this, Ui.TOUCH_MIN_DP));
             cb.setTypeface(Ui.font(this, false));
             cb.setChecked((job.daysMask & (1 << i)) != 0);
             dayBoxes[i] = cb;
@@ -951,13 +970,15 @@ public class AccountSettingsActivity extends Activity {
         repeatGroup.setOnCheckedChangeListener((g, id) -> updatePickerVisibility.run());
         updatePickerVisibility.run();
 
-        box.addView(Ui.groupTitle(this, R.drawable.ic_send, "Gửi tới"));
+        box.addView(Ui.fieldLabel(this, "Gửi tới"));
         RadioGroup targetGroup = new RadioGroup(this);
         String[] targetLabels = {"Chat mới", "Chat theo liên kết", "Trang đang mở"};
         for (int i = 0; i < targetLabels.length; i++) {
             RadioButton rb = new RadioButton(this);
             rb.setText(targetLabels[i]);
             rb.setTextColor(Ui.text(this));
+            rb.setTextSize(Ui.ROW_TEXT_SP);
+            rb.setMinimumHeight(Ui.dp(this, Ui.RADIO_TOUCH_MIN_DP));
             rb.setTypeface(Ui.font(this, false));
             rb.setId(i + 1);
             rb.setChecked(job.targetType == i);
@@ -965,6 +986,7 @@ public class AccountSettingsActivity extends Activity {
         }
         box.addView(targetGroup);
 
+        box.addView(Ui.fieldLabel(this, "Liên kết chat"));
         final EditText urlInput = new EditText(this);
         urlInput.setHint("Liên kết chat (https://muse.ai/…)");
         urlInput.setText(job.targetUrl);
@@ -972,18 +994,17 @@ public class AccountSettingsActivity extends Activity {
         Ui.styleInput(this, urlInput);
         box.addView(urlInput);
 
-        box.addView(Ui.groupTitle(this, R.drawable.ic_file,
-                "File đính kèm"));
-        attachTotal = Ui.label(this, "", 12, Ui.muted(this), false);
+        box.addView(Ui.fieldLabel(this, "File đính kèm"));
+        attachTotal = Ui.label(this, "", Ui.SECONDARY_SP, Ui.muted(this), false);
         box.addView(attachTotal);
         attachBox = new LinearLayout(this);
         attachBox.setOrientation(LinearLayout.VERTICAL);
         box.addView(attachBox);
         View addFiles = Ui.iconLabelButton(this, R.drawable.ic_plus,
-                "Thêm file / ảnh", false, false, v -> pickAttachments());
+                "Thêm file/ảnh", false, false, v -> pickAttachments());
         LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 48));
-        addLp.setMargins(0, Ui.dp(this, 8), 0, 0);
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, Ui.PRIMARY_BUTTON_HEIGHT_DP));
+        addLp.setMargins(0, Ui.dp(this, Ui.SPACING_DP * 2), 0, 0);
         addFiles.setLayoutParams(addLp);
         box.addView(addFiles);
         refreshAttachList();
@@ -1075,11 +1096,11 @@ public class AccountSettingsActivity extends Activity {
                 TextView tv = Ui.label(this,
                         new SimpleDateFormat("dd/MM HH:mm", Locale.getDefault())
                                 .format(new Date(e.time)) + " · " + e.text,
-                        13, "payment".equals(e.type)
+                        Ui.FIELD_LABEL_SP, "payment".equals(e.type)
                                 ? Ui.danger(this) : Ui.text(this), false);
                 tv.setEllipsize(null);
-                tv.setPadding(Ui.dp(this, 16), Ui.dp(this, 10),
-                        Ui.dp(this, 16), Ui.dp(this, 10));
+                tv.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP * 2),
+                        Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP * 2));
                 card.addView(tv);
             }
         }
@@ -1091,9 +1112,9 @@ public class AccountSettingsActivity extends Activity {
                         rebuild();
                     });
             LinearLayout.LayoutParams clearLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 50));
-            clearLp.setMargins(Ui.dp(this, 16), Ui.dp(this, 16),
-                    Ui.dp(this, 16), 0);
+                    ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, Ui.PRIMARY_BUTTON_HEIGHT_DP));
+            clearLp.setMargins(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.PAGE_MARGIN_DP),
+                    Ui.dp(this, Ui.PAGE_MARGIN_DP), 0);
             clear.setLayoutParams(clearLp);
             content.addView(clear);
         }
