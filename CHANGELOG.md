@@ -6,6 +6,22 @@ versioning for the Android app (`android/version.properties`).
 
 <!-- CHANGELOG:INSERT -->
 
+## [1.9.10] - 2026-12-26
+
+Android (versionCode 37, install-over) + Desktop, shared version.
+Fixes Menu text clipping seen on the public 1.9.9 build: menu cells
+were fixed at 44dp tall while holding a title + secondary line, so
+the secondary text bottom was clipped, and single-line titles in
+half-width cells ellipsized into unreadable text. Two-line rows now
+min 52dp with wrap-content cell height, titles/secondary wrap up to
+2 lines with no ellipsis (Android Ui.row + menu grid; Desktop menu
+rows wrap, min-height 52px); same wrap fix on workflow cards and
+the account switcher. Single-line rows keep the compact 44dp Menu
+density. Windows build is unsigned (SmartScreen may warn).
+
+Permanent Android signing and the full-bleed launcher logo from
+1.9.9 are retained.
+
 ## [1.9.9] - 2026-12-26
 
 Android (versionCode 36) + Desktop, shared version. Fixed permanent
