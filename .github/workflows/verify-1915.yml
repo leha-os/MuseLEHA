@@ -9,7 +9,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - uses: android-actions/setup-android@v3
+    
       - name: Verify release assets, APK signing and SHA256SUMS
         run: |
           set -euo pipefail
