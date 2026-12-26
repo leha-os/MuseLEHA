@@ -37,7 +37,7 @@ function buildPageScript(config) {
   document.addEventListener('mousedown', function () { bridge('page-click', {}); }, true);
   /* Manual file-link click: Drive file / APK / document links
    * download in the background (main process, account session,
-   * original filename, brief chip). The click must not navigate
+   * original filename, silent). The click must not navigate
    * the chat away, open a Drive preview popup, or hand the URL to
    * the system browser. Folder/editor/page links pass through. */
   function linkFilenameHint(a) {
@@ -179,25 +179,60 @@ function buildPageScript(config) {
     });
   }
   var approveScanning = false;
+  var approveAttempts = {};
+  function collectButtons(root, out, depth) {
+    if (!root || depth > 3) return out;
+    try {
+      root.querySelectorAll('button, [role="button"]').forEach(
+        function (b) { out.push(b); });
+      var hosts = root.querySelectorAll('*');
+      for (var i = 0; i < hosts.length && i < 400; i++) {
+        if (hosts[i].shadowRoot) {
+          collectButtons(hosts[i].shadowRoot, out, depth + 1);
+        }
+      }
+      root.querySelectorAll('iframe').forEach(function (f) {
+        try {
+          if (f.contentDocument) {
+            collectButtons(f.contentDocument, out, depth + 1);
+          }
+        } catch (e) {}
+      });
+    } catch (e) {}
+    return out;
+  }
   function scanApprove() {
     var mode = cfg().autoApprove || 'off';
     if (mode === 'off' || approveScanning) return;
     approveScanning = true;
     try {
       var silent = cfg().autoApproveSilent === true;
-      var btns = document.querySelectorAll('button, [role="button"]');
+      var btns = collectButtons(document, [], 0);
       btns.forEach(function (btn) {
         if (btn.disabled || !isVisible(btn)) return;
         if (btn.closest('[data-museleha-silent-hidden]')) return;
         var label = norm(btn.innerText || btn.getAttribute('aria-label') || '');
-        if (!label || label.length > 48) return;
+        if (!label || label.length > 96) return;
         var container = dialogContainer(btn);
         var ctxEl = container;
         if (!ctxEl) {
           ctxEl = btn;
-          for (var i = 0; i < 6 && ctxEl.parentElement; i++) {
+          for (var i = 0; i < 8 && ctxEl.parentElement; i++) {
             ctxEl = ctxEl.parentElement;
-            if ((ctxEl.innerText || '').length > 600) break;
+            var t = ctxEl.innerText || '';
+            if (t.length > 4000) break;
+            // Long approval card in chat flow: deny sibling +
+            // approval context makes it a prompt, not plain content.
+            var sibs = ctxEl.querySelectorAll
+              ? ctxEl.querySelectorAll('button,[role="button"]') : [];
+            var hasDeny = false;
+            sibs.forEach(function (b) {
+              if (/^(reject|deny|decline|cancel|từ chối|huỷ|hủy|không)/.test(
+                  norm(b.innerText || b.getAttribute('aria-label') || ''))) {
+                hasDeny = true;
+              }
+            });
+            if (hasDeny && t.length > 40) { container = ctxEl; break; }
           }
         }
         var ctx = norm(ctxEl.innerText || '');
@@ -208,13 +243,17 @@ function buildPageScript(config) {
         if (decision.action === 'ignore') return;
         var key = hash(mode + '|' + silent + '|' + label + '|' + ctx.slice(0, 300));
         if (approvedHashes.has(key)) return;
-        approvedHashes.add(key);
+        var att = approveAttempts[key];
+        if (att && Date.now() - att.last < 1200) return;
         if (decision.action === 'skip-payment') {
-          // Payment prompt: never hidden, never clicked here.
+          // Payment/irreversible: never hidden, never clicked.
+          approvedHashes.add(key);
           bridge('auto-approve', { label: label, snippet: ctx.slice(0, 200),
             action: 'skipped-payment', silent: silent });
           return;
         }
+        approveAttempts[key] = {
+          tries: (att ? att.tries : 0) + 1, last: Date.now() };
         // Hide first (synchronously, before the next paint), then
         // click immediately. No artificial delay with the dialog
         // covering the screen.
@@ -223,11 +262,25 @@ function buildPageScript(config) {
         try { btn.click(); } catch (e) {}
         bridge('auto-approve', { label: label, snippet: ctx.slice(0, 200),
           action: 'clicked', silent: silent, hidden: !!prev });
-        if (prev) {
-          // If the click did not close it, bring it back so the
-          // user is never stuck with an invisible modal.
-          setTimeout(function () { restoreDialog(container, prev); }, 1500);
-        }
+        setTimeout(function () {
+          var stillThere = btn.isConnected && isVisible(btn);
+          if (!stillThere) {
+            approvedHashes.add(key);
+            delete approveAttempts[key];
+            return;
+          }
+          var tries = (approveAttempts[key] || {}).tries || 1;
+          if (tries >= 5) {
+            // Give up controlled: restore + tell the user, never
+            // leave an invisible modal or a silently stuck dialog.
+            if (prev) restoreDialog(container, prev);
+            approvedHashes.add(key);
+            bridge('auto-approve', { label: label,
+              snippet: ctx.slice(0, 200), action: 'failed',
+              silent: silent });
+          }
+          // else: stays hidden; safety interval retries the click.
+        }, 900);
       });
     } finally { approveScanning = false; }
   }
@@ -276,7 +329,15 @@ function buildPageScript(config) {
       }
     }
     if (downloadOn) scan();
-  }).observe(document.documentElement, { childList: true, subtree: true });
+  }).observe(document.documentElement, { childList: true, subtree: true,
+    attributes: true,
+    attributeFilter: ['class', 'style', 'hidden', 'aria-hidden',
+      'aria-modal', 'role', 'disabled', 'aria-disabled'] });
+  // Safety-net: pre-existing/revealed dialogs + click retries.
+  setInterval(function () {
+    if (document.visibilityState === 'hidden') return;
+    if ((cfg().autoApprove || 'off') !== 'off') scanApprove();
+  }, 4000);
   scanApprove();
   scan();
 

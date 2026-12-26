@@ -69,7 +69,11 @@ const configPath = () => path.join(app.getPath('userData'), 'museleha-config.jso
 function defaultAccount(slot) {
   return {
     slot, name: '', color: COLORS[(slot - 1) % COLORS.length], created: false,
-    tokenPercent: -1, tokenAdditionalPercent: -1, tokenAt: 0,
+    // 1.9.7 Off: hidden from rail + background paused, login kept.
+    off: false,
+    tokenPercent: -1, tokenWeeklyPercent: -1,
+    tokenAdditionalPercent: -1, tokenAdditionalUnlimited: false,
+    tokenAdditionalLeft: '', tokenAt: 0, tokenUpdatedAt: 0,
     lastUrl: '', lastOpened: 0, tabs: [], activeTabId: '', tabNames: {}, drafts: {},
     settings: {
       autoDownload: { on: true, types: ['documents', 'images', 'videos', 'audio'], onlyNew: true },
@@ -166,9 +170,14 @@ function loadConfig() {
       const d = defaultAccount(slot);
       const { note: _legacy, ...a } = rawAcc;
       return { ...d, ...a, slot,
+        off: a.off === true,
         tokenPercent: (Number(a.tokenPercent) >= 0 && Number(a.tokenPercent) <= 100) ? Math.round(Number(a.tokenPercent)) : -1,
+        tokenWeeklyPercent: (Number(a.tokenWeeklyPercent ?? a.tokenPercent) >= 0 && Number(a.tokenWeeklyPercent ?? a.tokenPercent) <= 100) ? Math.round(Number(a.tokenWeeklyPercent ?? a.tokenPercent)) : -1,
         tokenAdditionalPercent: (Number(a.tokenAdditionalPercent) >= 0 && Number(a.tokenAdditionalPercent) <= 100) ? Math.round(Number(a.tokenAdditionalPercent)) : -1,
+        tokenAdditionalUnlimited: a.tokenAdditionalUnlimited === true,
+        tokenAdditionalLeft: String(a.tokenAdditionalLeft || ''),
         tokenAt: Number(a.tokenAt) || 0,
+        tokenUpdatedAt: Number(a.tokenUpdatedAt || a.tokenAt) || 0,
         tabs: stateRecovery.sanitizeTabs(a.tabs, a.activeTabId,
           'https://muse.ai/').tabs,
         activeTabId: a.activeTabId || '',
@@ -687,8 +696,10 @@ function injectAutomation(slot, targetWc, force) {
   const draft = draftFor(slot, wc);
   const script = buildPageScript({
     slot,
-    autoDownload: a.settings.autoDownload,
-    autoApprove: a.settings.autoApprove,
+    // Off: background automation paused, session untouched.
+    autoDownload: a.off ? { ...a.settings.autoDownload, on: false }
+      : a.settings.autoDownload,
+    autoApprove: a.off ? 'off' : a.settings.autoApprove,
     autoApproveSilent: a.settings.autoApproveSilent === true,
     enterToSend: config.settings.enterToSend !== false,
     draft,
@@ -883,6 +894,17 @@ function attachAppWebContents(msg, wc) {
     if (classifyDownloadUrl(url)) {
       e.preventDefault();
       startBackgroundDownload(wc, url, '');
+      return;
+    }
+    // External link from an app page -> system browser; same-service
+    // and auth navigation stays in the app.
+    let host = '';
+    try { host = new URL(url).hostname; } catch (_) {}
+    let cur = '';
+    try { cur = new URL(wc.getURL()).hostname; } catch (_) {}
+    if (identity.isExternalLink(url, wc.getURL())) {
+      e.preventDefault();
+      shell.openExternal(url).catch(() => {});
     }
   });
   wc.on('before-input-event', (e, input) => {
@@ -917,7 +939,7 @@ function attachWebContents(slot, wc) {
     }
     let host = '';
     try { host = new URL(url).hostname; } catch (_) {}
-    if (/^https:/i.test(url) && !AUTH_HOST.test(host)) {
+    if (identity.isExternalLink(url, wc.getURL())) {
       e.preventDefault();
       logNav('will-navigate-external', { slot, url: navLog.sanitizeUrl(url) });
       shell.openExternal(url);
@@ -1098,6 +1120,7 @@ function schedulerTick() {
   const now = new Date();
   for (const job of config.jobs) {
     if (!job.enabled || !account(job.slot).created) continue;
+    if (account(job.slot).off) continue; // paused while Off, job kept
     const occ = schedule.lastOccurrence(job, now);
     if (!occ) continue;
     if (job.createdAt && occ.getTime() < job.createdAt - 60000) continue;
@@ -1807,6 +1830,7 @@ function registerIpc() {
   });
   ipcMain.handle('open-account', (_e, slot) => openAccount(slot));
   ipcMain.handle('create-account', (_e, slot, name) => {
+    const addT0 = Date.now();
     let a = account(slot);
     if (!a || a.created) {
       const nextSlot = Math.max(0, ...config.accounts.map((x) => x.slot)) + 1;
@@ -1815,9 +1839,13 @@ function registerIpc() {
       slot = nextSlot;
     }
     a.created = true;
+    a.off = false;
     a.name = (name || '').trim() || 'Muse ' + slot;
-    saveConfig(true);
+    // Debounced save (openAccount saves too): no double
+    // whole-config fsync on the add-account tap path.
+    saveConfig();
     const r = openAccount(slot);
+    logNav('add-account', { slot, ms: Date.now() - addT0 });
     buildTrayMenu();
     return r;
   });
@@ -1825,20 +1853,34 @@ function registerIpc() {
     const a = account(slot);
     if (patch.name !== undefined) a.name = String(patch.name).trim() || a.name;
     if (patch.color) a.color = patch.color;
-    if (patch.tokenPercent !== undefined ||
-        patch.tokenAdditionalPercent !== undefined) {
-      // Two meters: weekly + additional; each validated alone so
-      // one unknown meter never erases the other known value.
-      if (patch.tokenPercent !== undefined) {
-        const pct = Number(patch.tokenPercent);
-        a.tokenPercent = (pct >= 0 && pct <= 100) ? Math.round(pct) : -1;
-      }
-      if (patch.tokenAdditionalPercent !== undefined) {
-        const pct = Number(patch.tokenAdditionalPercent);
-        a.tokenAdditionalPercent =
-          (pct >= 0 && pct <= 100) ? Math.round(pct) : -1;
-      }
+    if (patch.off !== undefined) a.off = patch.off === true;
+    // Token meters: unknown (-1) never erases a known stored value.
+    const pctOk = (v) => Number(v) >= 0 && Number(v) <= 100;
+    if (patch.tokenPercent !== undefined && pctOk(patch.tokenPercent)) {
+      a.tokenPercent = Math.round(Number(patch.tokenPercent));
+      a.tokenWeeklyPercent = a.tokenPercent;
       a.tokenAt = Number(patch.tokenAt) || Date.now();
+      a.tokenUpdatedAt = a.tokenAt;
+    }
+    if (patch.tokenWeeklyPercent !== undefined
+        && pctOk(patch.tokenWeeklyPercent)) {
+      a.tokenWeeklyPercent = Math.round(Number(patch.tokenWeeklyPercent));
+      a.tokenPercent = a.tokenWeeklyPercent;
+      a.tokenAt = Number(patch.tokenAt) || Date.now();
+      a.tokenUpdatedAt = a.tokenAt;
+    }
+    if (patch.tokenAdditionalPercent !== undefined
+        && pctOk(patch.tokenAdditionalPercent)) {
+      a.tokenAdditionalPercent =
+        Math.round(Number(patch.tokenAdditionalPercent));
+      a.tokenUpdatedAt = Number(patch.tokenAt) || Date.now();
+    }
+    if (patch.tokenAdditionalUnlimited === true) {
+      a.tokenAdditionalUnlimited = true;
+      a.tokenUpdatedAt = Number(patch.tokenAt) || Date.now();
+    }
+    if (patch.tokenAdditionalLeft) {
+      a.tokenAdditionalLeft = String(patch.tokenAdditionalLeft);
     }
     if (patch.settings) {
       if (patch.settings.autoDownload) a.settings.autoDownload = { ...a.settings.autoDownload, ...patch.settings.autoDownload };
@@ -1852,16 +1894,16 @@ function registerIpc() {
         a.settings.zoom = Math.min(200, Math.max(50, Math.round(Number(patch.settings.zoom) || 100)));
       }
     }
-    const tokenOnly =
-      (patch.tokenPercent !== undefined ||
-        patch.tokenAdditionalPercent !== undefined) &&
-      Object.keys(patch).every((k) => k === 'tokenPercent' ||
-        k === 'tokenAdditionalPercent' || k === 'tokenAt');
+    const tokenKeys = ['tokenPercent', 'tokenWeeklyPercent',
+      'tokenAdditionalPercent', 'tokenAdditionalUnlimited',
+      'tokenAdditionalLeft', 'tokenAt', 'tokenUpdatedAt'];
+    const tokenOnly = Object.keys(patch).length > 0 &&
+      Object.keys(patch).every((k) => tokenKeys.includes(k));
     if (tokenOnly) { saveConfig(); return { ok: true }; }
-    if (a.created && a.settings.keepAlive && !views.has(slot)) ensureViewForJob(slot).catch(() => {});
+    if (a.created && !a.off && a.settings.keepAlive && !views.has(slot)) ensureViewForJob(slot).catch(() => {});
     enforceWarmLimit();
     saveConfig(true);
-    if (patch.settings) injectAutomation(slot, null, true);
+    if (patch.settings || patch.off !== undefined) injectAutomation(slot, null, true);
     pushState();
     buildTrayMenu();
     return { ok: true };

@@ -22,7 +22,11 @@ function classifyDownloadUrl(rawUrl) {
   var FILE_EXTS = ['apk', 'exe', 'msi', 'zip', 'rar', '7z', 'tar', 'gz',
     'bz2', 'xz', 'dmg', 'pkg', 'deb', 'rpm', 'iso', 'pdf', 'doc', 'docx',
     'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'csv', 'epub',
-    'txt', 'md', 'json', 'xml', 'rtf'];
+    'txt', 'md', 'json', 'xml', 'rtf', 'xapk', 'mobi', 'azw3', 'psd',
+    'ai', 'sketch', 'fig', 'blend', 'dwg', 'dxf', 'stl', 'obj', 'db',
+    'sqlite', 'img', 'woff', 'woff2', 'ttf', 'otf', 'avif', 'tiff',
+    'opus', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'mp4', 'mov',
+    'webm', 'mkv', 'mp3', 'wav', 'm4a', 'flac'];
   var u;
   try { u = new URL(String(rawUrl || '')); } catch (e) { return null; }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
@@ -37,7 +41,7 @@ function classifyDownloadUrl(rawUrl) {
   var isDriveHost = host === 'drive.google.com' ||
     host === 'drive.usercontent.google.com' || host === 'docs.google.com';
   if (isDriveHost && !/\/folders\//.test(path)) {
-    var m = /\/file\/d\/([A-Za-z0-9_-]{8,})/.exec(path);
+    var m = /\/(?:file|document|spreadsheets|presentation|drawings)\/d\/([A-Za-z0-9_-]{8,})/.exec(path);
     var id = m ? m[1] : '';
     if (!id && (/\/(open|uc|download)$/.test(path) ||
         host === 'drive.usercontent.google.com')) {
@@ -45,6 +49,16 @@ function classifyDownloadUrl(rawUrl) {
       if (!/^[A-Za-z0-9_-]{8,}$/.test(id)) id = '';
     }
     if (id) {
+      // Native Docs/Sheets/Slides/Drawings: export, don't open editor.
+      var nm = /^\/(document|spreadsheets|presentation|drawings)\/d\//.exec(path);
+      if (nm && host === 'docs.google.com' && !/\/export$/.test(path)) {
+        var fmt = nm[1] === 'document' ? 'docx'
+          : nm[1] === 'spreadsheets' ? 'xlsx'
+          : nm[1] === 'presentation' ? 'pptx' : 'pdf';
+        return { kind: 'drive', driveId: id,
+          downloadUrl: 'https://docs.google.com/' + nm[1] + '/d/' + id +
+            '/export?format=' + fmt, ext: fmt };
+      }
       // Already a usercontent download URL: keep its params (uuid
       // etc.), just make sure the large-file confirm is present.
       var dl = host === 'drive.usercontent.google.com'
@@ -63,6 +77,11 @@ function classifyDownloadUrl(rawUrl) {
   var ext = em ? em[1].toLowerCase() : '';
   if (ext && FILE_EXTS.indexOf(ext) >= 0) {
     return { kind: 'file', driveId: '', downloadUrl: u.href, ext: ext };
+  }
+  // Explicit download intent in the query, whatever the path.
+  if (/[?&](download|dl|attachment)=/i.test(u.search) ||
+      u.search.indexOf('export=download') >= 0) {
+    return { kind: 'download-path', driveId: '', downloadUrl: u.href, ext: ext };
   }
   // Explicit download endpoints (…/download, …/download/<id>).
   if (/\/download(\/|$)/i.test(path)) {

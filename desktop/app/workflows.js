@@ -62,6 +62,8 @@ function normalizeWorkflow(input, now, rand) {
         chot: String((w.ownership || {}).chot || '').slice(0, 4000),
       },
       haGate: w.haGate !== false,
+      templateId: String(w.templateId || '').slice(0, 60),
+      status: String(w.status || '').slice(0, 40),
       intervalMinutes: clampInterval(w.intervalMinutes),
       createdAt: w.createdAt || now || Date.now(),
       updatedAt: now || Date.now(),

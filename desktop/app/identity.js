@@ -56,6 +56,21 @@ function relatedHosts(a, b) {
  * Returns 'popup' (in-app window, same session, opener preserved),
  * 'external' (system browser), or 'deny'.
  */
+// Code-hosting pages are external links (GitHub release etc.);
+// only their login/OAuth paths stay in-app as sign-in popups.
+const CODE_HOSTS = ['github.com', 'gitlab.com', 'bitbucket.org'];
+function isExternalLink(url, currentUrl) {
+  let u;
+  try { u = new URL(String(url || '')); } catch (_) { return false; }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+  const host = u.hostname.toLowerCase();
+  if (relatedHosts(host, hostOf(currentUrl))) return false;
+  if (CODE_HOSTS.some((h) => host === h || host.endsWith('.' + h))) {
+    return !/(login|oauth|signin|sign-in|sso)/i.test(u.pathname);
+  }
+  return !isAuthHost(host);
+}
+
 function popupDecision(url, openerUrl) {
   const raw = String(url || '');
   if (raw === 'about:blank') return 'popup'; // window.open('') flows
@@ -63,8 +78,7 @@ function popupDecision(url, openerUrl) {
   try { u = new URL(raw); } catch (_) { return 'deny'; }
   if (/^(mailto|tel|sms):$/i.test(u.protocol)) return 'external';
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return 'deny';
-  if (u.protocol === 'https:' &&
-      (isAuthHost(u.hostname) || relatedHosts(u.hostname, hostOf(openerUrl)))) {
+  if (u.protocol === 'https:' && !isExternalLink(raw, openerUrl)) {
     return 'popup';
   }
   return 'external';
@@ -149,6 +163,7 @@ const normalizeThemeMode = (v) => (THEME_MODES.includes(v) ? v : 'system');
 
 module.exports = {
   AUTH_SUFFIXES, hostOf, isAuthHost, relatedHosts, popupDecision,
+  isExternalLink,
   chromeMajor, cleanUA, clientHintHeaders, normalizeRequestHeaders,
   TRUSTED_PERMISSIONS, permissionAllowed,
   THEME_NAMES, THEME_MODES, normalizeThemeName, normalizeThemeMode,

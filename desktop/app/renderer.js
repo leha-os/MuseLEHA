@@ -44,72 +44,128 @@ const icon = (name) =>
    identical in the header, empty state, avatars, About and app icon. */
 const LOGO_MARK = '<img class="logo-mark" src="logo.png" alt="">';
 const ASTERISK = LOGO_MARK;
-function tokenPairOf(a) {
-  return {
-    weekly: a.tokenPercent == null ? -1 : Number(a.tokenPercent),
-    additional: a.tokenAdditionalPercent == null
-      ? -1 : Number(a.tokenAdditionalPercent),
-  };
+/* 1.9.7 two-token presentation. Interface contract from core:
+   tokenWeeklyPercent (-1 unknown), tokenAdditionalPercent
+   (-1 unknown/absent), tokenAdditionalUnlimited (bool),
+   tokenUpdatedAt (ms); legacy tokenPercent remains the weekly
+   value and tokenAt its timestamp. A percent is only ever shown
+   when a real value >= 0 was read -- never a faked 0%. */
+function tokenPctValue(v) {
+  if (v == null || v === '') return -1;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) return -1;
+  return Math.min(100, Math.round(n));
+}
+function weeklyTokenPercent(a) {
+  return tokenPctValue(a.tokenWeeklyPercent != null
+    ? a.tokenWeeklyPercent : a.tokenPercent);
+}
+function additionalTokenPercent(a) {
+  return tokenPctValue(a.tokenAdditionalPercent);
+}
+function tokenNeverRead(a) {
+  return !(a.tokenUpdatedAt || a.tokenAt);
+}
+function weeklyTokenTitle(a) {
+  const pct = weeklyTokenPercent(a);
+  return pct >= 0 ? 'Hạn mức tuần còn ' + pct + '%'
+    : 'Hạn mức tuần: chưa đọc được';
+}
+function additionalTokenTitle(a) {
+  const pct = additionalTokenPercent(a);
+  if (pct >= 0) {
+    return 'Token bổ sung còn ' + pct + '%' +
+      (a.tokenAdditionalUnlimited ? ' · không hết hạn' : '');
+  }
+  return a.tokenAdditionalUnlimited
+    ? 'Token bổ sung ∞ · không hết hạn'
+    : 'Token bổ sung --';
 }
 function tokenTitle(a) {
-  const pair = tokenPairOf(a);
-  if (pair.weekly < 0 && pair.additional < 0) {
+  // Supplementary FIRST, both slots always visible ("--" unknown).
+  const parts = [additionalTokenTitle(a), weeklyTokenTitle(a)];
+  const at = a.tokenUpdatedAt || a.tokenAt;
+  if (at) parts.push('cập nhật ' + fmtTime(at));
+  else if (weeklyTokenPercent(a) < 0) {
     const diag = tokenDiagText(a.slot);
-    return 'Token còn lại: ' + (diag || 'đang tự đọc nhẹ…') +
-      ' (chuột phải tài khoản → Làm mới % token)';
+    if (diag) parts.push(diag);
   }
-  const when = a.tokenAt ? ' · cập nhật ' + fmtTime(a.tokenAt) : '';
-  return 'Token tuần còn ' + TokenUsage.label(pair.weekly) +
-    ' · Token bổ sung còn ' + TokenUsage.label(pair.additional) + when;
+  return parts.join(' · ');
+}
+/* Rail badges beside the name (never overlaid on logo/avatar).
+   BOTH slots always visible, supplementary FIRST: unknown shows
+   "--" placeholder (never hidden, never fake 0%), unlimited
+   additional with no percent shows infinity. Fixed badge column
+   keeps rows from jumping. */
+function tokenBadgesHtml(a) {
+  // Additional/infinite FIRST (left), weekly second: a 0% weekly
+  // account with additional tokens left must not look dead.
+  const weekly = weeklyTokenPercent(a);
+  const additional = additionalTokenPercent(a);
+  const unlimited = !!a.tokenAdditionalUnlimited;
+  let html = '';
+  const addLabel = additional >= 0 ? additional + '%'
+    : unlimited ? '∞' : '--';
+  html += `<span class="token-pill additional${unlimited && additional < 0 ? ' unlimited' : ''}${additional < 0 && !unlimited ? ' unknown' : ''}"` +
+    ` title="${esc(additionalTokenTitle(a))}"` +
+    ` aria-label="${esc(additionalTokenTitle(a))}">${addLabel}</span>`;
+  const weekLabel = weekly >= 0 ? weekly + '%' : '--';
+  html += `<span class="token-pill weekly ${TokenUsage.level(weekly)}"` +
+    ` title="${esc(weeklyTokenTitle(a))}"` +
+    ` aria-label="${esc(weeklyTokenTitle(a))}">${weekLabel}</span>`;
+  return `<span class="acc-badges">${html}</span>`;
 }
 function avatarHtml(a, id) {
-  const pair = tokenPairOf(a);
-  const lvl = TokenUsage.level(pair.weekly);
-  const addLvl = TokenUsage.level(pair.additional);
-  const ringPct = pair.weekly < 0 ? 0 : pair.weekly;
-  const stale = (pair.weekly >= 0 || pair.additional >= 0) && a.tokenAt &&
-    Date.now() - a.tokenAt > 6 * 3600 * 1000;
-  const st = stale ? ' stale' : '';
-  // Two badges: weekly bottom-right (ring colour follows it),
-  // additional top-right with a "+" prefix so the two meters are
-  // never confused. Both always rendered ("--" when unknown).
   return `<span class="avatar" ${id ? `id="${id}"` : ''} ` +
-    `style="--ring-color:${esc(a.color)};--token-pct:${ringPct}" ` +
+    `style="--ring-color:${esc(a.color)}" ` +
     `title="${esc(tokenTitle(a))}">${LOGO_MARK}` +
-    `<span class="token-ring ${lvl}${st}" aria-hidden="true"></span>` +
-    `<span class="token-badge weekly ${lvl}${st}">${TokenUsage.label(pair.weekly)}</span>` +
-    `<span class="token-badge additional ${addLvl}${st}">+${TokenUsage.label(pair.additional)}</span>` +
     `${a.warm ? '<span class="dot"></span>' : ''}</span>`;
 }
-/* Remaining-token badges + ring (weekly + additional).
-   LIGHT automatic read only: one attempt when an account opens,
-   is switched to, or its page finishes loading -- embedded
-   payload / cached subscription action / already-loaded settings
-   chunk / light DOM (see token-usage.js). No deep chunk scan, no
-   retry timers, no polling interval, no page reload/navigation.
-   A failed attempt stops; only a later open/switch/load-finish
-   after the fail gap tries again. Last known pair is cached per
-   account (persisted via updateAccount); unknown stays "--".
-   Manual fallback: right-click account -> Làm mới % token /
-   Mở Usage. */
-const TOKEN_FRESH_MS = 4 * 60 * 1000;   // cached pair younger: skip auto
-const TOKEN_FAIL_GAP_MS = 60 * 1000;    // min gap before a new trigger retries
-const tokenAttempts = new Map();        // slot -> {at, ok}
-const tokenTimers = new Map();          // slot -> debounce timer (one shot)
+/* External http/https links from the renderer UI always open
+   outside the app view: the existing main-process external-open
+   mechanism when present, otherwise window.open (which the main
+   process routes externally). Never navigate the app view. */
+function openExternalUrl(url) {
+  if (!/^https?:\/\//i.test(String(url || ''))) return;
+  if (window.api && window.api.openExternal) {
+    window.api.openExternal(url);
+  } else {
+    window.open(url, '_blank', 'noopener');
+  }
+}
+/* Remaining-token badges beside the name. muse.ai shows usage only in
+   Settings -> General -> Usage ("Free plan - X% used"), so the
+   percent is read in the background by TokenUsage.FETCH_SCRIPT
+   (the Usage dialog's own subscription action, run inside the
+   signed-in page: no navigation, no reload, no Settings open),
+   with the DOM scan as fallback. 1.9.5 restores AUTOMATIC reads
+   (1.9.4 made it manual-only and the badge stayed "--"): a
+   throttled, debounced scan runs when an account opens, is
+   switched to, or its page finishes loading. There is no polling
+   interval and no page reload; failures back off per account.
+   Last known value is cached per account (persisted via
+   updateAccount) and shown with its update time; unknown "--".
+   Manual fallback stays: right-click account -> Làm mới % token
+   / Mở Usage. */
+const TOKEN_FRESH_MS = 4 * 60 * 1000;   // cached % younger than this: skip
+const TOKEN_FAIL_GAP_MS = 45 * 1000;    // min gap after a failed auto read
+const tokenAttempts = new Map();        // slot -> {at, ok, fails}
+const tokenTimers = new Map();          // slot -> debounce timer
 const tokenDiags = new Map();           // slot -> last fetch diagnostics
+const TOKEN_RETRY_MS = [20000, 60000, 180000]; // bounded, then stop
 function tokenDiagText(slot) {
   const d = tokenDiags.get(Number(slot));
   if (!d) return '';
   if (d.ok) return 'nguồn: ' + (d.source || 'nền') +
-    (d.scanned ? ' · kiểm ' + d.scanned + ' chunk đã tải' : '');
+    (d.scanned ? ' · quét ' + d.scanned + ' chunk' : '');
   let t = d.reason || 'chưa đọc được';
-  if (d.scanned) t += ' · kiểm ' + d.scanned + ' chunk đã tải';
+  if (d.scanned) t += ' · quét ' + d.scanned + ' chunk';
   if (d.statuses && d.statuses.length) {
     t += ' · HTTP ' + d.statuses.slice(-4).join(',');
   }
   return t;
 }
-let tokenScanChain = Promise.resolve(); // attempts run one at a time, queued
+let tokenScanChain = Promise.resolve(); // scans run one at a time, queued
 function scanTokenUsage(onlySlot, force) {
   const run = () => scanTokenUsageNow(onlySlot, force);
   const result = tokenScanChain.then(run, run);
@@ -120,79 +176,118 @@ async function scanTokenUsageNow(onlySlot, force) {
   const found = {};
   if (!state) return found;
   for (const a of state.accounts || []) {
-    if (!a.created || (onlySlot && a.slot !== onlySlot)) continue;
+    if (!a.created || a.off || (onlySlot && a.slot !== onlySlot)) continue; // Off: no token read
     if (!force && a.tokenPercent >= 0 && a.tokenAt &&
         Date.now() - a.tokenAt < TOKEN_FRESH_MS) continue;
-    // Active tab only: the light read never walks every tab.
     const ts = tabsOf(a.slot);
-    const tab = ts.tabs.find((t) => t.id === ts.activeId) || ts.tabs[0];
-    const wv = tab && webviews.get(a.slot + ':' + tab.id);
-    if (!wv || !wv.executeJavaScript) continue;
-    try { if (wv.isLoading && wv.isLoading()) continue; } catch (_) {}
-    try {
-      const url = wv.getURL ? wv.getURL() : '';
-      if (url && !/^https:\/\/(?:[^/]+\.)?muse\.ai(?:\/|$)/i.test(url)) continue;
-    } catch (_) {}
-    let pair = { weekly: -1, additional: -1 };
-    try {
-      pair = TokenUsage.normalizePair(
-        await wv.executeJavaScript(TokenUsage.FETCH_SCRIPT));
+    // Active tab first, then the rest (a background tab may be the
+    // one with Settings open); up to 3 tabs, stop at first hit.
+    const ordered = [...ts.tabs].sort((x, y) =>
+      (y.id === ts.activeId) - (x.id === ts.activeId));
+    let attempted = false;
+    for (const tab of ordered.slice(0, 3)) {
+      const wv = webviews.get(a.slot + ':' + tab.id);
+      if (!wv || !wv.executeJavaScript) continue;
+      try { if (wv.isLoading && wv.isLoading()) continue; } catch (_) {}
       try {
-        const diagJson = await wv.executeJavaScript(TokenUsage.DIAG_SCRIPT);
-        if (diagJson) tokenDiags.set(a.slot, JSON.parse(diagJson));
+        const url = wv.getURL ? wv.getURL() : '';
+        if (url && !/^https:\/\/(?:[^/]+\.)?muse\.ai(?:\/|$)/i.test(url)) continue;
+        // New account on login page: no auto token read
+        // competing with first load (manual still allowed).
+        if (!force && /\/(login|signin|sign-in|auth)(\/|\?|$)/i.test(url)) continue;
       } catch (_) {}
-      if (pair.weekly < 0 || pair.additional < 0) {
-        // Light DOM fills whichever meter the fetch missed (e.g.
-        // the Usage dialog is open right now).
-        const dom = TokenUsage.normalizePair(
-          await wv.executeJavaScript(TokenUsage.SCRIPT));
-        TokenUsage.mergePair(pair, dom);
-        if ((dom.weekly >= 0 || dom.additional >= 0) &&
-            pair.weekly >= 0) {
-          const d = tokenDiags.get(a.slot);
-          if (!d || !d.ok) {
-            tokenDiags.set(a.slot, { ok: true, source: 'Usage trên trang' });
+      attempted = true;
+      try {
+        // Auto = LIGHT only (payload + one cached-action POST).
+        // Deep chunk scan is manual "Làm mới % token" (force) only.
+        let meters = null;
+        if (force) {
+          const pct = await wv.executeJavaScript(TokenUsage.FETCH_SCRIPT);
+          try {
+            meters = await wv.executeJavaScript(TokenUsage.METERS_SCRIPT);
+          } catch (_) {}
+          meters = TokenUsage.normalizeMeters(
+            meters && TokenUsage.metersKnown(meters) ? meters : pct);
+          if (!TokenUsage.metersKnown(meters)) {
+            const pct2 = await wv.executeJavaScript(TokenUsage.SCRIPT);
+            meters = TokenUsage.normalizeMeters(pct2);
+            if (TokenUsage.metersKnown(meters)) {
+              tokenDiags.set(a.slot,
+                { ok: true, source: 'Usage trên trang' });
+            }
           }
+        } else {
+          meters = TokenUsage.normalizeMeters(
+            await wv.executeJavaScript(TokenUsage.LIGHT_SCRIPT));
         }
-      }
-    } catch (_) {}
-    const ok = pair.weekly >= 0 || pair.additional >= 0;
-    tokenAttempts.set(a.slot, { at: Date.now(), ok });
-    if (ok) {
-      // Never erase a known meter with an unknown one.
-      if (pair.weekly >= 0) a.tokenPercent = pair.weekly;
-      if (pair.additional >= 0) a.tokenAdditionalPercent = pair.additional;
-      a.tokenAt = Date.now();
-      found[a.slot] = tokenPairOf(a);
-      window.api.updateAccount(a.slot, {
-        tokenPercent: a.tokenPercent,
-        tokenAdditionalPercent: a.tokenAdditionalPercent,
-        tokenAt: a.tokenAt,
-      });
-      renderStrip();
+        try {
+          const diagJson = await wv.executeJavaScript(TokenUsage.DIAG_SCRIPT);
+          if (diagJson) tokenDiags.set(a.slot, JSON.parse(diagJson));
+        } catch (_) {}
+        if (TokenUsage.metersKnown(meters)) {
+          const now = Date.now();
+          // Unknown meter never erases a known stored value.
+          if (meters.weekly >= 0) {
+            a.tokenPercent = meters.weekly;
+            a.tokenWeeklyPercent = meters.weekly;
+            found[a.slot] = meters.weekly;
+          }
+          if (meters.additional >= 0) {
+            a.tokenAdditionalPercent = meters.additional;
+            if (found[a.slot] == null) found[a.slot] = meters.additional;
+          }
+          if (meters.additionalUnlimited) {
+            a.tokenAdditionalUnlimited = true;
+          }
+          if (meters.additionalLeft) {
+            a.tokenAdditionalLeft = meters.additionalLeft;
+          }
+          a.tokenAt = now;
+          a.tokenUpdatedAt = now;
+          window.api.updateAccount(a.slot, {
+            tokenPercent: a.tokenPercent,
+            tokenWeeklyPercent: a.tokenWeeklyPercent,
+            tokenAdditionalPercent: a.tokenAdditionalPercent,
+            tokenAdditionalUnlimited: a.tokenAdditionalUnlimited,
+            tokenAdditionalLeft: a.tokenAdditionalLeft,
+            tokenAt: now, tokenUpdatedAt: now });
+          renderStrip();
+          break;
+        }
+      } catch (_) {}
     }
-    // No retry scheduling here, ever: a failed light attempt is
-    // final until the next open/switch/load-finish trigger.
+    if (attempted) {
+      const prev = tokenAttempts.get(a.slot);
+      const ok = found[a.slot] != null;
+      const fails = ok ? 0 : ((prev && prev.fails) || 0) + 1;
+      tokenAttempts.set(a.slot, { at: Date.now(), ok, fails });
+      // 1.9.7 auto failure: cooldown only, no 20/60/180s retry
+      // chain and no deep scan. Next open/switch tries light again.
+      void fails;
+    }
   }
   return found;
 }
-/* Automatic light read for one account, debounced (one shot) and
+/* Automatic background read for one account, debounced and
    throttled. Called on account open/switch and page load-finish
    only -- never on a timer loop, never reloading the page. */
 function scheduleTokenRefresh(slot, delayMs) {
   slot = Number(slot);
   if (!slot || !state) return;
   const a = accBySlot(slot);
-  if (!a || !a.created) return;
+  if (!a || !a.created || a.off) return;
   if (a.tokenPercent >= 0 && a.tokenAt &&
       Date.now() - a.tokenAt < TOKEN_FRESH_MS) return;
   const last = tokenAttempts.get(slot);
   if (last && !last.ok && Date.now() - last.at < TOKEN_FAIL_GAP_MS) return;
+  if (last && !last.ok && last.fails > TOKEN_RETRY_MS.length) {
+    tokenAttempts.set(slot, { at: 0, ok: false, fails: 0 });
+  }
   clearTimeout(tokenTimers.get(slot));
   tokenTimers.set(slot, setTimeout(() => {
     tokenTimers.delete(slot);
     scanTokenUsage(slot, false);
-  }, delayMs == null ? 900 : delayMs));
+  }, delayMs == null ? 0 : delayMs));
 }
 /* Manual refresh / open-Usage fallback for one account. */
 async function refreshTokenUsage(slot, openUsage) {
@@ -204,7 +299,7 @@ async function refreshTokenUsage(slot, openUsage) {
     await new Promise((r) => setTimeout(r, 1600));
   }
   let found = await scanTokenUsage(slot, true);
-  if (!found[slot] && openUsage) {
+  if (found[slot] == null && openUsage) {
     const ts = tabsOf(slot);
     const wv = webviews.get(slot + ':' + ts.activeId);
     if (wv && wv.executeJavaScript) {
@@ -213,10 +308,8 @@ async function refreshTokenUsage(slot, openUsage) {
       found = await scanTokenUsage(slot, true);
     }
   }
-  if (found[slot]) {
-    toast('Token của ' + a.name + ': tuần còn ' +
-      TokenUsage.label(found[slot].weekly) + ' · bổ sung còn ' +
-      TokenUsage.label(found[slot].additional));
+  if (found[slot] != null) {
+    toast('Token còn lại của ' + a.name + ': ' + found[slot] + '%');
   } else if (openUsage) {
     toast('Chưa đọc được % token' +
       (tokenDiagText(slot) ? ' (' + tokenDiagText(slot) + ')' : '') +
@@ -771,7 +864,7 @@ function activateTab(slot, tabId) {
   renderTabs();
   window.api.setActiveTab({ slot, tabId });
   persistTabs(slot);
-  scheduleTokenRefresh(slot, 400);
+  scheduleTokenRefresh(slot, 0);
 }
 function newTab(slot) {
   if (activeApp && !slot) return newAppTab();
@@ -1320,8 +1413,8 @@ function appCatalogFlow() {
         <span>${esc(p.name)}</span></button>`).join('')}
     </div>
     <div class="group-title" style="margin-top:14px">Ứng dụng tuỳ chỉnh</div>
-    <div class="field"><label>Tên ứng dụng</label><input type="text" id="ca-name" placeholder="Tên ứng dụng"></div>
-    <div class="field"><label>Địa chỉ</label><input type="text" id="ca-url" placeholder="https://…"></div>
+    <div class="field"><label>Tên ứng dụng</label><input type="text" id="ca-name" placeholder="Ví dụ: Gmail"></div>
+    <div class="field"><label>Địa chỉ</label><input type="text" id="ca-url" placeholder="Ví dụ: https://mail.google.com"></div>
     <div class="row">
       <div><label class="form-label">Màu</label><input type="color" id="ca-color" value="#0E7C86"></div>
       <div><label class="form-label">Biểu tượng</label>
@@ -1358,7 +1451,9 @@ function renderStrip() {
   const sig = JSON.stringify([state && state.activeSlot,
     activeApp, sidebarFilter,
     (state && state.accounts || []).map((a) =>
-      [a.slot,a.name,a.color,a.created,a.active,a.warm,a.tokenPercent,a.tokenAdditionalPercent,a.tokenAt]),
+      [a.slot,a.name,a.color,a.created,a.active,a.warm,a.tokenPercent,a.tokenAt,
+       a.tokenWeeklyPercent,a.tokenAdditionalPercent,
+       a.tokenAdditionalUnlimited,a.tokenUpdatedAt]),
     (state && state.apps || []).map((a) =>
       [a.id,a.name,(a.accounts||[]).map((x)=>[x.id,x.name])])]);
   if (sig === stripSignature && $('#strip').childElementCount) {
@@ -1397,19 +1492,21 @@ function renderStrip() {
   const filter = normSearch(sidebarFilter);
   for (const a of state.accounts) {
     if (!a.created) continue;
+    // Off: hidden from rail; Dashboard/settings still list it
+    // with an easy On. Login/session untouched.
+    if (a.off && !a.active) continue;
     if (filter && !normSearch(a.name).includes(filter)) continue;
     const el = document.createElement('button');
     el.className = 'acc-item' + (a.active && !activeApp ? ' active' : '');
     el.dataset.tip = a.name;
     el.setAttribute('aria-label', a.name);
-    const pct = (a.tokenPercent == null ? -1 : Number(a.tokenPercent));
     el.innerHTML = `${avatarHtml(a)}
-      <span class="acc-label">${esc(a.name)}</span>`;
+      <span class="acc-label">${esc(a.name)}</span>${tokenBadgesHtml(a)}`;
     el.onclick = () => {
       activeApp = null;
       if (!a.active) window.api.openAccount(a.slot);
       else { renderStrip(); syncWebviews(); }
-      scheduleTokenRefresh(a.slot, 400);
+      scheduleTokenRefresh(a.slot, 0);
     };
     el.oncontextmenu = (e) => { e.preventDefault(); accountMenu(e.clientX, e.clientY, a); };
     strip.appendChild(el);
@@ -1465,6 +1562,12 @@ function accountMenu(x, y, a) {
     ['Cài đặt tài khoản', () => accountSettingsModal(a.slot), '', 'settings'],
     ['Lịch gửi việc', () => jobsModal(a.slot), '', 'clock'],
     '-',
+    [a.off ? 'Bật lại tài khoản (On)' : 'Tắt tài khoản (Off) — ẩn, giữ đăng nhập',
+      async () => {
+        await window.api.updateAccount(a.slot, { off: !a.off });
+        toast(a.off ? 'Đã bật lại ' + a.name
+          : 'Đã tắt ' + a.name + ' — vẫn đăng nhập, bật lại trong Dashboard/Cài đặt');
+      }, '', 'power'],
     ['Đóng tài khoản', () => window.api.closeAccount(a.slot), '', 'power'],
     ['Xoá tài khoản', () => deleteAccountFlow(a), 'danger', 'trash'],
   ]);
@@ -1496,7 +1599,7 @@ function closeModal() { const r = $('#modal-root'); r.innerHTML = ''; delete r.d
 function confirmModal(title, body, okLabel, danger) {
   return new Promise((resolve) => {
     $('#modal-root').dataset.confirm = '1';
-    const m = modal(`<h2>${esc(title)}</h2><p class="muted-text" style="font-size:13.5px">${body}</p>
+    const m = modal(`<h2>${esc(title)}</h2><p class="muted-text confirm-text">${body}</p>
       <div class="modal-actions"><button class="btn" id="cf-no">Huỷ</button>
       <button class="btn ${danger ? 'danger' : 'primary'}" id="cf-yes">${esc(okLabel)}</button></div>`);
     m.querySelector('#cf-no').onclick = () => { closeModal(); resolve(false); };
@@ -1517,7 +1620,13 @@ function createAccountFlow() {
   const input = m.querySelector('#new-name');
   input.focus(); input.select();
   m.querySelector('#cn-no').onclick = closeModal;
-  const go = async () => { closeModal(); await window.api.createAccount(free.slot, input.value); };
+  const go = async () => {
+    const tapAt = performance.now();
+    closeModal(); // screen reacts now; init continues async
+    await window.api.createAccount(free.slot, input.value);
+    console.info('[add-account] tap->created ms='
+      + Math.round(performance.now() - tapAt));
+  };
   m.querySelector('#cn-yes').onclick = go;
   input.onkeydown = (e) => { if (e.key === 'Enter') go(); };
 }
@@ -1587,6 +1696,10 @@ function accountSettingsModal(slot) {
       <div class="row-item clickable" id="as-jobs"><span class="grow">${jobs.length ? jobsOn + '/' + jobs.length + ' lịch đang bật' : 'Chưa có lịch'}</span><span class="chev">›</span></div>
     </div>
     <div class="group">
+      <div class="group-title">Tắt tài khoản (Off)</div>
+      <div class="row-item"><span class="grow">Ẩn khỏi thanh tài khoản, dừng chạy nền<span class="sub" style="display:block">Vẫn đăng nhập như cũ, không thoát; bật lại dùng tiếp</span></span>${switchHtml('as-off', !!a.off)}</div>
+    </div>
+    <div class="group">
       <div class="group-title">Chạy nền</div>
       <div class="row-item"><span class="grow">Giữ tài khoản luôn mở sẵn</span>${switchHtml('as-keep', a.settings.keepAlive)}</div>
     </div>
@@ -1616,6 +1729,7 @@ function accountSettingsModal(slot) {
     await window.api.updateAccount(slot, {
       name: m.querySelector('#as-name').value,
       color,
+      off: m.querySelector('#as-off').checked,
       settings: {
         autoDownload: {
           on: m.querySelector('#ad-on').checked,
@@ -1686,7 +1800,7 @@ function jobsModal(slot) {
         <button class="job-edit" data-id="${j.id}">${icon('edit')}<span>Sửa</span></button>
         <button class="job-dup" data-id="${j.id}">${icon('copy')}<span>Nhân bản</span></button>
         <button class="job-del" data-id="${j.id}">${icon('trash')}<span>Xoá</span></button>
-      </div></div>`).join('') : '<p class="muted-text">Chưa có lịch nào.</p>'}
+      </div></div>`).join('') : '<div class="schedule-empty"><b>Chưa có lịch nào</b><span>Thêm lịch để tự gửi việc cho Muse theo giờ hẹn.</span></div>'}
     <div class="modal-actions">
       <button class="btn" id="jb-logs">Lịch sử</button>
       <button class="btn" id="jb-close">Đóng</button>
@@ -1731,21 +1845,21 @@ function jobEditModal(slot, job) {
   let attachments = (j.attachments || []).map((x) => ({ ...x }));
   const m = modal(`<h2>${job ? 'Sửa lịch' : 'Thêm lịch'} gửi việc</h2>
     <div class="field"><label>Việc gửi cho Muse</label>
-    <textarea id="je-prompt" placeholder="Nội dung việc…">${esc(j.prompt)}</textarea></div>
-    <div class="row">
+    <textarea id="je-prompt" placeholder="Ví dụ: tổng hợp báo cáo tuần…">${esc(j.prompt)}</textarea></div>
+    <div class="row date-time-row">
       <div class="field"><label>Ngày</label><input type="date" id="je-date" value="${esc(j.date || today)}"></div>
       <div class="field"><label>Giờ</label><input type="time" id="je-time" value="${esc(j.time)}"></div>
-      <div class="field"><label>Lặp lại</label><select id="je-repeat">
-        <option value="once" ${j.repeat === 'once' ? 'selected' : ''}>Một lần</option>
-        <option value="daily" ${j.repeat === 'daily' ? 'selected' : ''}>Hằng ngày</option>
-        <option value="weekdays" ${j.repeat === 'weekdays' ? 'selected' : ''}>Theo thứ</option>
-      </select></div>
     </div>
+    <div class="field"><label>Lặp lại</label><select id="je-repeat">
+      <option value="once" ${j.repeat === 'once' ? 'selected' : ''}>Một lần</option>
+      <option value="daily" ${j.repeat === 'daily' ? 'selected' : ''}>Hằng ngày</option>
+      <option value="weekdays" ${j.repeat === 'weekdays' ? 'selected' : ''}>Theo thứ</option>
+    </select></div>
     <div class="field" id="je-days-wrap"><label>Ngày trong tuần</label>
       <div class="days" id="je-days">${DAY_LABELS.map((d, i) =>
         `<button data-d="${i}" class="${(j.days || []).includes(i) ? 'on' : ''}">${d}</button>`).join('')}</div></div>
-    <div class="field"><label>File / ảnh đính kèm</label>
-      <div class="drop-zone" id="je-drop">Bấm để chọn file, hoặc kéo thả file / ảnh vào đây</div>
+    <div class="field"><label>File/ảnh đính kèm</label>
+      <div class="drop-zone" id="je-drop">Thêm file/ảnh — bấm để chọn, hoặc kéo thả vào đây</div>
       <div class="att-list" id="je-atts"></div>
       <div class="att-total" id="je-att-total"></div>
     </div>
@@ -1758,8 +1872,9 @@ function jobEditModal(slot, job) {
       <div class="field" id="je-url-wrap"><label>Link chat</label>
       <input type="text" id="je-url" value="${esc(j.url || '')}" placeholder="https://muse.ai/…"></div>
     </div>
-    <div class="modal-actions"><button class="btn" id="je-no">Huỷ</button>
+    <div class="modal-actions form-actions-fixed"><button class="btn" id="je-no">Huỷ</button>
     <button class="btn primary" id="je-yes">Lưu</button></div>`);
+  m.classList.add('job-edit-modal');
   const renderAtts = () => {
     const list = m.querySelector('#je-atts');
     list.innerHTML = attachments.map((att, i) => {
@@ -1849,10 +1964,9 @@ function settingsModal() {
     <div class="group">
       <div class="group-title">Chuyển tài khoản</div>
       <div class="row-item"><span class="grow">Tài khoản giữ mở sẵn</span>
-        <input type="number" id="st-warm" min="1" max="50" value="${s.warmLimit || 3}"
-          style="width:72px;background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:6px 8px"></div>
+        <input type="number" id="st-warm" class="mini-input" min="1" max="50" value="${s.warmLimit || 3}"></div>
       <div class="row-item"><span class="grow">Kiểu thanh thu gọn</span>
-        <select id="st-layout" style="background:var(--bg);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:6px 8px">
+        <select id="st-layout" class="mini-input">
         <option value="single" ${s.collapsedLayout !== 'grid' ? 'selected' : ''}>1 cột cuộn dọc</option>
         <option value="grid" ${s.collapsedLayout === 'grid' ? 'selected' : ''}>Lưới 2 cột</option>
         </select></div>
@@ -1888,29 +2002,36 @@ function settingsModal() {
   };
 }
 function aboutModal() {
-  const repo = (state.settings && state.settings.updateRepo) || '';
+  const repo = (state.settings && state.settings.updateRepo) || 'leha-os/MuseLEHA';
   const m = modal(`<div class="about">
-    <div class="empty-mark">${ASTERISK}</div>
+    <div class="about-logo">${LOGO_MARK}</div>
     <h2>MuseLEHA</h2>
-    <p class="about-version">Phiên bản ${esc(state.version)}</p>
-    <p class="about-tagline">Không gian làm việc Muse đa tài khoản</p>
-    <p class="about-legal">Copyright © 2026 Le Ha<br>Apache License 2.0</p>
+    <p class="about-desc">Không gian làm việc đa tài khoản Muse trên Android và Windows.</p>
+    <ul class="about-features">
+      <li>Quản lý tối đa 15 tài khoản độc lập</li>
+      <li>Chuyển tài khoản nhanh, giữ phiên làm việc riêng</li>
+      <li>Đội Muse phối hợp giao việc và kiểm chéo</li>
+      <li>Tự duyệt, tự tải file và lịch gửi việc theo từng tài khoản</li>
+    </ul>
+    <div class="about-info">
+      <div class="about-row"><span>Phiên bản</span><b>1.9.8</b></div>
+      <div class="about-row"><span>Ngày phát hành</span><b>26/12/2026</b></div>
+      <div class="about-row"><span>Phát triển bởi</span><b>Le Ha</b></div>
+      <div class="about-row"><span>Copyright</span><b>© 2026 Le Ha</b></div>
+      <div class="about-row"><span>Giấy phép</span><b>Apache License 2.0</b></div>
     </div>
     <div class="about-actions">
-      <button class="btn" id="ab-web">${icon('external')}<span>Website</span></button>
       <button class="btn" id="ab-github">${icon('external')}<span>GitHub</span></button>
       <button class="btn" id="ab-update">${icon('refresh')}<span>Kiểm tra cập nhật</span></button>
-      <button class="btn primary" id="ab-close">Đóng</button>
+      <button class="btn primary btn-compact" id="ab-close">Đóng</button>
+    </div>
     </div>`);
-  const open = (url) => { const a = document.createElement('a');
-    window.api.openExternal(url); };
-  m.querySelector('#ab-web').onclick = () => open('https://muse.ai');
+  m.classList.add('about-modal');
   m.querySelector('#ab-github').onclick = () =>
-    open(repo ? 'https://github.com/' + repo : 'https://github.com');
+    openExternalUrl('https://github.com/leha-os/MuseLEHA/releases/latest');
   m.querySelector('#ab-update').onclick = () => checkForUpdate(repo);
   m.querySelector('#ab-close').onclick = closeModal;
 }
-
 /* ---- Backup / restore ---- */
 function backupFlow() {
   const m = modal(`<h2>Sao lưu</h2>
@@ -2038,11 +2159,7 @@ function panelMenu(body, acc) {
   // no duplicates, no function removed (browser-open lives only
   // in the toolbar; add-account lives here and in the right-click
   // menus since its chrome button was removed).
-  const tokenSub = acc
-    ? 'Tuần ' + TokenUsage.label(tokenPairOf(acc).weekly) +
-      ' · Bổ sung ' + TokenUsage.label(tokenPairOf(acc).additional) +
-      (tokenDiagText(acc.slot) ? ' · ' + tokenDiagText(acc.slot) : '')
-    : '';
+  const tokenSub = acc ? tokenTitle(acc) : '';
   body.innerHTML = `
     <div class="group"><div class="group-title">Thường dùng</div>
       ${menuRow('users', 'Đội Muse', 'Khung trao đổi chung', 'm-team')}
@@ -2118,13 +2235,16 @@ function panelConnectors(body) {
     </div>
     <div class="group"><div class="group-title">Thêm kết nối</div>
       <div class="panel-form">
+        <label class="form-label" for="cn-preset">Dịch vụ</label>
         <select id="cn-preset">
           ${(state.connectorPresets || []).map((p) =>
             `<option value="${p.id}">${esc(p.name)}${p.sensitive ? ' · Nhạy cảm' : ''}</option>`).join('')}
           <option value="">Tự nhập…</option>
         </select>
-        <input type="text" id="cn-name" placeholder="Tên kết nối">
-        <input type="text" id="cn-url" placeholder="https://…">
+        <label class="form-label" for="cn-name">Tên kết nối</label>
+        <input type="text" id="cn-name" placeholder="Ví dụ: Gmail">
+        <label class="form-label" for="cn-url">Địa chỉ</label>
+        <input type="text" id="cn-url" placeholder="Ví dụ: https://mail.google.com">
         <div class="row-item" style="padding:4px 0"><span class="grow">Nhạy cảm
           <span class="sub" style="display:block">Duyệt chặt, mặc định 15 phút</span></span>
           ${switchHtml('cn-sensitive', false)}</div>
@@ -2147,10 +2267,14 @@ function panelConnectors(body) {
     </div>`).join('') : '<p class="muted-text">Chưa có kết nối nào.</p>'}
     <div class="group"><div class="group-title">Xin quyền vào kết nối</div>
       <div class="panel-form">
+        <label class="form-label" for="rq-connector">Kết nối</label>
         <select id="rq-connector">${(state.connectors || []).map((c) =>
           `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select>
+        <label class="form-label" for="rq-slot">Tài khoản xin quyền</label>
         <select id="rq-slot">${accountOptions(state.activeSlot || (created[0] && created[0].slot), false)}</select>
-        <input type="text" id="rq-task" placeholder="Việc cần làm (vd: kiểm tra repo)">
+        <label class="form-label" for="rq-task">Việc cần làm</label>
+        <input type="text" id="rq-task" placeholder="Ví dụ: kiểm tra repo">
+        <label class="form-label" for="rq-minutes">Thời hạn</label>
         <select id="rq-minutes">
           <option value="15">15 phút</option>
           <option value="60" selected>1 giờ</option>
@@ -2300,9 +2424,12 @@ function workflowForm(body, wf) {
   body.innerHTML = `
     <div class="group"><div class="group-title">${wf ? 'Sửa quy trình' : 'Quy trình mới'}</div>
       <div class="panel-form">
-        <input type="text" id="wf-name" placeholder="Tên quy trình" value="${esc(wf ? wf.name : '')}">
-        <textarea id="wf-task" placeholder="Việc cần phối hợp…">${esc(wf ? wf.task : '')}</textarea>
-        <textarea id="wf-checklist" placeholder="Checklist, mỗi dòng một mục…">${
+        <label class="form-label" for="wf-name">Tên quy trình</label>
+        <input type="text" id="wf-name" placeholder="Ví dụ: Làm báo cáo tuần" value="${esc(wf ? wf.name : '')}">
+        <label class="form-label" for="wf-task">Việc cần phối hợp</label>
+        <textarea id="wf-task" placeholder="Mô tả việc giao cho đội…">${esc(wf ? wf.task : '')}</textarea>
+        <label class="form-label" for="wf-checklist">Checklist</label>
+        <textarea id="wf-checklist" placeholder="Mỗi dòng một mục…">${
           esc(wf ? wf.checklist.join('\n') : '')}</textarea>
         <label class="form-label">File đầu vào (chuyển thẳng cho bước Làm)</label>
         <div id="wf-files" class="job-meta">${(wf && wf.inputFiles || []).map((f) => esc(f.name)).join(', ') || 'Chưa chọn file'}</div>
@@ -2328,8 +2455,10 @@ function workflowForm(body, wf) {
         <div class="row-item" style="padding:4px 0"><span class="grow">Chờ duyệt bước Chốt
           <span class="sub" style="display:block">Bước Chốt chỉ bật khi bạn bấm duyệt</span></span>
           ${switchHtml('wf-gate', wf ? wf.haGate : true)}</div>
-        <button class="btn primary" id="wf-save">${icon('check')}<span>Lưu quy trình</span></button>
+        <div class="form-actions-fixed panel-actions">
         <button class="btn" id="wf-cancel">${icon('x')}<span>Huỷ</span></button>
+        <button class="btn primary" id="wf-save">${icon('check')}<span>Lưu quy trình</span></button>
+        </div>
       </div>
     </div>`;
   let wfInputFiles = (wf && wf.inputFiles) || [];
@@ -2375,15 +2504,33 @@ function teamFmtSize(n) {
   if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
   return (n / 1048576).toFixed(1) + ' MB';
 }
+/* Compact Team stepper: Làm → Kiểm chéo → Chốt final on one row. */
+function teamStepperHtml(currentStep, done) {
+  const steps = [['lam', 'Làm'], ['kiem', 'Kiểm chéo'], ['chot', 'Chốt final']];
+  const order = { lam: 0, kiem: 1, chot: 2 };
+  const cur = currentStep ? (order[currentStep] || 0) : -1;
+  return '<span class="team-stepper" aria-label="Làm → Kiểm chéo → Chốt final">' +
+    steps.map(([key, label], i) =>
+      `<span class="team-step ${done || i < cur ? 'done' : i === cur ? 'current' : ''}">${label}</span>`)
+      .join('<span class="team-step-arrow" aria-hidden="true">→</span>') +
+    '</span>';
+}
+/* Member chip: avatar initial, name, role, online dot, and an
+   "Đang mở" tag for the account that is open. */
+function teamMemberChipHtml(x) {
+  const online = x.presence === 'online' || x.presence === 'typing' ||
+    x.presence === 'working' || x.warm || x.active;
+  const open = x.active || x.warm;
+  return `<span class="team-member" title="${esc(x.presenceLabel || '')}">
+    <span class="team-member-avatar" style="background:${esc(x.color || '#0e7c86')}">${esc((x.name || 'M').trim()[0].toUpperCase())}<span class="team-online-dot ${online ? 'online' : ''}"></span></span>
+    <span class="team-member-name">${esc(x.name)}</span>
+    <span class="team-member-role">${esc(x.role)}</span>
+    ${open ? '<span class="team-open-tag">Đang mở</span>' : ''}</span>`;
+}
 function pipelineHtml(wf) {
   const pipe = wf.pipeline;
   if (!pipe) return '';
-  const steps = [['lam', 'Làm'], ['kiem', 'Kiểm chéo'], ['chot', 'Chốt final']];
-  const order = { lam: 0, kiem: 1, chot: 2 };
-  const cur = order[pipe.step] || 0;
-  const badges = steps.map(([key, label], i) =>
-    `<span class="badge ${pipe.status === 'done' || i < cur ? 'ok' : i === cur ? 'live' : ''}">${label}</span>`)
-    .join(' <span class="muted-text">→</span> ');
+  const badges = teamStepperHtml(pipe.step, pipe.status === 'done');
   const statusText = {
     starting: 'Đang khởi động', sending: 'Đang chuyển file + gửi lệnh',
     'waiting-output': 'Đang chờ file kết quả (tự chuyển bước khi có file)',
@@ -2396,7 +2543,7 @@ function pipelineHtml(wf) {
       ? `<div class="job-meta">${stage}/: ${(stageFiles[stage] || [])
           .map((f) => esc(f.name) + ' (' + teamFmtSize(f.size) + ')').join(', ')}</div>` : '')
     .join('');
-  return `<div class="job-meta" style="margin-top:6px">${badges}<br>${esc(statusText)}` +
+  return `<div class="job-meta team-pipe-meta">${badges}<span>${esc(statusText)}</span>` +
     (pipe.round ? ' · vòng ' + pipe.round : '') + `</div>${fileList}
     <div class="job-btns">
       ${pipe.status === 'waiting-approval'
@@ -2428,11 +2575,71 @@ function teamMembers() {
   return created.map((a) => ({
     name: a.name || ('Tài khoản ' + a.slot),
     color: a.color,
+    slot: a.slot,
+    active: !!a.active,
     warm: !!a.warm,
     presence: a.presence || (a.warm ? 'online' : 'idle'),
     presenceLabel: a.presenceLabel || (a.warm ? 'Đang mở sẵn' : 'Chưa mở'),
     role: (roles.get(a.slot) || ['Thành viên']).join(' · '),
   }));
+}
+/* 1.9.7 built-in workflow templates (WorkflowTemplates): six
+ * automatic token-optimizing workflows. Router only proposes
+ * assignment from stored token/Off state; Ha taps to assign. */
+function wfTemplateAccountCard(a, note) {
+  return `<div class="row-item"><span class="grow"><b>${esc(a.name || ('Tài khoản ' + a.slot))}</b>
+    <span class="sub" style="display:block">${esc(note || '')}</span></span>
+    ${tokenBadgesHtml(a)}${a.off ? '<span class="badge">Off</span>' : ''}</div>`;
+}
+function workflowTemplateDetail(body, templateId) {
+  const t = WorkflowTemplates.templateById(templateId);
+  if (!t) return renderPanel();
+  const accounts = state.accounts.filter((a) => a.created);
+  const router = WorkflowTemplates.propose(accounts);
+  const bySlot = (slot) => accounts.find((a) => a.slot === slot) || {};
+  const roleLabel = { lam: 'Làm', kiem: 'Kiểm chéo', chot: 'Chốt final' };
+  body.innerHTML = `
+    <div class="group"><div class="group-title">${esc(t.name)}</div>
+      <div class="row-item"><span class="grow">Trạng thái
+        <span class="sub" style="display:block">Kích hoạt: ${esc(t.trigger)}</span></span>
+        <span class="badge">${esc(WorkflowTemplates.statusLabel('cho-duyet'))}</span></div>
+      ${t.steps.map((step, i) => `<div class="row-item"><span class="grow">${i + 1}. ${esc(step)}</span></div>`).join('')}
+      <div class="row-item"><span class="grow">Tiết kiệm token
+        <span class="sub" style="display:block">${esc(t.tokenSaving)}</span></span></div>
+      <div class="row-item"><span class="grow">Điểm dừng/báo cáo
+        <span class="sub" style="display:block">${esc(t.stop)}</span></span></div>
+    </div>
+    <div class="group"><div class="group-title">Đề xuất phân vai theo token (chưa giao việc)</div>
+      ${router.proposals.length ? router.proposals.map((pr) =>
+        wfTemplateAccountCard(bySlot(pr.slot),
+          roleLabel[pr.role] + ' · ' + pr.reason)).join('')
+        : '<div class="row-item"><span class="grow muted-text">Chưa có tài khoản phù hợp (còn token, không Off).</span></div>'}
+      ${router.excluded.map((ex) =>
+        wfTemplateAccountCard(bySlot(ex.slot), 'Không đề xuất: ' + ex.reason)).join('')}
+      <div class="panel-form">
+        <button class="btn primary" id="wf-tpl-assign">${icon('check')}<span>Chị bấm giao việc theo đề xuất</span></button>
+        <button class="btn" id="wf-tpl-edit">${icon('edit')}<span>Tự chọn phân vai</span></button>
+        <button class="btn" id="wf-tpl-back">${icon('x')}<span>Quay lại</span></button>
+      </div>
+    </div>`;
+  body.querySelector('#wf-tpl-back').onclick = () => renderPanel();
+  body.querySelector('#wf-tpl-edit').onclick = () => {
+    const input = WorkflowTemplates.instantiate(t.id, null);
+    workflowForm(body, { ...input, checklist: input.checklist.split('\n'),
+      roles: { lam: 0, kiem: 0, chot: 0 }, haGate: true });
+  };
+  body.querySelector('#wf-tpl-assign').onclick = async () => {
+    if (!router.proposals.length) {
+      return toast('Chưa có tài khoản phù hợp để giao việc.', true);
+    }
+    const roles = {};
+    for (const pr of router.proposals) roles[pr.role] = pr.slot;
+    const r = await window.api.workflowSave(
+      WorkflowTemplates.instantiate(t.id, roles));
+    if (!r.ok) return toast(r.error, true);
+    state = await window.api.getState(); renderPanel();
+    toast('Đã giao việc theo mẫu: ' + t.name);
+  };
 }
 function panelTeam(body) {
   const gateJobs = state.jobs.filter((j) => j.gate === 'ha');
@@ -2448,24 +2655,17 @@ function panelTeam(body) {
         <button class="btn primary mini" id="team-open-frame">${icon('users')}<span>Mở khung chung</span></button></div>
     </div>
     <div class="group"><div class="group-title">Thành viên & vai trò</div>
-      <div class="row-item"><span class="team-avatar">B</span>
-        <span class="grow">${esc(userNameSafe())}
-        <span class="sub" style="display:block">Điều phối · Duyệt bước Chốt</span></span>
-        <span class="badge ok">Chủ đội</span></div>
-      ${members.length ? members.map((m) => `<div class="row-item">
-        <span class="avatar" style="--ring-color:${esc(m.color)}">${LOGO_MARK}${m.warm ? '<span class="dot"></span>' : ''}</span>
-        <span class="grow">${esc(m.name)}
-        <span class="sub" style="display:block">${esc(m.role)}</span></span>
-        <span class="badge">${m.warm ? 'Đang mở sẵn' : 'Chưa mở'}</span></div>`).join('')
-        : '<div class="row-item"><span class="grow muted-text">Chưa có tài khoản Muse nào.</span></div>'}
+      <div class="team-members team-members-panel">
+      ${teamMemberChipHtml({ name: userNameSafe(), color: '#0e7c86',
+        role: 'Chủ đội · Duyệt Chốt', presence: 'online',
+        presenceLabel: 'Đang điều phối', active: true })}
+      ${members.length ? members.map(teamMemberChipHtml).join('')
+        : '<span class="muted-text">Chưa có tài khoản Muse nào.</span>'}
+      </div>
     </div>
     <div class="group"><div class="group-title">Quy trình</div>
-      ${[['Làm – Kiểm – Chốt','Thực hiện nhiệm vụ, kiểm chéo độc lập, chốt bản final.'],
-         ['Nghiên cứu – Tổng hợp','Nghiên cứu nhiều nguồn, tổng hợp thành báo cáo rõ ràng.'],
-         ['Code – Review – Test','Viết code theo module, review, chạy kiểm thử và sửa lỗi.'],
-         ['Thiết kế – Phản biện – Chốt','Đề xuất thiết kế, phản biện điểm yếu, chốt phương án.'],
-         ['Nội dung – Biên tập','Soạn nội dung, biên tập giọng điệu và định dạng, chốt bản đăng.']]
-        .map(([n,d],i) => `<button class="menu-row wf-preset" data-i="${i}">${icon('users')}<span class="grow"><span class="menu-label">${n}</span><span class="sub">${d}</span></span><span class="chev">›</span></button>`).join('')}
+      <div class="team-stepper-row">${teamStepperHtml(null, false)}</div>
+      ${WorkflowTemplates.TEMPLATES.map((t) => `<button class="menu-row wf-template" data-id="${t.id}">${icon('users')}<span class="grow"><span class="menu-label">${esc(t.name)}</span><span class="sub">${esc(t.trigger)}</span></span><span class="chev">›</span></button>`).join('')}
       <div class="panel-form">
         <button class="btn primary" id="wf-add">${icon('plus')}<span>Thêm quy trình</span></button>
       </div>
@@ -2479,7 +2679,7 @@ function panelTeam(body) {
     ${(state.workflows || []).length ? state.workflows.map((wf) => `
     <div class="job">
       <div class="job-top"><div class="job-prompt">${esc(wf.name)}
-        ${wf.haGate ? '<span class="badge">Chờ duyệt Chốt</span>' : ''}</div></div>
+        ${wf.templateId ? `<span class="badge">${esc(WorkflowTemplates.statusLabel(wf.status || 'cho-duyet'))}</span>` : ''} ${wf.haGate ? '<span class="badge">Chờ duyệt Chốt</span>' : ''}</div></div>
       <div class="job-meta">${esc(wf.task.slice(0, 160))}<br>
         Làm: ${esc(accountName(wf.roles.lam))} · Kiểm chéo: ${esc(accountName(wf.roles.kiem))}
         · Chốt: ${esc(accountName(wf.roles.chot))}<br>
@@ -2493,7 +2693,7 @@ function panelTeam(body) {
         <button class="wf-edit" data-id="${wf.id}">${icon('edit')}<span>Sửa</span></button>
         <button class="wf-del" data-id="${wf.id}">${icon('trash')}<span>Xoá</span></button>
       </div>
-    </div>`).join('') : '<p class="muted-text">Chưa có quy trình nào — chọn một mẫu ở trên.</p>'}
+    </div>`).join('') : '<div class="workflow-empty"><b>Chưa có quy trình nào</b><span>Chọn một mẫu ở trên hoặc thêm quy trình mới.</span></div>'}
     <div class="group"><div class="group-title">Trao đổi</div>
       ${transfers.length ? transfers.slice(0, 12).map((t) => `<div class="row-item"><span class="grow">
         <b>${esc(t.name || '')}</b> <span class="sub" style="display:block">
@@ -2516,24 +2716,8 @@ function panelTeam(body) {
         <button class="btn" id="team-confirm">${icon('check')}<span>Gửi ngay (xác nhận)</span></button>
       </div>
     </div>`;
-  body.querySelectorAll('.wf-preset').forEach((b) => b.onclick = async () => {
-    const presets = [
-      ['Làm – Kiểm – Chốt','Thực hiện nhiệm vụ được giao, kiểm chéo độc lập, chốt bản final.'],
-      ['Nghiên cứu – Tổng hợp','Nghiên cứu nhiều nguồn, đối chiếu, tổng hợp thành báo cáo.'],
-      ['Code – Review – Test','Viết code theo module được chia, review chéo, chạy kiểm thử.'],
-      ['Thiết kế – Phản biện – Chốt','Đề xuất thiết kế, phản biện điểm yếu, chốt phương án cuối.'],
-      ['Nội dung – Biên tập','Soạn nội dung, biên tập giọng điệu/định dạng, chốt bản đăng.']];
-    const [name, task] = presets[Number(b.dataset.i)];
-    const slots = created.map((a) => a.slot);
-    if (!slots.length) return toast('Hãy thêm tài khoản Muse trước.', true);
-    const r = await window.api.workflowSave({ name, task,
-      checklist: 'Đúng yêu cầu\nCó bằng chứng/kết quả kiểm chứng\nKhông lỗi hiển thị',
-      roles: { lam: slots[0], kiem: slots[1] || slots[0], chot: slots[2] || slots[0] },
-      rounds: 2, intervalMinutes: 5, haGate: true });
-    if (!r.ok) return toast(r.error, true);
-    state = await window.api.getState(); renderPanel();
-    toast('Đã tạo quy trình mẫu: ' + name);
-  });
+  body.querySelectorAll('.wf-template').forEach((b) => b.onclick = () =>
+    workflowTemplateDetail(body, b.dataset.id));
   body.querySelector('#wf-add').onclick = () => {
   const openFrame = body.querySelector('#team-open-frame');
   if (openFrame) openFrame.onclick = () => $('#btn-team-drawer').click();
@@ -2612,7 +2796,7 @@ function panelJobs(body, acc) {
         <button class="pjob-edit" data-id="${j.id}">${icon('edit')}<span>Sửa</span></button>
         <button class="pjob-dup" data-id="${j.id}">${icon('copy')}<span>Nhân bản</span></button>
         <button class="pjob-del" data-id="${j.id}">${icon('trash')}<span>Xoá</span></button>
-      </div></div>`).join('') : '<p class="muted-text">Chưa có lịch nào.</p>') +
+      </div></div>`).join('') : '<div class="schedule-empty"><b>Chưa có lịch nào</b><span>Thêm lịch để tự gửi việc cho Muse theo giờ hẹn.</span></div>') +
     `<button class="btn primary" id="pjob-add" style="width:100%;margin-top:4px">${icon('plus')}<span>Thêm lịch</span></button>`;
   body.querySelector('#pjob-add').onclick = () => jobEditModal(acc.slot, null);
   body.querySelectorAll('.pjob-on').forEach((c) => c.onchange = async () => {
@@ -2669,7 +2853,7 @@ function panelSettings(body, acc) {
     <div class="group">
       <div class="group-title">Giao diện</div>
       <div class="row-item"><span class="grow">Chủ đề</span></div>
-      <div class="segmented">${seg('themeName', 'default', 'Mặc định', s.themeName || 'default')}${seg('themeName', 'mono', 'Mono', s.themeName || 'default')}${seg('themeName', 'warm', 'Warm', s.themeName || 'default')}${seg('themeName', 'midnight', 'Midnight', s.themeName || 'default')}</div>
+      <div class="segmented">${seg('themeName', 'mono', 'Mono', s.themeName || 'mono')}${seg('themeName', 'warm', 'Warm', s.themeName || 'mono')}${seg('themeName', 'midnight', 'Midnight', s.themeName || 'mono')}</div>
       <div class="row-item"><span class="grow">Chế độ sáng/tối</span></div>
       <div class="segmented">${seg('theme', 'light', 'Sáng', s.theme || 'system')}${seg('theme', 'dark', 'Tối', s.theme || 'system')}${seg('theme', 'system', 'Hệ thống', s.theme || 'system')}</div>
       <div class="row-item"><span class="grow">Ngôn ngữ</span></div>
@@ -2913,7 +3097,7 @@ function panelLibrary(body) {
         .filter(([k]) => LibraryModel.categoryOf({ type: k }) === libraryTab)
         .map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
       <label class="form-label">Tiêu đề</label><input id="lib-title">
-      <label class="form-label">Nội dung / liên kết / đường dẫn file</label>
+      <label class="form-label">Nội dung/liên kết/đường dẫn file</label>
       <textarea id="lib-content" rows="3"></textarea>
       <label class="form-label">Thẻ (tags, cách nhau bằng dấu phẩy)</label>
       <input id="lib-tags" placeholder="vd: thương hiệu, code, mẫu">
@@ -2981,7 +3165,7 @@ function panelLibrary(body) {
     propose(items.filter((_, i) => i !== Number(b.dataset.i)),
       'Xoá nội dung'));
   body.querySelectorAll('.lib-open').forEach((b) => b.onclick = () =>
-    window.api.openExternal(b.dataset.url));
+    openExternalUrl(b.dataset.url));
   body.querySelectorAll('.lib-approve').forEach((b) => b.onclick = async () => {
     await window.api.libraryDecide(b.dataset.id, true);
     state = await window.api.getState(); renderPanel();
@@ -3035,16 +3219,14 @@ function renderPanel() {
 function applyAppearance() {
   const s = (state && state.settings) || {};
   const theme = ['light', 'dark', 'system'].includes(s.theme) ? s.theme : 'system';
-  // Default palette = unified Android tokens (teal accent);
-  // Mono/Warm/Midnight remain selectable, stored choices kept.
-  const themeName = ['default', 'mono', 'warm', 'midnight'].includes(s.themeName)
-    ? s.themeName : 'default';
+  const themeName = ['mono', 'warm', 'midnight'].includes(s.themeName)
+    ? s.themeName : 'mono';
   const dark = theme === 'dark' ||
     (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   document.documentElement.dataset.themePref = theme;
   document.documentElement.dataset.themeName = themeName;
-  const themeNameLabel = { default: 'Mặc định', mono: 'Mono', warm: 'Warm', midnight: 'Midnight' }[themeName];
+  const themeNameLabel = { mono: 'Mono', warm: 'Warm', midnight: 'Midnight' }[themeName];
   const tl = $('#theme-label');
   if (tl) tl.textContent = theme === 'dark' ? 'Tối' : theme === 'light' ? 'Sáng' : 'Hệ thống';
   const themeBtn = $('#btn-theme');
@@ -3076,13 +3258,13 @@ function panelDashboard(body) {
   const created = state.accounts.filter((a) => a.created);
   const grants = (state.connectorGrants || []).filter((g) => g.active);
   const downloads = (state.logs.downloads || []).slice(0, 5);
-  const health = (a) => a.active ? 'Đang hoạt động' : a.warm ? 'Đang mở sẵn' : 'Chưa mở';
+  const health = (a) => a.off ? 'Đã tắt (Off) — vẫn đăng nhập' : a.active ? 'Đang hoạt động' : a.warm ? 'Đang mở sẵn' : 'Chưa mở';
   body.innerHTML = `
     <div class="group"><div class="group-title">Tài khoản</div>
       ${created.length ? created.map((a) => `<div class="row-item clickable dash-acc" data-slot="${a.slot}">
         ${avatarHtml(a)}<span class="grow">${esc(a.name)}
-        <span class="sub" style="display:block">${health(a)}</span></span>
-        <span class="badge ${a.active ? 'ok' : ''}">${a.active ? 'Đang hoạt động' : a.warm ? 'Đang mở sẵn' : 'Chưa mở'}</span>
+        <span class="sub" style="display:block">${health(a)}</span></span>${tokenBadgesHtml(a)}
+        <span class="badge ${a.active && !a.off ? 'ok' : ''}">${a.off ? 'Off — bấm để bật lại' : a.active ? 'Đang hoạt động' : a.warm ? 'Đang mở sẵn' : 'Chưa mở'}</span>
       </div>`).join('') : '<div class="row-item"><span class="grow muted-text">Chưa có dữ liệu.</span></div>'}
     </div>
     <div class="group"><div class="group-title">Kết nối</div>
@@ -3101,8 +3283,11 @@ function panelDashboard(body) {
           <button class="btn mini dash-dl-open">Mở thư mục</button></div>`).join('')
         : '<div class="row-item"><span class="grow muted-text">Chưa có dữ liệu.</span></div>'}
     </div>`;
-  body.querySelectorAll('.dash-acc').forEach((el) => el.onclick = () =>
-    window.api.openAccount(+el.dataset.slot));
+  body.querySelectorAll('.dash-acc').forEach((el) => el.onclick = () => {
+    const acc = accBySlot(+el.dataset.slot);
+    if (acc && acc.off) accountSettingsModal(acc.slot);
+    else window.api.openAccount(+el.dataset.slot);
+  });
   body.querySelectorAll('.dash-dl-open').forEach((el) => el.onclick = () =>
     window.api.openDownloads());
 }
@@ -3172,9 +3357,9 @@ function openPalette() {
 function shortcutsModal() {
   const rows = [
     ['Ctrl+K', 'Tìm kiếm nhanh'], ['Ctrl+T', 'Tab mới'], ['Ctrl+W', 'Đóng tab'], ['Ctrl+Tab', 'Chuyển tab'],
-    ['Ctrl+= / Ctrl+- / Ctrl+0', 'Thu phóng trang'],
+    ['Ctrl+=/Ctrl+-/Ctrl+0', 'Thu phóng trang'],
     ['Ctrl+F', 'Tìm trong trang'], ['Ctrl+R', 'Tải lại trang'],
-    ['Alt+← / Alt+→', 'Quay lại / Tiến'],
+    ['Alt+←/Alt+→', 'Quay lại/Tiến'],
   ];
   const m = modal(`<h2>Phím tắt</h2>
     <div class="group">${rows.map(([k, v]) =>
@@ -3222,7 +3407,8 @@ async function checkForUpdate(repo) {
     const rel = await res.json();
     const latest = String(rel.tag_name || '').replace(/^v/, '');
     if (latest && latest !== state.version) {
-      toast('Có bản mới: ' + latest + ' — ' + (rel.html_url || ''));
+      toast('Có bản mới: ' + latest);
+      if (rel.html_url) openExternalUrl(rel.html_url);
     } else toast('Bạn đang dùng bản mới nhất.');
   } catch (_) { toast('Không kiểm tra được cập nhật.', true); }
 }
@@ -3371,14 +3557,14 @@ $('#tb-copy').onclick = async () => {
 };
 $('#tb-browser').onclick = () => {
   const wv = activeApp && activeAppWebview();
-  if (wv) window.api.openExternal(wv.getURL());
+  if (wv) openExternalUrl(wv.getURL());
   else window.api.nav('open-browser');
 };
 const gBtn = $('#btn-google-browser');
 if (gBtn) gBtn.onclick = () => {
   const wv = activeApp && activeAppWebview();
   const url = googleFallbackUrl || (wv && wv.getURL()) || 'https://mail.google.com/';
-  window.api.openExternal(url);
+  openExternalUrl(url);
 };
 const gHide = $('#btn-google-hide');
 if (gHide) gHide.onclick = () => $('#google-fallback').classList.add('hidden');
@@ -3467,7 +3653,7 @@ window.api.onEvent((ev) => {
     const prevSlot = state && state.activeSlot;
     state = ev.state;
     if (state.activeSlot && state.activeSlot !== prevSlot) {
-      scheduleTokenRefresh(state.activeSlot, 600);
+      scheduleTokenRefresh(state.activeSlot, 0);
     }
     const fixed = StateRecovery.repairActiveState(state);
     if (fixed.repaired && fixed.activeSlot && !activeApp) {
@@ -3484,10 +3670,9 @@ window.api.onEvent((ev) => {
   } else if (ev.type === 'loading' && state && ev.slot === state.activeSlot) {
     $('#progress-bar').style.width = ev.loading ? '70%' : '0';
   } else if (ev.type === 'download') {
-    if (ev.state === 'started') {
-      toast('Đang tải: ' + ev.filename, false, { chip: true, ms: 2500, force: true });
-    } else if (ev.state === 'completed') toast('Đã tải: ' + ev.filename);
-    else if (ev.state === 'interrupted' || ev.state === 'cancelled') toast('Tải file ' + ev.state + ': ' + ev.filename, true);
+    /* Silent downloads (1.9.8): started/completed/interrupted are
+       reported only by the OS notification/download panel, never
+       by an in-app toast. History stays in File đã tải. */
   } else if (ev.type === 'auto-approve') {
     if (ev.action === 'clicked') {
       toast('Đã tự duyệt', false, { chip: true, ms: 1800, force: true });
@@ -3530,7 +3715,7 @@ window.api.getState().then((s) => {
   state = s; applyAppearance();
   activeApp = null;
   renderStrip(); syncWebviews();
-  if (state.activeSlot) scheduleTokenRefresh(state.activeSlot, 1200);
+  if (state.activeSlot) scheduleTokenRefresh(state.activeSlot, 0);
 });
 
 /* ---- 1.8.5: custom Master UI dropdowns (zero native <select>) ----
@@ -3723,38 +3908,38 @@ window.api.getState().then((s) => {
         presenceLabel: 'Mở app để nhận việc' })));
     const allMembers = [
       { name: userName(), color: '#0e7c86', role: 'Chủ đội · Duyệt',
-        presence: 'online', presenceLabel: 'Đang điều phối' },
+        presence: 'online', presenceLabel: 'Đang điều phối', active: true },
       ...members, ...appMembers];
-    $('#team-members').innerHTML = allMembers.map((x) =>
-      `<span class="team-member" title="${esc(x.presenceLabel || '')}">
-        <span class="team-member-dot presence-${esc(x.presence || 'idle')}"
-          style="background:${esc(x.color)}"></span>
-        <span class="team-member-name">${esc(x.name)}</span>
-        <span class="team-member-role">${esc(x.role)}</span></span>`).join('');
+    $('#team-members').innerHTML = allMembers.map(teamMemberChipHtml).join('');
     const typing = allMembers.filter((x) => x.presence === 'typing');
     const working = allMembers.filter((x) => x.presence === 'working');
     $('#team-presence').innerHTML =
       (typing.length
-        ? `<span class="team-typing">${esc(typing.map((x) => x.name).join(', '))} đang soạn / đang trả lời…</span>`
+        ? `<span class="team-typing">${esc(typing.map((x) => x.name).join(', '))} đang soạn/đang trả lời…</span>`
         : working.length
           ? `<span class="team-typing">${esc(working.map((x) => x.name).join(', '))} đang làm việc</span>`
           : '<span class="muted-text">Mọi người trong cùng một khung trao đổi.</span>');
     const wfs = state.workflows || [];
     $('#team-pipeline').innerHTML = wfs.length
-      ? wfs.map((wf) => `<div class="team-pipe"><b>${esc(wf.name)}</b><span>Làm: ${esc(accountName(wf.roles.lam))} · Kiểm: ${esc(accountName(wf.roles.kiem))} · Chốt: ${esc(accountName(wf.roles.chot))}</span>${wf.pipeline ? `<span class="badge">${esc(wf.pipeline.status || '')}</span>` : ''}</div>`).join('')
-      : '<div class="team-pipe"><span>Chưa có quy trình — giao việc trực tiếp bên dưới.</span></div>';
+      ? wfs.map((wf) => `<div class="team-pipe"><b>${esc(wf.name)}</b>${teamStepperHtml(wf.pipeline && wf.pipeline.step, wf.pipeline && wf.pipeline.status === 'done')}<span class="team-pipe-roles">${esc(accountName(wf.roles.lam))} · ${esc(accountName(wf.roles.kiem))} · ${esc(accountName(wf.roles.chot))}</span>${wf.pipeline ? `<span class="badge">${esc(wf.pipeline.status || '')}</span>` : ''}</div>`).join('')
+      : '<div class="workflow-empty"><b>Chưa có quy trình</b><span>Giao việc trực tiếp ở khung bên dưới.</span></div>';
     // Threads + chronological common feed.
     const messages = TeamModel.sortMessages(state.teamChat || []);
     const threads = TeamModel.threadsOf(messages);
     const threadSel = $('#team-thread');
     const prevThread = threadFilter;
-    threadSel.innerHTML = '<option value="all">Tất cả chủ đề</option>' +
-      '<option value="direct">Trao đổi chung</option>' +
-      threads.filter((t) => t.id !== 'direct').map((t) =>
+    const otherThreads = threads.filter((t) => t.id !== 'direct');
+    threadSel.innerHTML = '<option value="">Chủ đề khác…</option>' +
+      otherThreads.map((t) =>
         `<option value="${esc(t.id)}">${esc(t.label)} (${t.count})</option>`).join('');
-    threadFilter = [...threadSel.options].some((o) => o.value === prevThread)
-      ? prevThread : 'all';
-    threadSel.value = threadFilter;
+    threadFilter = (prevThread === 'all' || prevThread === 'direct' ||
+      otherThreads.some((t) => t.id === prevThread)) ? prevThread : 'all';
+    threadSel.value = (threadFilter === 'all' || threadFilter === 'direct')
+      ? '' : threadFilter;
+    const segAll = $('#team-thread-all');
+    const segDirect = $('#team-thread-direct');
+    if (segAll) segAll.classList.toggle('on', threadFilter === 'all');
+    if (segDirect) segDirect.classList.toggle('on', threadFilter === 'direct');
     const pending = messages.filter((x) => x.status === 'awaiting-approval').length;
     $('#team-pending-badge').textContent = pending ? pending + ' chờ duyệt' : '';
     const legacy = [];
@@ -3834,8 +4019,17 @@ window.api.getState().then((s) => {
     renderTeamDrawer();
   });
   $('#team-thread').addEventListener('change', (e) => {
+    if (!e.target.value) return;
     threadFilter = e.target.value; renderTeamDrawer();
   });
+  const segAllBtn = $('#team-thread-all');
+  const segDirectBtn = $('#team-thread-direct');
+  if (segAllBtn) segAllBtn.onclick = () => {
+    threadFilter = 'all'; renderTeamDrawer();
+  };
+  if (segDirectBtn) segDirectBtn.onclick = () => {
+    threadFilter = 'direct'; renderTeamDrawer();
+  };
   function addFiles(list) {
     for (const f of list) files.push(f);
     $('#team-previews').innerHTML = files.map((f) =>

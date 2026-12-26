@@ -37,6 +37,22 @@
     'Thu phóng trang': 'Page zoom', 'Tỷ lệ giao diện': 'Interface scale',
     'Phiên bản': 'Version',
     'Không gian làm việc Muse đa tài khoản': 'Multi-account Muse workspace',
+    'Không gian làm việc đa tài khoản Muse trên Android và Windows.':
+      'Multi-account Muse workspace on Android and Windows.',
+    'Quản lý tối đa 15 tài khoản độc lập': 'Manage up to 15 independent accounts',
+    'Chuyển tài khoản nhanh, giữ phiên làm việc riêng':
+      'Switch accounts fast, each session stays separate',
+    'Đội Muse phối hợp giao việc và kiểm chéo':
+      'Team Muse coordinates tasks and cross-checks',
+    'Tự duyệt, tự tải file và lịch gửi việc theo từng tài khoản':
+      'Auto-approve, auto-download and scheduled tasks per account',
+    'Ngày phát hành': 'Release date', 'Phát triển bởi': 'Developed by',
+    'Giấy phép': 'License', 'Trao đổi chung': 'Shared feed',
+    'Gửi tới': 'Send to', 'Chủ đề khác…': 'Other topics…',
+    'Nhắn chung cho cả đội/giao việc…': 'Message the whole team/assign a task…',
+    'Hạn mức tuần còn': 'Weekly limit remaining',
+    'Token bổ sung còn': 'Additional tokens remaining',
+    'không hết hạn': 'never expires',
     'Website': 'Website', 'GitHub': 'GitHub',
     'Thêm tài khoản': 'Add account', 'Đóng': 'Close', 'Huỷ': 'Cancel',
     'Lưu': 'Save', 'Xoá': 'Delete', 'Sửa': 'Edit', 'Mở': 'Open',
@@ -83,9 +99,12 @@
     'gửi việc': 'scheduled task', 'Việc gửi cho Muse': 'Task for Muse',
     'Nội dung việc…': 'Task details…', 'Giờ': 'Time', 'Lặp lại': 'Repeat',
     'Ngày trong tuần': 'Days of week',
-    'File / ảnh đính kèm': 'Attachments',
-    'Bấm để chọn file, hoặc kéo thả file / ảnh vào đây':
-      'Click to choose files, or drag and drop here',
+    'File/ảnh đính kèm': 'Attachments',
+    'Thêm file/ảnh — bấm để chọn, hoặc kéo thả vào đây':
+      'Add files/images - click to choose, or drag and drop here',
+    'Thêm file/ảnh': 'Add files/images',
+    'Thêm file/ảnh — kéo thả hoặc dán vào đây':
+      'Add files/images - drag, drop or paste here',
     'Bỏ file': 'Remove file', 'Bỏ file này': 'Remove this file',
     'tổng': 'total', 'Gửi vào': 'Send to', 'Chat mới': 'New chat',
     'Chat đang mở': 'Current chat', 'Link chat': 'Chat link',
@@ -192,7 +211,7 @@
     'Xoá tài khoản này': 'Delete this account', 'Chung': 'General',
     'Cài đặt': 'Settings', 'Tải về': 'Downloads',
     'Đã sao chép liên kết.': 'Link copied.',
-    'Đã tải:': 'Downloaded:', 'Tải file': 'Download',
+    'Tải file': 'Download',
     'Đã xoá tài khoản': 'Account deleted:',
     'Đã lưu cài đặt': 'Settings saved:',
     'Giao diện': 'Appearance', 'Chế độ sáng/tối': 'Theme',

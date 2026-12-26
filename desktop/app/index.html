@@ -53,7 +53,7 @@
       <button class="icon-btn" id="tb-copy" title="Sao chép liên kết" aria-label="Sao chép liên kết"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg></button>
       <button class="icon-btn" id="tb-browser" title="Mở bằng trình duyệt" aria-label="Mở bằng trình duyệt"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4L11 13M9 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3"/></svg></button>
       <button class="icon-btn" id="tb-zoom-out" title="Thu nhỏ" aria-label="Thu nhỏ"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
-      <button id="tb-zoom-label" title="Thu phóng trang (Ctrl+= / Ctrl+- / Ctrl+0)" aria-label="Thu phóng trang">100%</button>
+      <button id="tb-zoom-label" title="Thu phóng trang (Ctrl+=/Ctrl+-/Ctrl+0)" aria-label="Thu phóng trang">100%</button>
       <button class="icon-btn" id="tb-zoom-in" title="Phóng to" aria-label="Phóng to"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
       <button class="icon-btn" id="btn-team-drawer" title="Đội Muse" aria-label="Đội Muse"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3 2.8-4.5 5.5-4.5S13.9 16 14.5 19M16 5.4a3.2 3.2 0 0 1 0 5.9M17.5 14.7c1.7.5 2.7 1.9 3 4.3"/></svg></button>
       <button id="btn-menu" class="menu-btn icon-btn" title="Menu" aria-label="Menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
@@ -96,21 +96,26 @@
     </div>
     <div class="team-section-title team-feed-title">Khung trao đổi chung</div>
     <div class="team-thread-row">
-      <select id="team-thread" aria-label="Chủ đề trao đổi"></select>
+      <div class="team-segmented" role="group" aria-label="Lọc trao đổi">
+        <button id="team-thread-all" class="seg on">Tất cả</button>
+        <button id="team-thread-direct" class="seg">Trao đổi chung</button>
+      </div>
+      <select id="team-thread" aria-label="Chủ đề trao đổi khác"></select>
       <span class="badge" id="team-pending-badge"></span>
     </div>
     <div id="team-presence" class="team-presence"></div>
     <div id="team-feed" class="team-feed"></div>
-    <div class="team-compose">
+    <div class="team-compose compose-card">
+      <label class="form-label" for="team-target">Gửi tới</label>
       <select id="team-target"></select>
-      <div id="team-drop" class="team-drop">Kéo thả hoặc dán file / ảnh vào đây</div>
+      <div id="team-drop" class="team-drop">Thêm file/ảnh — kéo thả hoặc dán vào đây</div>
       <div id="team-previews" class="team-previews"></div>
       <div id="team-reply" class="team-reply hidden"></div>
-      <textarea id="team-msg" rows="2" placeholder="Nhắn chung cho cả đội / giao việc… (Enter gửi, Shift+Enter xuống hàng)"></textarea>
+      <textarea id="team-msg" rows="2" placeholder="Nhắn chung cho cả đội/giao việc…" title="Enter gửi, Shift+Enter xuống hàng"></textarea>
       <label class="team-relay"><input type="checkbox" id="team-auto-relay" checked>
         <span>Tự chuyển tiếp vào ô soạn tin của Muse nhận</span></label>
       <div class="team-actions">
-        <label class="btn" for="team-files">Đính kèm</label>
+        <label class="btn" for="team-files">Thêm file/ảnh</label>
         <input id="team-files" type="file" multiple hidden>
         <button class="btn primary" id="team-send-now">Gửi</button>
       </div>
@@ -146,6 +151,7 @@
 <script src="state-recovery.js"></script>
 <script src="library-model.js"></script>
 <script src="team-model.js"></script>
+<script src="workflow-templates.js"></script>
 <script src="i18n.js"></script>
 <script src="renderer.js"></script>
 </body>

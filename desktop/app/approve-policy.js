@@ -45,10 +45,18 @@ function approveDecision(input) {
     'authorise', 'cấp quyền', 'đồng ý cấp quyền'];
   var WEAK = ['confirm', 'tiếp tục', 'ok', 'xác nhận', 'continue',
     'yes', 'có'];
+  // 1.9.7 narrow payment: action or card fields only. Bare
+  // price/subscription/billing/invoice/amount words do not block.
   var PAYMENT = ['thanh toán', 'mua hàng', 'mua ngay', 'checkout',
-    'purchase', 'payment', 'pay now', 'đặt hàng', 'order total',
-    'tổng tiền', '₫', 'vnd', 'usd', '$', 'thẻ tín dụng',
-    'credit card', 'billing'];
+    'purchase', 'payment', 'pay now', 'buy now', 'đặt hàng',
+    'complete payment', 'complete purchase', 'place order',
+    'gia hạn gói', 'đăng ký gói', 'nâng cấp gói', 'trả phí',
+    'thẻ tín dụng', 'credit card', 'card number', 'số thẻ'];
+  var IRREVERSIBLE = ['irreversible', 'cannot be undone',
+    "can't be undone", 'permanently delete', 'delete permanently',
+    'delete forever', 'erase all', 'không thể hoàn tác',
+    'không thể khôi phục', 'xóa vĩnh viễn', 'xoá vĩnh viễn',
+    'xóa toàn bộ dữ liệu', 'xoá toàn bộ dữ liệu'];
   var NEGATIVE = ['deny', 'reject', 'cancel', 'decline', 'not now',
     'later', 'từ chối', 'huỷ', 'hủy', 'để sau', 'không cho phép',
     "don't allow", 'do not allow'];
@@ -61,7 +69,7 @@ function approveDecision(input) {
   var mode = (input && input.mode) || 'off';
   var ignore = { action: 'ignore', hide: false, payment: false };
   if (mode !== 'except-payment' && mode !== 'all') return ignore;
-  if (!label || label.length > 48) return ignore;
+  if (!label || label.length > 96) return ignore;
   for (var i = 0; i < NEGATIVE.length; i++) {
     if (label.indexOf(NEGATIVE[i]) >= 0) return ignore;
   }
@@ -89,15 +97,26 @@ function approveDecision(input) {
   for (var k = 0; k < PAYMENT.length; k++) {
     if (ctx.indexOf(PAYMENT[k]) >= 0) { payment = true; break; }
   }
-  if (payment && mode === 'except-payment') {
-    return { action: 'skip-payment', hide: false, payment: true };
+  if (!payment
+      && /(pay|purchase|buy|thanh toán|mua|trả)[^.]{0,60}(\$\s?\d|\d[\d.,]*\s?(₫|vnd|usd))/.test(ctx)) {
+    payment = true;
+  }
+  var irreversible = false;
+  for (var q = 0; q < IRREVERSIBLE.length; q++) {
+    if (ctx.indexOf(IRREVERSIBLE[q]) >= 0) { irreversible = true; break; }
+  }
+  // Payment/irreversible: NEVER auto-hidden, NEVER auto-approved,
+  // in any mode (1.9.7; 'all' no longer clicks payment visibly).
+  if (payment || irreversible) {
+    return { action: 'skip-payment', hide: false, payment: true,
+      irreversible: irreversible };
   }
   return {
     action: 'click',
-    // Payment prompts stay visible even in 'all' mode; silent
-    // hiding applies only to an enabled silent setting + dialog.
-    hide: !payment && (input && input.silent) === true && hasDialog,
+    // Silent hiding only for enabled silent + dialog/card prompt.
+    hide: (input && input.silent) === true && hasDialog,
     payment: payment,
+    irreversible: false,
   };
 }
 
