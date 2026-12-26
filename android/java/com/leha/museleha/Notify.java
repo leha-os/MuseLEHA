@@ -105,7 +105,6 @@ public final class Notify {
                 .setShowWhen(false)
                 .setCategory(Notification.CATEGORY_PROGRESS)
                 .setOnlyAlertOnce(true);
-        if (Build.VERSION.SDK_INT >= 29) b.setSilent(true);
         if (total > 0) {
             b.setProgress(100, (int) Math.min(100, done * 100 / total), false);
         } else {

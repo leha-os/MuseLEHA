@@ -1774,6 +1774,7 @@ public abstract class AccountActivity extends Activity {
     }
 
     private void addAccountNameDialog(final Store.Account target, int used) {
+        final long tapAt = System.currentTimeMillis();
         String suggested = Store.appName(target.app) + " " + (used + 1);
         final EditText input = dialogInput("Tên tài khoản", suggested);
         Ui.sheet(this, R.drawable.ic_user_plus, "Thêm tài khoản", null,
