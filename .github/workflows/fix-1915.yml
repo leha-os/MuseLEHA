@@ -18,11 +18,11 @@ jobs:
           p=pathlib.Path('.github/workflows/build.yml'); s=p.read_text()
           s=s.replace('v1.9.10','v1.9.15')
           s=s.replace("KEYSTORE_B64_6: ${{ secrets.KEYSTORE_B64_6 }}\n        run: |", "KEYSTORE_B64_6: ${{ secrets.KEYSTORE_B64_6 }}\n          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}\n          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}\n          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}\n        run: |")
-          old='base64 -d > dist/release.keystore'
-          assert old in s
-          s=s.replace(old, old+"\n          mkdir -p signing\n          cp dist/release.keystore signing/museleha.keystore\n          printf 'keyAlias=%s\\nstorePassword=%s\\nkeyPassword=%s\\n' \"$KEY_ALIAS\" \"$KEYSTORE_PASSWORD\" \"$KEY_PASSWORD\" > signing/credentials.properties\n          chmod 600 signing/credentials.properties signing/museleha.keystore")
+          old='> "$RUNNER_TEMP/release.keystore"'
+          assert old in s, 'decode line not found'
+          s=s.replace(old, old+"\n          mkdir -p signing\n          cp \"$RUNNER_TEMP/release.keystore\" signing/museleha.keystore\n          printf 'keyAlias=%s\\nstorePassword=%s\\nkeyPassword=%s\\n' \"$KEY_ALIAS\" \"$KEYSTORE_PASSWORD\" \"$KEY_PASSWORD\" > signing/credentials.properties\n          chmod 600 signing/credentials.properties signing/museleha.keystore", 1)
           old2='        run: bash android/build.sh'
-          assert old2 in s
+          assert old2 in s, 'build line not found'
           s=s.replace(old2, '        run: |\n          export ANDROID_SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"\n          bash android/build.sh\n          mkdir -p dist\n          cp delivery/MuseLEHA-*.apk dist/\n          ls -lh dist delivery')
           s=s.replace('MuseLEHA-*-win64.zip','MuseLEHA-*-win64*.zip')
           p.write_text(s)
