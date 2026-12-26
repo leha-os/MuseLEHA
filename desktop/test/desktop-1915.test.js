@@ -386,7 +386,7 @@ test('media queue: transitions, parallel, pause/cancel/retry',
     assert.strictEqual(q.snapshot()
       .find((it) => it.id === a.id).state, 'cancelled');
     release();
-    fs.rmSync(dir, { recursive: true, force: true });
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* Windows temp cleanup */ }
   });
 
 test('media download: Range resume against local server',
@@ -425,7 +425,7 @@ test('media download: Range resume against local server',
         dest: path.join(dir, 'y.mp4') }), /ghi nhận/);
     } finally {
       server.close();
-      fs.rmSync(dir, { recursive: true, force: true });
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* Windows temp cleanup */ }
     }
   });
 
@@ -470,7 +470,7 @@ test('backup: encrypted round-trip incl partitions, wrong pass',
       assert.ok(main.includes("walk(partitionsDir, 'Partitions')"));
       assert.ok(!main.includes('fs.copyFileSync(tmpZip, filePath)'));
     } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* Windows temp cleanup */ }
     }
   });
 

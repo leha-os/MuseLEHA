@@ -14,7 +14,7 @@ test('Android two-line row min height fits both text lines', () => {
   // line heights at 1.35x (Vietnamese diacritics) + 6+6 padding + 2 gap
   assert.ok(two >= Math.ceil(rowSp * 1.35 + secSp * 1.35 + 14),
     `two-line min ${two}dp too small for ${rowSp}+${secSp}sp`);
-  assert.ok(ui.includes('twoLine\n                ? TWO_LINE_ROW_MIN_DP'));
+  assert.ok(/twoLine\s*\?\s*TWO_LINE_ROW_MIN_DP/.test(ui));
 });
 
 test('Android row titles/subs wrap, never ellipsize', () => {
