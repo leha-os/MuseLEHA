@@ -2815,7 +2815,7 @@ public abstract class AccountActivity extends Activity {
                 v -> go.accept(this::perfLogDialog)));
         system.addView(Ui.divider(this));
         system.addView(Ui.menuRow(this, R.drawable.ic_info, "Giới thiệu",
-                "1.9.8", v -> go.accept(() -> openMain("about", slot()))));
+                "1.9.9", v -> go.accept(() -> openMain("about", slot()))));
         system.addView(Ui.divider(this));
         system.addView(Ui.row(this, R.drawable.ic_power, "Đóng tất cả",
                 null, Ui.valueChevron(this, null),

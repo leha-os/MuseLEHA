@@ -417,7 +417,7 @@ public class MainActivity extends Activity {
         content.addView(Ui.groupTitle(this, R.drawable.ic_info, "Ứng dụng"));
         LinearLayout app = Ui.card(this);
         app.addView(Ui.row(this, R.drawable.ic_info, "Giới thiệu", null,
-                Ui.valueChevron(this, "1.9.8"), v -> showAbout(true)));
+                Ui.valueChevron(this, "1.9.9"), v -> showAbout(true)));
         content.addView(app);
 
         scroll.addView(content);
@@ -660,7 +660,7 @@ public class MainActivity extends Activity {
         infoLp.setMargins(0, Ui.dp(this, Ui.SPACING_DP * 3), 0, 0);
         info.setLayoutParams(infoLp);
         String[][] infoRows = {
-                {"Phiên bản", "1.9.8"},
+                {"Phiên bản", "1.9.9"},
                 {"Ngày phát hành", "26/12/2026"},
                 {"Phát triển bởi", "Le Ha"},
                 {"Copyright", "© 2026 Le Ha"},
