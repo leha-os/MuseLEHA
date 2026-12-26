@@ -57,6 +57,9 @@ public final class Ui {
     public static final float PAGE_TITLE_SP = 16f;
     public static final float SECTION_SP = 10.5f;
     public static final int SETTING_ROW_MIN_DP = 44;
+    /** Two-line row (title + secondary): 44dp clipped the secondary
+     *  baseline/diacritics in 1.9.9; 52dp fits 13.5sp + 11.5sp lines. */
+    public static final int TWO_LINE_ROW_MIN_DP = 52;
     public static final int ICON_BOX_DP = 30;
     public static final int ICON_GLYPH_DP = 17;
     public static final float ROW_TEXT_SP = 13.5f;
@@ -360,6 +363,7 @@ public final class Ui {
         tv.setTextColor(color);
         tv.setTypeface(font(ctx, bold));
         tv.setEllipsize(TextUtils.TruncateAt.END);
+        tv.setIncludeFontPadding(true);
         return tv;
     }
 
@@ -725,9 +729,11 @@ public final class Ui {
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(dp(ctx, SETTING_ROW_MIN_DP));
-        row.setPadding(dp(ctx, PAGE_MARGIN_DP), dp(ctx, SPACING_DP),
-                dp(ctx, PAGE_MARGIN_DP), dp(ctx, SPACING_DP));
+        boolean twoLine = sub != null && !sub.isEmpty();
+        row.setMinimumHeight(dp(ctx, twoLine
+                ? TWO_LINE_ROW_MIN_DP : SETTING_ROW_MIN_DP));
+        row.setPadding(dp(ctx, PAGE_MARGIN_DP), dp(ctx, 6),
+                dp(ctx, PAGE_MARGIN_DP), dp(ctx, 6));
         row.setContentDescription(title);
         row.setClipToOutline(true);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
@@ -751,11 +757,19 @@ public final class Ui {
         texts.setOrientation(LinearLayout.VERTICAL);
         TextView t = label(ctx, title, ROW_TEXT_SP,
                 danger ? danger(ctx) : text(ctx), true);
-        t.setSingleLine(true);
+        // Titles wrap (max 2 lines), never ellipsize into unreadable
+        // text in half-width menu cells (1.9.10 fix).
+        t.setSingleLine(false);
+        t.setMaxLines(2);
+        t.setEllipsize(null);
+        t.setLineSpacing(0f, 1.08f);
         texts.addView(t);
-        if (sub != null && !sub.isEmpty()) {
+        if (twoLine) {
             TextView s = label(ctx, sub, SECONDARY_SP, muted(ctx), false);
-            s.setSingleLine(true);
+            s.setSingleLine(false);
+            s.setMaxLines(2);
+            s.setEllipsize(null);
+            s.setLineSpacing(0f, 1.08f);
             s.setPadding(0, dp(ctx, SPACING_DP / 2), 0, 0);
             texts.addView(s);
         }

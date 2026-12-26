@@ -1685,12 +1685,16 @@ public abstract class AccountActivity extends Activity {
                 texts.setOrientation(LinearLayout.VERTICAL);
                 TextView name = Ui.label(this, a.displayName(), Ui.ROW_TEXT_SP,
                         Ui.text(this), a.slot == slot());
-                name.setSingleLine(true);
+                name.setSingleLine(false);
+                name.setMaxLines(2);
+                name.setEllipsize(null);
                 texts.addView(name);
                 if (a.hasNote()) {
                     TextView note = Ui.label(this,
                             a.note.trim().split("\n")[0], 12, Ui.muted(this), false);
-                    note.setSingleLine(true);
+                    note.setSingleLine(false);
+                    note.setMaxLines(2);
+                    note.setEllipsize(null);
                     texts.addView(note);
                 }
                 row.addView(texts, new LinearLayout.LayoutParams(0,
@@ -2688,7 +2692,7 @@ public abstract class AccountActivity extends Activity {
         accounts.addView(Ui.divider(this));
         accounts.addView(Ui.menuRow(this, R.drawable.ic_send,
                 "Gửi trang cho Muse khác",
-                "Trang đang mở → Muse khác trong app",
+                "Trang đang mở → Muse khác",
                 v -> go.accept(this::shareToOther)));
         accounts.addView(Ui.divider(this));
         boolean sharedWaiting =
@@ -2815,7 +2819,7 @@ public abstract class AccountActivity extends Activity {
                 v -> go.accept(this::perfLogDialog)));
         system.addView(Ui.divider(this));
         system.addView(Ui.menuRow(this, R.drawable.ic_info, "Giới thiệu",
-                "1.9.9", v -> go.accept(() -> openMain("about", slot()))));
+                "1.9.10", v -> go.accept(() -> openMain("about", slot()))));
         system.addView(Ui.divider(this));
         system.addView(Ui.row(this, R.drawable.ic_power, "Đóng tất cả",
                 null, Ui.valueChevron(this, null),
@@ -2857,7 +2861,9 @@ public abstract class AccountActivity extends Activity {
                 pairRows += (rows + 1) / 2;
             }
         }
-        int rowDp = Ui.SETTING_ROW_MIN_DP; // Menu density = every screen
+        // Cells wrap their content height (min 44 single-line /
+        // 52 two-line via Ui.row). A fixed 44dp height clipped the
+        // secondary text bottom in 1.9.9 — never fix cell height.
         for (LinearLayout card : cards) {
             java.util.List<View> rows = new java.util.ArrayList<>();
             for (int j = 0; j < card.getChildCount(); j++) {
@@ -2875,7 +2881,7 @@ public abstract class AccountActivity extends Activity {
                     menuCell(row);
                     LinearLayout.LayoutParams lp =
                             new LinearLayout.LayoutParams(0,
-                                    Ui.dp(this, rowDp), 1f);
+                                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
                     lp.setMargins(Ui.dp(this, 2), Ui.dp(this, 2),
                             Ui.dp(this, 2), Ui.dp(this, 2));
                     pair.addView(row, lp);
@@ -2884,7 +2890,7 @@ public abstract class AccountActivity extends Activity {
                     // Keep the last odd cell half-width, not stretched.
                     View spacer = new View(this);
                     pair.addView(spacer, new LinearLayout.LayoutParams(
-                            0, Ui.dp(this, rowDp), 1f));
+                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                 }
                 card.addView(pair);
             }
@@ -2893,7 +2899,10 @@ public abstract class AccountActivity extends Activity {
 
     /** One compact menu cell: drop chevron, toggle -> Bật/Tắt state. */
     private void menuCell(LinearLayout row) {
-        row.setMinimumHeight(0);
+        // Keep Ui.row min height (44/52); tighter horizontal padding
+        // gives the label more width in a half-width cell.
+        row.setPadding(Ui.dp(this, 8), Ui.dp(this, 6),
+                Ui.dp(this, 8), Ui.dp(this, 6));
         if (row.getChildCount() < 3) return;
         View trailing = row.getChildAt(row.getChildCount() - 1);
         if (trailing instanceof android.widget.Switch) {

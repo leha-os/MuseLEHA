@@ -625,20 +625,26 @@ public class TeamActivity extends Activity {
         head.setGravity(Gravity.CENTER_VERTICAL);
         head.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, 8), Ui.dp(this, 8), 0);
         TextView name = Ui.label(this, wf.name, Ui.ROW_TEXT_SP, Ui.text(this), true);
-        name.setSingleLine(true);
+        name.setSingleLine(false);
+        name.setMaxLines(2);
+        name.setEllipsize(null);
         head.addView(name, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         head.addView(statusPill(wf));
         card.addView(head);
         TextView roles = Ui.label(this, roleLine(wf), Ui.SECONDARY_SP, Ui.muted(this), false);
         roles.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP), Ui.dp(this, Ui.PAGE_MARGIN_DP), 0);
-        roles.setSingleLine(true);
+        roles.setSingleLine(false);
+        roles.setMaxLines(2);
+        roles.setEllipsize(null);
         card.addView(roles);
         TextView wake = Ui.label(this, wakeupLine(wf)
                 + " · tối đa " + wf.maxRounds + " vòng kiểm chéo",
                 Ui.SECONDARY_SP, Ui.muted(this), false);
         wake.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP / 2), Ui.dp(this, Ui.PAGE_MARGIN_DP), 0);
-        wake.setSingleLine(true);
+        wake.setSingleLine(false);
+        wake.setMaxLines(2);
+        wake.setEllipsize(null);
         card.addView(wake);
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
