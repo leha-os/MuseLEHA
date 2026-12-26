@@ -1,0 +1,14 @@
+# Add-job form: labels above fields, radio touch targets >= 48dp.
+# Does not save (back out) so the flow is side-effect free.
+appId: com.leha.museleha
+---
+- launchApp
+- tapOn:
+    text: "Lịch gửi việc"
+    optional: true
+- tapOn: "Thêm việc"
+- assertVisible: "Nội dung việc"
+- assertVisible: "Lặp lại"
+- assertVisible: "Gửi tới"
+- assertVisible: "Thêm file/ảnh"
+- tapOn: "Huỷ"

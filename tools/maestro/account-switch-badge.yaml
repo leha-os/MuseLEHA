@@ -1,0 +1,13 @@
+# Account switch + token badge beside name/avatar.
+appId: com.leha.museleha
+---
+- launchApp
+- assertVisible: "Muse"
+- tapOn:
+    text: "Muse.*"
+    index: 1
+    optional: true
+- assertVisible:
+    text: ".*%.*"
+    optional: true
+- takeScreenshot: account-switch-badge

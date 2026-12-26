@@ -1,0 +1,11 @@
+# Main menu opens on the single token scale (no compact second scale).
+appId: com.leha.museleha
+---
+- launchApp
+- tapOn:
+    text: "Menu"
+    optional: true
+- assertVisible:
+    text: "Cài đặt.*"
+    optional: true
+- takeScreenshot: menu

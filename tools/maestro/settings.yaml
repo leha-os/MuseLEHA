@@ -1,0 +1,12 @@
+# Account settings: grouped cards with dividers.
+appId: com.leha.museleha
+---
+- launchApp
+- tapOn:
+    text: "Cài đặt tài khoản"
+    optional: true
+- assertVisible: "HỒ SƠ"
+- assertVisible: "TỰ ĐỘNG"
+- scroll
+- assertVisible: "DỮ LIỆU"
+- takeScreenshot: settings

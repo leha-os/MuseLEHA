@@ -1,0 +1,15 @@
+# Team screen: stepper, member chips, segmented filter, composer.
+appId: com.leha.museleha
+---
+- launchApp
+- tapOn:
+    text: "Đội Muse.*"
+    optional: true
+- assertVisible: "Làm"
+- assertVisible: "Kiểm chéo"
+- assertVisible: "Chốt final"
+- assertVisible: "Chủ đội"
+- assertVisible: "Tất cả"
+- assertVisible: "Trao đổi chung"
+- assertVisible: "Gửi cho đội"
+- takeScreenshot: team

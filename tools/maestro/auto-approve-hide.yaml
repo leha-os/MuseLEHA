@@ -1,0 +1,12 @@
+# Auto-approve settings rows incl. hide-dialog toggle.
+appId: com.leha.museleha
+---
+- launchApp
+- tapOn:
+    text: "Cài đặt tài khoản"
+    optional: true
+- scrollUntilVisible:
+    element:
+      text: "Tự duyệt ngầm"
+- assertVisible: "Ẩn hộp khi duyệt"
+- takeScreenshot: auto-approve-hide

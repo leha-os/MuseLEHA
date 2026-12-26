@@ -1,0 +1,10 @@
+# Schedule list (Lịch gửi việc), empty state has 16dp margin.
+appId: com.leha.museleha
+---
+- launchApp
+- tapOn:
+    text: "Lịch gửi việc"
+    optional: true
+- assertVisible:
+    text: "Thêm việc|Chưa có việc nào"
+- takeScreenshot: schedule
