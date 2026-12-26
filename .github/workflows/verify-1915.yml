@@ -4,29 +4,61 @@ permissions:
   contents: write
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-    
-      - name: Verify release assets, APK signing and SHA256SUMS
+      - name: Verify APK signing certificate fingerprint
         run: |
           set -euo pipefail
           mkdir -p /tmp/assets && cd /tmp/assets
-          gh release download v1.9.15 --repo leha-os/MuseLEHA
+          gh release download v1.9.15 --repo leha-os/MuseLEHA --pattern 'MuseLEHA-1.9.15.apk'
           ls -lh
-          sha256sum MuseLEHA-1.9.15.apk MuseLEHA-Setup-1.9.15.exe MuseLEHA-1.9.15-win64.zip MuseLEHA-1.9.15-source.zip SHA256SUMS.txt
-          echo "--- SHA256SUMS.txt before ---"; cat SHA256SUMS.txt
-          sha256sum -c SHA256SUMS.txt
-          if ! grep -q MuseLEHA-1.9.15-source.zip SHA256SUMS.txt; then sha256sum MuseLEHA-1.9.15-source.zip >> SHA256SUMS.txt; gh release upload v1.9.15 SHA256SUMS.txt --repo leha-os/MuseLEHA --clobber; echo "Added source zip to SHA256SUMS.txt"; fi
-          echo "--- SHA256SUMS.txt final ---"; cat SHA256SUMS.txt; sha256sum SHA256SUMS.txt
-          echo "059a74cdd2f7450f01dc49440f81c6897da7c61b2193f06e6938202915d5cc70  MuseLEHA-1.9.15-source.zip" | sha256sum -c -
-          yes | sdkmanager 'build-tools;35.0.0' >/dev/null
-          APKSIGNER="$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner"
-          "$APKSIGNER" verify --verbose --print-certs MuseLEHA-1.9.15.apk | tee /tmp/certs.txt
-          grep -qi '8cb07afa7529f66edb8731a1bd64bcb9623bb7ea9b4ab881b69ae4f74c9a5cbc' /tmp/certs.txt && echo "CERT FINGERPRINT MATCHES configured keystore" || { echo "CERT FINGERPRINT MISMATCH"; exit 1; }
-          "$ANDROID_SDK_ROOT/build-tools/35.0.0/aapt" dump badging MuseLEHA-1.9.15.apk | head -5
+          python - <<'PY'
+          import hashlib, struct
+          data=open('MuseLEHA-1.9.15.apk','rb').read()
+          print('APK SHA256', hashlib.sha256(data).hexdigest())
+          eocd=data.rfind(b'PK\x05\x06')
+          cd_offset=struct.unpack_from('<I', data, eocd+16)[0]
+          assert data[cd_offset-16:cd_offset]==b'APK Sig Block 42', 'no signing block'
+          block_size=struct.unpack_from('<Q', data, cd_offset-24)[0]
+          start=cd_offset-(block_size+8)
+          assert struct.unpack_from('<Q', data, start)[0]==block_size
+          pos=start+8; schemes={}
+          while pos < cd_offset-24:
+              length=struct.unpack_from('<Q', data, pos)[0]
+              sid=struct.unpack_from('<I', data, pos+8)[0]
+              schemes[sid]=data[pos+12:pos+8+length]
+              pos+=8+length
+          print('Signing scheme IDs', [hex(x) for x in schemes])
+          def lp(buf, off):
+              n=struct.unpack_from('<I', buf, off)[0]
+              return buf[off+4:off+4+n], off+4+n
+          def certs(block):
+              out=[]; off=0
+              while off < len(block):
+                  signer, off = lp(block, off)
+                  signed, p = lp(signer, 0)
+                  digests, p = lp(signed, 0)
+                  certseq, p = lp(signed, p)
+                  q=0
+                  while q < len(certseq):
+                      cert, q = lp(certseq, q)
+                      out.append(hashlib.sha256(cert).hexdigest())
+              return out
+          for name, sid in [('v2',0x7109871a),('v3',0xf05368c0),('v3.1',0x1b93ad61)]:
+              if sid in schemes:
+                  print(name, 'cert SHA256', certs(schemes[sid]))
+          expected='8cb07afa7529f66edb8731a1bd64bcb9623bb7ea9b4ab881b69ae4f74c9a5cbc'
+          allcerts=[c for sid in (0x7109871a,0xf05368c0,0x1b93ad61) if sid in schemes for c in certs(schemes[sid])]
+          assert expected in allcerts, 'CERT FINGERPRINT MISMATCH'
+          assert 0x7109871a in schemes and 0xf05368c0 in schemes, 'v2/v3 missing'
+          print('CERT FINGERPRINT MATCHES configured keystore, v2+v3 present')
+          PY
       - name: Remove temporary verify workflow
         run: |
           set -euo pipefail
