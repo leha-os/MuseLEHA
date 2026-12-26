@@ -52,12 +52,14 @@ test('1.9.5: Inter bundled locally with Vietnamese subset, no CDN', () => {
   assert.strictEqual(magic, 'wOF2');
 });
 
-test('bold account name, two badges un-clipped, menu grouped', () => {
+test('1.9.5: bold account name, one badge un-clipped, menu grouped', () => {
   const css = read('app/styles.css');
   const r = read('app/renderer.js');
   assert.ok(/\.acc-label\{font-weight:700/.test(css));
   assert.ok(css.includes('.avatar{overflow:visible!important'));
-  assert.strictEqual((r.match(/token-badge/g) || []).length, 2); // weekly + additional
+  // 1.9.7: two token pills (additional first, weekly second)
+  assert.ok(r.includes('token-pill additional'));
+  assert.ok(r.includes('token-pill weekly'));
   const menu = r.slice(r.indexOf('function panelMenu'), r.indexOf('function accountOptions'));
   assert.ok(menu.includes('Thường dùng'));
   assert.ok(menu.indexOf('Thêm tài khoản') < menu.indexOf('Sao lưu'));
@@ -66,6 +68,6 @@ test('bold account name, two badges un-clipped, menu grouped', () => {
 });
 
 test('desktop version bumped consistently (current)', () => {
-  assert.strictEqual(JSON.parse(read('package.json')).version, '1.9.7');
-  assert.strictEqual(JSON.parse(read('app/package.json')).version, '1.9.7');
+  assert.strictEqual(JSON.parse(read('package.json')).version, '1.9.8');
+  assert.strictEqual(JSON.parse(read('app/package.json')).version, '1.9.8');
 });

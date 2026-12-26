@@ -30,11 +30,12 @@ test('Drive file links become direct background downloads (confirm=t)', () => {
   assert.strictEqual(driveIdOf('https://example.com/a.apk'), '');
 });
 
-test('Drive folders, editors and ordinary pages are not downloads', () => {
+test('Drive folders and ordinary pages are not downloads (1.9.7: Docs/Sheets/Slides export-download)', () => {
+  assert.strictEqual(classifyDownloadUrl(
+    'https://docs.google.com/document/d/1AbC_dEf-1234567890/edit').ext, 'docx');
   for (const url of [
     'https://drive.google.com/drive/folders/1AbC_dEf-1234567890',
     'https://drive.google.com/drive/u/0/folders/1AbC_dEf-1234567890',
-    'https://docs.google.com/document/d/1AbC_dEf-1234567890/edit',
     'https://drive.google.com/drive/my-drive',
     'https://example.com/article',
     'https://muse.ai/chat/abc',
@@ -93,10 +94,10 @@ test('silent approval hides dialog; non-silent does not', () => {
     mode: 'except-payment', hasDialog: true };
   assert.deepStrictEqual(
     policy.approveDecision({ ...base, silent: true }),
-    { action: 'click', hide: true, payment: false });
+    { action: 'click', hide: true, payment: false, irreversible: false });
   assert.deepStrictEqual(
     policy.approveDecision({ ...base, silent: false }),
-    { action: 'click', hide: false, payment: false });
+    { action: 'click', hide: false, payment: false, irreversible: false });
   assert.strictEqual(policy.approveDecision(
     { ...base, mode: 'off', silent: true }).action, 'ignore');
 });
@@ -106,11 +107,11 @@ test('payment prompts stay visible and are not clicked (except-payment)', () => 
     silent: true, hasDialog: true };
   assert.deepStrictEqual(
     policy.approveDecision({ ...pay, mode: 'except-payment' }),
-    { action: 'skip-payment', hide: false, payment: true });
-  // Even explicit "all" never hides a payment prompt.
+    { action: 'skip-payment', hide: false, payment: true, irreversible: false });
+  // 1.9.7: even explicit "all" never clicks/hides payment.
   assert.deepStrictEqual(
     policy.approveDecision({ ...pay, mode: 'all' }),
-    { action: 'click', hide: false, payment: true });
+    { action: 'skip-payment', hide: false, payment: true, irreversible: false });
 });
 
 test('weak/negative/chat-content buttons are never auto-clicked', () => {
@@ -166,6 +167,6 @@ test('main routes popups/navigation to background download, chip events', () => 
   assert.ok(!dl.includes('openPath'));
   const renderer = read('renderer.js');
   assert.ok(renderer.includes("toast('Đã tự duyệt'"));
-  assert.ok(renderer.includes("toast('Đang tải: ' + ev.filename"));
-  assert.ok(renderer.includes('chip: true, ms: 1800'));
+  // 1.9.7 silent download: no in-app download toast/chip.
+  assert.ok(!renderer.includes("toast('Đang tải: ' + ev.filename"));
 });

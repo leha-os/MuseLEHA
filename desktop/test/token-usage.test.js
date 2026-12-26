@@ -56,16 +56,14 @@ test('levels and label', () => {
 });
 
 test('page scripts are syntactically valid and scoped', () => {
-  for (const src of [TokenUsage.SCRIPT, TokenUsage.FETCH_SCRIPT, TokenUsage.OPEN_USAGE_SCRIPT]) {
+  for (const src of [TokenUsage.SCRIPT, TokenUsage.FETCH_SCRIPT, TokenUsage.OBSERVER, TokenUsage.OPEN_USAGE_SCRIPT]) {
     assert.doesNotThrow(() => new Function('return ' + src));
   }
   assert.ok(TokenUsage.SCRIPT.includes('progressbar'));
   assert.ok(TokenUsage.SCRIPT.includes('__muselehaUsagePct'));
-  // No fetch/XHR observer: it interfered with streaming chat.
-  assert.strictEqual(TokenUsage.OBSERVER, undefined);
-  // Light DOM read: no full-page text walk, no storage scan.
-  assert.ok(!TokenUsage.SCRIPT.includes('createTreeWalker'));
-  assert.ok(!TokenUsage.SCRIPT.includes('localStorage'));
+  // Observer only on muse.ai, only observes, keeps just the percent.
+  assert.ok(TokenUsage.OBSERVER.includes('muse\\.ai'));
+  assert.ok(!/localStorage\.setItem|document\.cookie/.test(TokenUsage.OBSERVER));
   // Open-usage helper never clicks upgrade/manage/destructive items.
   assert.ok(!/upgrade|manage subscription|delete/i.test(
     TokenUsage.OPEN_USAGE_SCRIPT.replace(/never[^']*/gi, '')));
@@ -108,55 +106,17 @@ test('action id discovery variants (1.9.5)', () => {
   assert.strictEqual(TokenUsage.actionIdIn('nothing'), null);
 });
 
-test('fetch script: LIGHT only, no deep scan / probing / retry', () => {
+test('fetch script: lazy-chunk discovery + rediscovery (1.9.5)', () => {
   const src = TokenUsage.FETCH_SCRIPT;
-  // Removed deep-scan machinery must stay removed.
-  for (const banned of ['_buildManifest', '_ssgManifest', 'addRefs',
-      'static/chunks/', '/api/subscription', 'addEndpoint',
-      'scanned < 480', '45000', 'RSC\', \'1\'']) {
-    assert.ok(!src.includes(banned), banned);
-  }
-  // Light paths only: embedded payload, cached action id, and
-  // already-loaded settings/subscription/usage chunks (max 6).
-  assert.ok(src.includes('__next_f'));
-  assert.ok(src.includes("getItem('museleha.subscriptionActionId')"));
-  assert.ok(src.includes('(settings|subscription|usage|billing)'));
-  assert.ok(src.includes('urls.length >= 6'));
+  // Settings chunk is lazy: follow runtime/manifest chunk refs.
+  assert.ok(src.includes('_buildManifest'));
+  assert.ok(src.includes('chunks/'));
+  // Route-scoped POST: current route first, then "/".
+  assert.ok(src.includes('location.pathname'));
+  // Any cached-id failure rediscovers (not only 400/404/409).
+  assert.ok(!src.includes('[400,404,409]'));
   assert.ok(src.includes("removeItem('museleha.subscriptionActionId')"));
   assert.ok(!/location\s*=|\.reload\(/.test(src));
-});
-
-test('two meters: weekly + additional pairs', () => {
-  assert.deepStrictEqual(TokenUsage.parseTextPair(
-    'Usage Free plan - 21% used Weekly limit resets on Dec 18 ' +
-    'Additional tokens - 0% used (31B tokens left) Never expires'),
-    { weekly: 79, additional: 100 });
-  assert.deepStrictEqual(TokenUsage.parseTextPair(
-    'Additional tokens - 6% used'), { weekly: -1, additional: 94 });
-  assert.deepStrictEqual(TokenUsage.parseTextPair(
-    'Mức sử dụng Gói Miễn phí - đã dùng 21% Giới hạn hàng tuần đặt lại ' +
-    'Token bổ sung - đã dùng 0% (còn 31B token)'),
-    { weekly: 79, additional: 100 });
-  assert.deepStrictEqual(TokenUsage.parseObjectPair(
-    { weekly: { used: 250, limit: 1000 },
-      additional_tokens: { percent_used: 0 } }),
-    { weekly: 75, additional: 100 });
-  assert.deepStrictEqual(TokenUsage.parseFlightPair(
-    '{"additional":{"percentUsed":0},"weekly":{"percentUsed":40}}'),
-    { weekly: 60, additional: 100 });
-  assert.deepStrictEqual(TokenUsage.parseFlightPair(
-    '{"percentUsed":21,"additionalPercentUsed":6}'),
-    { weekly: 79, additional: 94 });
-  assert.deepStrictEqual(
-    TokenUsage.normalizePair('{"weekly":79,"additional":100}'),
-    { weekly: 79, additional: 100 });
-  assert.deepStrictEqual(TokenUsage.normalizePair(55),
-    { weekly: 55, additional: -1 });
-  assert.deepStrictEqual(TokenUsage.normalizePair('junk'),
-    { weekly: -1, additional: -1 });
-  const into = { weekly: -1, additional: 100 };
-  TokenUsage.mergePair(into, { weekly: 79, additional: -1 });
-  assert.deepStrictEqual(into, { weekly: 79, additional: 100 });
 });
 
 // ---- FETCH_SCRIPT functional scenarios (stub page, no network) ----
@@ -198,81 +158,90 @@ function runFetch(scenario) {
       text: async () => r.body || '' };
   };
   return Promise.resolve(eval(TokenUsage.FETCH_SCRIPT))
-    .then((raw) => ({ raw, pair: TokenUsage.normalizePair(raw),
-      pct: TokenUsage.normalizePair(raw).weekly, calls, store,
+    .then((pct) => ({ pct, calls, store,
       diag: global.window.__muselehaTokenDiag }));
 }
 const ID1 = 'a'.repeat(48), ID2 = 'b'.repeat(48);
 
-test('fetch: RSC flight embedded pair, no action needed', async () => {
+test('fetch: RSC flight embedded percent, no action needed', async () => {
   const r = await runFetch({
-    nextF: [[1, 'x{"subscription":{"percentUsed":21},' +
-      '"additional":{"percentUsed":6}}']],
+    nextF: [[1, 'x{"subscription":{"percentUsed":21}}']],
     respond: () => ({ status: 404, body: '' }),
   });
-  assert.deepStrictEqual(r.pair, { weekly: 79, additional: 94 });
+  assert.strictEqual(r.pct, 79);
   assert.strictEqual(r.diag.source, 'rsc/next-data');
   assert.strictEqual(r.calls.length, 0);
 });
 
-test('fetch: cached action id, one POST, both meters', async () => {
+test('fetch: webpack runtime-map lazy Settings chunk', async () => {
+  const pairs = ['7777:"abcdef0123"'];
+  for (let i = 0; i < 9; i++) pairs.push((1000 + i) + ':"0123456789"');
   const r = await runFetch({
-    store: { 'museleha.subscriptionActionId': ID1 },
-    respond: (url, opts) => opts.method === 'POST'
-      ? { status: 200, body: '1:{"percentUsed":37,' +
-          '"additional":{"percentUsed":10}}' }
-      : { status: 404, body: '' },
-  });
-  assert.deepStrictEqual(r.pair, { weekly: 63, additional: 90 });
-  assert.strictEqual(r.diag.source, 'action-cache');
-  assert.strictEqual(r.calls.length, 1);
-  assert.strictEqual(r.calls[0].opts.method, 'POST');
-});
-
-test('fetch: already-loaded settings chunk only (light discovery)', async () => {
-  const r = await runFetch({
-    scripts: [
-      'https://muse.ai/_next/static/chunks/main-abc.js',
-      'https://muse.ai/_next/static/chunks/settings-1.js',
-      'https://muse.ai/_next/static/chunks/webpack-runtime.js',
-    ],
+    scripts: ['https://muse.ai/_next/static/chunks/webpack-runtime.js'],
     respond: (url, opts) => {
       if (opts.method === 'POST') {
-        return { status: 200, body: '1:{"percentUsed":10}' };
+        return { status: 200, body: '1:{"percentUsed":37}' };
       }
-      if (url.includes('settings-1')) return { status: 200, body:
+      if (url.includes('webpack-runtime')) return { status: 200, body:
+        'var u="static/chunks/"+id+"."+h+".js";var m={' +
+        pairs.join(',') + '};' };
+      if (url.includes('7777.abcdef0123')) return { status: 200, body:
         'createServerReference("' + ID1 + '",s,void 0,f,' +
         '"fetchSubscriptionAction")' };
       return { status: 404, body: '' };
     },
   });
-  assert.strictEqual(r.pct, 90);
+  assert.strictEqual(r.pct, 63);
   assert.strictEqual(r.store['museleha.subscriptionActionId'], ID1);
-  // main/webpack chunks are never fetched by the light read.
-  assert.ok(!r.calls.some((c) => c.url.includes('main-abc')));
-  assert.ok(!r.calls.some((c) => c.url.includes('webpack-runtime')));
-  assert.strictEqual(r.diag.scanned, 1);
 });
 
-test('fetch: no cached id and no loaded settings chunk -> stops, no scan', async () => {
+test('fetch: wrong candidate id then right one', async () => {
+  const r = await runFetch({
+    scripts: ['https://muse.ai/_next/static/chunks/settings-1.js'],
+    respond: (url, opts) => {
+      if (opts.method === 'POST') {
+        return opts.headers['Next-Action'] === ID2
+          ? { status: 200, body: '1:{"percentUsed":10}' }
+          : { status: 404, body: '' };
+      }
+      if (url.includes('settings-1')) return { status: 200, body:
+        'createServerReference("' + ID1 + '",s,void 0,f,' +
+        '"fetchSubscriptionAction");' +
+        'createServerReference("' + ID2 + '",s,void 0,f,' +
+        '"fetchSubscriptionAction")' };
+      return { status: 404, body: '' };
+    },
+  });
+  assert.strictEqual(r.pct, 90);
+  assert.strictEqual(r.store['museleha.subscriptionActionId'], ID2);
+});
+
+test('fetch: discovered /api endpoint fallback', async () => {
   const r = await runFetch({
     scripts: ['https://muse.ai/_next/static/chunks/main-1.js'],
-    respond: () => ({ status: 200, body: 'fetch("/api/account/usage")' }),
+    respond: (url) => {
+      if (url.includes('main-1')) return { status: 200,
+        body: 'fetch("/api/account/usage-summary")' };
+      if (url === '/api/account/usage-summary') return { status: 200,
+        body: '{"percentUsed":55}' };
+      return { status: 404, body: '' };
+    },
   });
-  assert.deepStrictEqual(r.pair, { weekly: -1, additional: -1 });
-  assert.strictEqual(r.calls.length, 0); // zero network: truly light
-  assert.ok(r.diag.reason.includes('mở Usage một lần'));
+  assert.strictEqual(r.pct, 45);
+  assert.ok(r.diag.source.startsWith('api:'));
 });
 
-test('fetch: diagnostics reason on 401 with cached id', async () => {
-  const r = await runFetch({
+test('fetch: diagnostics reason when nothing found / 401', async () => {
+  let r = await runFetch({ respond: () => ({ status: 404, body: '' }) });
+  assert.strictEqual(r.pct, -1);
+  assert.ok(r.diag.reason.includes('không tìm thấy fetchSubscriptionAction'));
+  r = await runFetch({
     store: { 'museleha.subscriptionActionId': ID1 },
     respond: (url, opts) => opts.method === 'POST'
       ? { status: 401, body: '' } : { status: 404, body: '' },
   });
-  assert.deepStrictEqual(r.pair, { weekly: -1, additional: -1 });
+  assert.strictEqual(r.pct, -1);
   assert.ok(r.diag.reason.includes('401'));
-  assert.strictEqual(r.calls.length, 1); // no retry POSTs
 });
 
 test('actionIdsIn collects multiple candidates', () => {
