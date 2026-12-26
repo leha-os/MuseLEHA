@@ -6,14 +6,90 @@ versioning for the Android app (`android/version.properties`).
 
 <!-- CHANGELOG:INSERT -->
 
+## [1.9.8] - 2026-12-26
+
+Android (versionCode 35, install-over) + Desktop, shared version.
+Renumbered from the unreleased 1.9.7 package below to avoid clashing
+with the public GitHub Release v1.9.7, which is a different build;
+contents are otherwise unchanged from that package (one-tap silent
+downloads, light token read, two token badges with supplementary
+first and always visible, account Off/On, auto-approve silent +
+hide, external links, Menu-density UI on every screen, Đội Muse
+workflow templates, About screen, logo safe padding, tooling
+configs). Windows build is unsigned (SmartScreen may warn); update
+is manual via the GitHub release page until a signed updater trial
+passes.
+
 ## [1.9.7] - 2026-12-25
 
 Android (versionCode 34, install-over) + Desktop, shared version.
-Light token auto only: no deep chunk scan, retry timers, polling, or
-reload; one cached subscription-action read on open/switch/load.
-Two token badges per account (weekly + additional). Compact left
-account bar on Desktop, compact one-page menu, unified Inter UI
-tokens across settings/schedule/add/menu on both platforms.
+Windows build is unsigned (SmartScreen may warn); update is manual
+via the GitHub release page until a signed updater trial passes.
+
+- One-tap silent downloads: any file link (incl. Drive file tap
+  inside Drive, Docs/Sheets/Slides export, query download links)
+  downloads immediately; nothing pops up in-app (no chip/toast/
+  auto-installer), only a silent low-importance shade notification
+  from tap time, one notification id per download, 4-way parallel
+  Range for files >= 4 MB, fail-fast deterministic errors, Drive
+  folders stay browsable. Desktop download toasts removed.
+- Token read is light in auto mode (existing payload/cached
+  action-id, at most one short POST; no deep chunk scan, seed
+  fetch, or 20/60/180s retry chain; deep scan only on manual
+  "Làm mới % token"), deferred while the page is busy, with
+  per-account cooldown and scan logging. Fixes ~10s reload feel.
+- Two token badges, additional/infinite FIRST then weekly:
+  "Token bổ sung Y%"/∞ (violet) before "Hạn mức tuần X%" (level
+  colour). Both slots are ALWAYS visible (strip/rail, Status
+  rows, Menu Token item): unknown supplementary shows a "--"
+  placeholder, never hidden, never a fake 0%. Parser also reads
+  extra/bonus/top-up/purchased labels and
+  additionalPercentUsed/PercentRemaining flight keys. Badges
+  render immediately from stored data and survive switching.
+- Account Off/On (Android + Desktop): Off hides the account from
+  the strip/rail and pauses token read, auto-download,
+  auto-approve, keep-alive and scheduled jobs (paused, not
+  deleted) while keeping the login/session exactly as-is;
+  turning On from account management/settings restores it with
+  no re-login.
+- Add account is faster: no token read on the new account's login
+  page, no double whole-config fsync on Desktop create, timing
+  logged (tap -> save/open -> ready).
+- Auto-approve silent + hide actually works: pre-existing, long
+  in-chat, stacked, shadow-DOM/iframe approval cards recognised,
+  safety-net rescan, click retries while hidden; payment and
+  irreversible prompts are never auto-hidden or auto-approved
+  (narrow payment matching: bare price/subscription/billing no
+  longer blocks).
+- External links open the system browser (incl. GitHub release
+  pages; GitHub login/OAuth stays in-app), internal Muse/auth
+  navigation stays in-app, download links keep the download flow.
+- One Menu-density UI system on EVERY screen (Ha 25/12: other
+  pages compact like the Menu sheet, Menu not enlarged): row
+  44, icon box 30, margin 12, header 48, title 16, input/button
+  44 (Android dp + Desktop px), Team/Status/settings/schedule/
+  downloads/log/About all on the same density, grouped cards,
+  About screen redone
+  ("Không gian làm việc đa tài khoản Muse trên Android và
+  Windows.", version/date/Le Ha/Apache License 2.0, GitHub +
+  Kiểm tra cập nhật), logo safe padding (Android adaptive inset
+  20%/side, Desktop ~14%/side, contain not cover).
+- Đội Muse built-in workflow templates: six automatic
+  token-optimizing workflows (Brief một lượt tới final, Gom bổ
+  sung theo phiên bản, Ảnh lỗi thành brief sửa, Điều phối theo
+  token, Kiểm chéo/bàn giao chuẩn bằng chứng, Theo dõi điểm
+  chặn duyệt) with trigger/steps/token-saving/stop points,
+  status (Chờ duyệt/Đang làm/Chờ kiểm chéo/Chờ chị chốt/Hoàn
+  tất/Tạm dừng) and token/Off account cards (additional/infinite
+  badge first). Router only proposes assignment from stored
+  token/Off state (excludes Off and 0%-both accounts); Ha taps
+  to assign — no auto-assign, auto-send, publish, payment or
+  delete. See docs/WORKFLOWS-1.9.8.md.
+- Tooling configs added (test/CI only, no runtime change):
+  Style Dictionary tokens, Playwright + Maestro smoke flows,
+  Dependabot, CodeQL, Gitleaks, OSV-Scanner. electron-updater
+  and Sentry deferred (see docs/TOOLS-1.9.8.md).
+
 
 ## [1.9.6] - 2026-12-25
 
