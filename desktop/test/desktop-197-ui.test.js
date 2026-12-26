@@ -59,7 +59,7 @@ test('1.9.7 UI: silent downloads, no in-app download toast', () => {
   assert.ok(!renderer.includes("toast('Đang tải:"));
   assert.ok(!renderer.includes("toast('Đã tải:"));
   assert.ok(!renderer.includes("toast('Tải file ' + ev.state"));
-  assert.ok(renderer.includes('Silent downloads (1.9.8)'));
+  assert.ok(renderer.includes('Silent downloads (1.9.9)'));
 });
 
 test('1.9.7 UI: About screen text and external buttons', () => {
@@ -73,7 +73,7 @@ test('1.9.7 UI: About screen text and external buttons', () => {
     'Đội Muse phối hợp giao việc và kiểm chéo',
     'Tự duyệt, tự tải file và lịch gửi việc theo từng tài khoản',
   ]) assert.ok(renderer.includes(feature), feature);
-  for (const row of ['Phiên bản', '1.9.8', 'Ngày phát hành', '26/12/2026',
+  for (const row of ['Phiên bản', '1.9.9', 'Ngày phát hành', '26/12/2026',
     'Phát triển bởi', 'Le Ha', 'Copyright', '© 2026 Le Ha',
     'Apache License 2.0', 'GitHub', 'Kiểm tra cập nhật']) {
     assert.ok(renderer.includes(row), row);

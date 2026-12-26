@@ -68,6 +68,6 @@ test('1.9.5: bold account name, one badge un-clipped, menu grouped', () => {
 });
 
 test('desktop version bumped consistently (current)', () => {
-  assert.strictEqual(JSON.parse(read('package.json')).version, '1.9.8');
-  assert.strictEqual(JSON.parse(read('app/package.json')).version, '1.9.8');
+  assert.strictEqual(JSON.parse(read('package.json')).version, '1.9.9');
+  assert.strictEqual(JSON.parse(read('app/package.json')).version, '1.9.9');
 });
