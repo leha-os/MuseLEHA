@@ -1,4 +1,4 @@
-# MuseLEHA 1.9.8 — mã nguồn (Android, chuyên Muse)
+# MuseLEHA 1.9.9 — mã nguồn (Android, chuyên Muse)
 
 Master UI: chỉ một hàng tab tài khoản trên cùng (avatar logo Muse +
 tên từng Muse **Inter Bold**, nhãn % token còn lại tự đọc nền theo
@@ -38,9 +38,9 @@ hình, cửa sổ riêng/PiP.
 JDK 17 tại `~/jdk`, Android SDK `~/Android/Sdk` (build-tools 35.0.0,
 platform android-34): `cd src && ./build.sh`. Keystore CN=Le Ha ở
 `../signing/` không bao giờ vào source zip. APK ở
-`../delivery/MuseLEHA-1.9.8.apk`.
+`../delivery/MuseLEHA-1.9.9.apk`.
 
-Package `com.leha.museleha`, versionName 1.9.8, versionCode 35,
+Package `com.leha.museleha`, versionName 1.9.9, versionCode 36,
 minSdk 26, targetSdk 34. by Le Ha
 
 **Xoá tài khoản**: nhấn giữ tab tài khoản hoặc Menu Tài khoản > Quản lý
