@@ -1,0 +1,60 @@
+name: fix-1915
+"on": workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Restore configured build workflow and fix 1.9.15 CI
+        run: |
+          set -euo pipefail
+          git show a0ce3070d89681df4fa0cd09ed023704a764fb7b:.github/workflows/build.yml > .github/workflows/build.yml
+          python3 - <<'PY'
+          import pathlib, re
+          p=pathlib.Path('.github/workflows/build.yml'); s=p.read_text()
+          s=s.replace('v1.9.10','v1.9.15')
+          s=s.replace("KEYSTORE_B64_6: ${{ secrets.KEYSTORE_B64_6 }}\n        run: |", "KEYSTORE_B64_6: ${{ secrets.KEYSTORE_B64_6 }}\n          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}\n          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}\n          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}\n        run: |")
+          old='base64 -d > dist/release.keystore'
+          assert old in s
+          s=s.replace(old, old+"\n          mkdir -p signing\n          cp dist/release.keystore signing/museleha.keystore\n          printf 'keyAlias=%s\\nstorePassword=%s\\nkeyPassword=%s\\n' \"$KEY_ALIAS\" \"$KEYSTORE_PASSWORD\" \"$KEY_PASSWORD\" > signing/credentials.properties\n          chmod 600 signing/credentials.properties signing/museleha.keystore")
+          old2='        run: bash android/build.sh'
+          assert old2 in s
+          s=s.replace(old2, '        run: |\n          export ANDROID_SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"\n          bash android/build.sh\n          mkdir -p dist\n          cp delivery/MuseLEHA-*.apk dist/\n          ls -lh dist delivery')
+          s=s.replace('MuseLEHA-*-win64.zip','MuseLEHA-*-win64*.zip')
+          p.write_text(s)
+          p=pathlib.Path('desktop/test/menu-clipping-1910.test.js'); s=p.read_text()
+          s=re.sub(r"assert\.ok\(ui\.includes\('twoLine[^)]*\)\);", r"assert.ok(/twoLine\\s*\\?\\s*TWO_LINE_ROW_MIN_DP/.test(ui));", s)
+          p.write_text(s)
+          p=pathlib.Path('desktop/test/desktop-1915.test.js'); lines=p.read_text().splitlines(True)
+          out=[]
+          for ln in lines:
+              if 'rmSync(' in ln and 'try' not in ln:
+                  indent=ln[:len(ln)-len(ln.lstrip())]
+                  out.append(indent+'try { '+ln.strip()+' } catch { /* Windows temp cleanup */ }\n')
+              else:
+                  out.append(ln)
+          p.write_text(''.join(out))
+          print('patched')
+          PY
+          grep -n "build-tools;35\|credentials.properties\|ANDROID_SDK=\|win64" .github/workflows/build.yml | head -30
+          rm -f .github/workflows/fix-1915.yml
+          git diff --stat
+          git diff -- desktop/test/ | head -80
+      - name: Run desktop tests
+        working-directory: desktop
+        run: npm test
+      - name: Commit, push and move v1.9.15 tag to fixed commit
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "MuseLEHA 1.9.15: restore configured CI signing workflow" -m "Restore pre-import build-release workflow (KEYSTORE_B64_1..6, build-tools 35) and adapt it to android/build.sh signing/credentials.properties + delivery output. Fix desktop test cleanup on Windows and menu row assertion formatting."
+          git push origin HEAD:main
+          git tag -f v1.9.15
+          git push --force origin refs/tags/v1.9.15
+          git log -1 --format='COMMIT %H %s'
