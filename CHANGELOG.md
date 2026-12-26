@@ -6,6 +6,13 @@ versioning for the Android app (`android/version.properties`).
 
 <!-- CHANGELOG:INSERT -->
 
+## [1.9.9] - 2026-12-26
+
+Android (versionCode 36) + Desktop, shared version. Fixed permanent
+Android signing through GitHub Actions secrets and full-bleed launcher
+logo without the white inset. Windows build is unsigned (SmartScreen
+may warn).
+
 ## [1.9.8] - 2026-12-26
 
 Android (versionCode 35, install-over) + Desktop, shared version.
