@@ -74,17 +74,24 @@ jobs:
       - name: Decode release keystore (when the secret is configured)
         shell: bash
         env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_B64_1: ${{ secrets.KEYSTORE_B64_1 }}
+          KEYSTORE_B64_2: ${{ secrets.KEYSTORE_B64_2 }}
+          KEYSTORE_B64_3: ${{ secrets.KEYSTORE_B64_3 }}
+          KEYSTORE_B64_4: ${{ secrets.KEYSTORE_B64_4 }}
+          KEYSTORE_B64_5: ${{ secrets.KEYSTORE_B64_5 }}
+          KEYSTORE_B64_6: ${{ secrets.KEYSTORE_B64_6 }}
         run: |
           set -euo pipefail
-          if [ -n "${KEYSTORE_BASE64:-}" ]; then
-            echo "$KEYSTORE_BASE64" | base64 --decode \
+          KEYSTORE_BASE64="${KEYSTORE_B64_1:-}${KEYSTORE_B64_2:-}${KEYSTORE_B64_3:-}${KEYSTORE_B64_4:-}${KEYSTORE_B64_5:-}${KEYSTORE_B64_6:-}"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 --decode \
               > "$RUNNER_TEMP/release.keystore"
+            echo "e915e397a2ff882c634fcba3bb6dcb8394bc39e28cfebcfb810ab8ec88bd1eec  $RUNNER_TEMP/release.keystore" | sha256sum -c -
             chmod 600 "$RUNNER_TEMP/release.keystore"
             echo "KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
             echo "Release signing: keystore secret decoded."
           else
-            echo "No KEYSTORE_BASE64 secret: ephemeral debug signing."
+            echo "No keystore secrets: ephemeral debug signing."
           fi
 
       - name: Build APK
