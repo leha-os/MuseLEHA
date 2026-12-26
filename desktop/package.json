@@ -1,60 +1,60 @@
 {
- "description": "MuseLEHA Desktop - Muse accounts only, clean top tabs on Windows",
- "devDependencies": {
-  "@electron/get": "^2.0.3",
-  "electron": "^45.7.0",
-  "electron-builder": "^25.1.8",
-  "resedit": "^3.1.1"
- },
- "license": "Apache-2.0",
- "main": "app/main.js",
- "name": "museleha-desktop",
- "private": true,
- "scripts": {
-  "start": "electron app/main.js",
-  "test": "node --test test/backup.test.js test/filename.test.js test/schedule.test.js test/connectors.test.js test/workflows.test.js test/tab-title.test.js test/team-apps.test.js test/enter-key.test.js test/identity.test.js test/state-recovery.test.js test/token-usage.test.js test/no-auto-reload.test.js test/download-approve.test.js test/nav-log.test.js test/desktop-195.test.js test/desktop-196.test.js",
-  "build:exe": "node tools/build-exe.js",
-  "dist:win": "node tools/dist-win.js"
- },
- "version": "1.9.7",
- "author": "Le Ha",
- "build": {
-  "appId": "com.leha.museleha.desktop",
-  "productName": "MuseLEHA",
-  "copyright": "Copyright 2026 Le Ha",
-  "directories": {
-   "output": "dist",
-   "buildResources": "assets",
-   "app": "."
+  "description": "MuseLEHA Desktop - Muse accounts only, clean top tabs on Windows",
+  "devDependencies": {
+    "@electron/get": "^2.0.3",
+    "electron": "^45.7.0",
+    "electron-builder": "^25.1.8",
+    "resedit": "^3.1.1"
   },
-  "files": [
-   "app/**",
-   "assets/icon.png",
-   "LICENSE",
-   "HUONG-DAN.txt"
-  ],
-  "asar": true,
-  "win": {
-   "target": [
-    "nsis",
-    "zip"
-   ],
-   "icon": "assets/icon.ico",
-   "artifactName": "MuseLEHA-${version}-win64.${ext}"
+  "license": "Apache-2.0",
+  "main": "app/main.js",
+  "name": "museleha-desktop",
+  "private": true,
+  "scripts": {
+    "start": "electron app/main.js",
+    "test": "node --test test/backup.test.js test/connectors.test.js test/desktop-195.test.js test/desktop-196.test.js test/desktop-197-core.test.js test/desktop-197-ui.test.js test/download-approve.test.js test/enter-key.test.js test/filename.test.js test/identity.test.js test/nav-log.test.js test/no-auto-reload.test.js test/schedule.test.js test/state-recovery.test.js test/tab-title.test.js test/team-apps.test.js test/token-usage.test.js test/workflow-templates.test.js test/workflows.test.js",
+    "build:exe": "node tools/build-exe.js",
+    "dist:win": "node tools/dist-win.js"
   },
-  "nsis": {
-   "artifactName": "MuseLEHA-Setup-${version}.exe",
-   "oneClick": false,
-   "allowToChangeInstallationDirectory": true,
-   "createDesktopShortcut": true,
-   "createStartMenuShortcut": true,
-   "shortcutName": "MuseLEHA",
-   "license": "LICENSE",
-   "deleteAppDataOnUninstall": false
-  },
-  "publish": null,
-  "extraMetadata": {
-   "main": "app/main.js"
+  "version": "1.9.8",
+  "author": "Le Ha",
+  "build": {
+    "appId": "com.leha.museleha.desktop",
+    "productName": "MuseLEHA",
+    "copyright": "Copyright 2026 Le Ha",
+    "directories": {
+      "output": "dist",
+      "buildResources": "assets",
+      "app": "."
+    },
+    "files": [
+      "app/**",
+      "assets/icon.png",
+      "LICENSE",
+      "HUONG-DAN.txt"
+    ],
+    "asar": true,
+    "win": {
+      "target": [
+        "nsis",
+        "zip"
+      ],
+      "icon": "assets/icon.ico",
+      "artifactName": "MuseLEHA-${version}-win64.${ext}"
+    },
+    "nsis": {
+      "artifactName": "MuseLEHA-Setup-${version}.exe",
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "MuseLEHA",
+      "license": "LICENSE",
+      "deleteAppDataOnUninstall": false
+    },
+    "publish": null,
+    "extraMetadata": {
+      "main": "app/main.js"
+    }
   }
- }
 }
