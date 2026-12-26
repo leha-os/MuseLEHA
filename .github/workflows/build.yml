@@ -8,6 +8,7 @@ name: Build
     branches: ["**"]
     tags: ["v*"]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -57,6 +58,8 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Install SDK platform and build-tools
         shell: bash
@@ -156,7 +159,7 @@ jobs:
   release:
     name: GitHub Release
     needs: [hygiene, android, windows]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -176,7 +179,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "$GITHUB_REF_NAME" == v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="$(sed -n 's/^versionName=//p' version.properties)"
+          fi
+          TAG="v$VERSION"
           mkdir -p release-files
           find release-assets -name '*.apk' -exec cp {} release-files/ \;
           find release-assets -name '*.zip' -exec cp {} release-files/ \;
@@ -186,8 +194,8 @@ jobs:
           test -n "$(find release-files -name 'MuseLEHA-Setup-*.exe' -print -quit)"
           test -n "$(find release-files -name 'MuseLEHA-*-win64.zip' -print -quit)"
           (cd release-files && sha256sum * > SHA256SUMS.txt)
-          PREV_TAG="$(git tag --sort=-v:refname | grep -vx "$GITHUB_REF_NAME" | head -1 || true)"
-          if [ -n "$PREV_TAG" ]; then RANGE="$PREV_TAG..$GITHUB_REF_NAME"; else RANGE="$GITHUB_REF_NAME"; fi
+          PREV_TAG="$(git tag --sort=-v:refname | grep -vx "$TAG" | head -1 || true)"
+          if [ -n "$PREV_TAG" ]; then RANGE="$PREV_TAG..$TAG"; else RANGE="$TAG"; fi
           {
             echo "## MuseLEHA $VERSION"
             echo
@@ -201,12 +209,17 @@ jobs:
               | grep -v '\[skip ci\]' || true
             echo
           } > release-notes.md
-          gh release create "$GITHUB_REF_NAME" release-files/* \
-            --title "MuseLEHA $VERSION" \
-            --notes-file release-notes.md \
-            --verify-tag
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-files/* --clobber
+          else
+            gh release create "$TAG" release-files/* \
+              --title "MuseLEHA $VERSION" \
+              --notes-file release-notes.md \
+              --verify-tag
+          fi
 
       - name: Update README version and CHANGELOG, commit back
+        if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
