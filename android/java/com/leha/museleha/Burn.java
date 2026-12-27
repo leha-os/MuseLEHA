@@ -12,8 +12,7 @@ import java.io.File;
  * deletes the chosen data for ONE account (its process + WebView
  * data directory), never other accounts. Scopes are independent:
  * cookies+site storage (logs the account out — warned in UI),
- * cache only (login kept), history/tabs (login kept). Incognito
- * burn deletes the incognito Chromium profile outright.
+ * cache only (login kept), history (login kept).
  */
 public final class Burn {
     private Burn() {}
@@ -49,7 +48,7 @@ public final class Burn {
                     try { v.clearFormData(); } catch (Exception ignored) {}
                 }
             }
-            // Reset persisted tabs/lastUrl to home; login untouched.
+            // Reset persisted page/lastUrl to home; login untouched.
             Store.State s = Store.loadState(ctx, slot);
             s.lastUrl = Store.HOME_URL;
             s.title = "";
@@ -60,7 +59,7 @@ public final class Burn {
                     System.currentTimeMillis());
             Store.saveDraft(ctx, slot, "");
             if (summary.length() > 0) summary.append(" · ");
-            summary.append("đã xoá lịch sử/thẻ");
+            summary.append("đã xoá lịch sử");
         }
         if ((scopes & COOKIES) != 0) {
             try {
@@ -85,32 +84,6 @@ public final class Burn {
             } catch (Exception ignored) {}
         }
         if (done != null) done.run(summary.toString());
-    }
-
-    /** Delete the incognito Chromium profile (all its cookies/
-     *  storage/cache) via AndroidX multi-profile when supported.
-     *  Returns false when the WebView provider lacks it — caller
-     *  must say so honestly instead of claiming a wipe. */
-    public static boolean burnIncognitoProfile(String profileName) {
-        try {
-            if (!androidx.webkit.WebViewFeature.isFeatureSupported(
-                    androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
-                return false;
-            }
-            return androidx.webkit.ProfileStore.getInstance()
-                    .deleteProfile(profileName);
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    public static boolean multiProfileSupported() {
-        try {
-            return androidx.webkit.WebViewFeature.isFeatureSupported(
-                    androidx.webkit.WebViewFeature.MULTI_PROFILE);
-        } catch (Exception e) {
-            return false;
-        }
     }
 
     private static void deleteNamed(File dir, String name) {

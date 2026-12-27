@@ -200,7 +200,7 @@ public final class AppLock {
                         holder[0].dismiss();
                         after.run();
                     } else {
-                        Toast.makeText(activity, "Sai mã PIN", Toast.LENGTH_SHORT).show();
+                        Ui.toast(activity, "Sai mã PIN", Toast.LENGTH_SHORT).show();
                     }
                 }));
         holder[0] = Ui.sheet(activity, R.drawable.ic_key,
@@ -236,18 +236,18 @@ public final class AppLock {
                     String p1 = pin1.getText().toString();
                     if (p1.length() < 4 || p1.length() > 8
                             || !p1.matches("[0-9]+")) {
-                        Toast.makeText(activity, "PIN phải là 4-8 chữ số",
+                        Ui.toast(activity, "PIN phải là 4-8 chữ số",
                                 Toast.LENGTH_SHORT).show();
                         return;
                     }
                     if (!p1.equals(pin2.getText().toString())) {
-                        Toast.makeText(activity, "Mã PIN không khớp",
+                        Ui.toast(activity, "Mã PIN không khớp",
                                 Toast.LENGTH_SHORT).show();
                         return;
                     }
                     setPin(activity, p1);
                     Store.putSetting(activity, "lockEnabled", true);
-                    Toast.makeText(activity, "Đã bật khoá ứng dụng",
+                    Ui.toast(activity, "Đã bật khoá ứng dụng",
                             Toast.LENGTH_SHORT).show();
                     holder[0].dismiss();
                     if (after != null) after.run();

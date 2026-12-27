@@ -306,7 +306,7 @@ public final class VaultActivity extends Activity {
                             String u = Store.normalizeUrl(
                                     urlIn.getText().toString());
                             if (nm.isEmpty()) {
-                                Toast.makeText(this, "Nhập tên kết nối",
+                                Ui.toast(this, "Nhập tên kết nối",
                                         Toast.LENGTH_SHORT).show();
                                 return;
                             }
@@ -372,7 +372,7 @@ public final class VaultActivity extends Activity {
                         startActivity(new Intent(Intent.ACTION_VIEW,
                                 Uri.parse(s.url)));
                     } catch (Exception e) {
-                        Toast.makeText(this, "Không mở được trình duyệt",
+                        Ui.toast(this, "Không mở được trình duyệt",
                                 Toast.LENGTH_SHORT).show();
                     }
                 }));
@@ -403,7 +403,7 @@ public final class VaultActivity extends Activity {
                         + "quyền đang cấp sẽ bị xoá, không khôi phục "
                         + "lại được. Muốn dùng lại phải thêm và đăng "
                         + "nhập lại từ đầu. Các kết nối khác dùng chung "
-                        + "hồ sơ phiên nên cũng có thể phải đăng nhập lại.",
+                        + "dữ liệu phiên nên cũng có thể phải đăng nhập lại.",
                 R.drawable.ic_trash, "Xoá kết nối", true, () -> {
                     VaultStore.Data d = VaultStore.load(this);
                     String deleted = VaultStore.deleteService(d, id);
@@ -420,7 +420,7 @@ public final class VaultActivity extends Activity {
                     } catch (Exception ignored) {
                     }
                     if (deleted != null) {
-                        android.widget.Toast.makeText(this,
+                        Ui.toast(this,
                                 "Đã xoá kết nối " + deleted,
                                 android.widget.Toast.LENGTH_LONG).show();
                     }
@@ -508,7 +508,7 @@ public final class VaultActivity extends Activity {
                 which -> {
                     int slot = used.get(which).slot;
                     if (!VaultLogic.canRequest(s.allowed, slot)) {
-                        Toast.makeText(this, accountName(slot)
+                        Ui.toast(this, accountName(slot)
                                         + " không có quyền xin vào " + s.name,
                                 Toast.LENGTH_LONG).show();
                         return;
@@ -555,7 +555,7 @@ public final class VaultActivity extends Activity {
                                     + VaultLogic.durationLabel(r.durationMs)
                                     + ")");
                             VaultStore.save(this, d);
-                            Toast.makeText(this,
+                            Ui.toast(this,
                                     "Đã gửi yêu cầu, chờ Muse chính duyệt",
                                     Toast.LENGTH_LONG).show();
                             showList();
@@ -694,7 +694,7 @@ public final class VaultActivity extends Activity {
                             VaultStore.audit(d, "Đã kết nối " + ss.name);
                             VaultStore.save(this, d);
                         }
-                        Toast.makeText(this, "Đã kết nối " + s.name,
+                        Ui.toast(this, "Đã kết nối " + s.name,
                                 Toast.LENGTH_SHORT).show();
                         closeWeb();
                     }));
@@ -737,7 +737,7 @@ public final class VaultActivity extends Activity {
             public void onReceivedError(WebView view, WebResourceRequest req,
                                         WebResourceError err) {
                 if (req.isForMainFrame()) {
-                    Toast.makeText(VaultActivity.this,
+                    Ui.toast(VaultActivity.this,
                             "Không tải được trang. Kiểm tra địa chỉ/mạng, "
                                     + "hoặc mở bằng trình duyệt hệ thống.",
                             Toast.LENGTH_LONG).show();
@@ -762,7 +762,7 @@ public final class VaultActivity extends Activity {
         VaultStore.Data d = VaultStore.load(this);
         VaultStore.Service s = VaultStore.find(d, serviceId);
         if (s == null || VaultStore.activeGrant(d, serviceId, slot) == null) {
-            Toast.makeText(this, "Chưa được duyệt hoặc quyền đã hết hạn",
+            Ui.toast(this, "Chưa được duyệt hoặc quyền đã hết hạn",
                     Toast.LENGTH_LONG).show();
             return;
         }

@@ -261,7 +261,7 @@ button{white-space:nowrap}
 /* ---- 1.8.0: left sidebar, compact density, theme tokens ---- */
 :root{
   --bg:#F5F6FA;--panel:#FFFFFF;--panel2:#EEF1F6;--line:#E2E7F0;
-  --text:#161B26;--muted:#667085;--accent:#0E7C86;--accent2:#0B6A73;
+  --text:#161B26;--muted:#667085;--accent:#0047D6;--accent2:#0A1A54;
   --danger:#D92D20;--shadow:0 16px 40px rgba(16,24,40,.16);--ring:#FFFFFF;
 }
 html[data-theme="dark"]{
@@ -275,6 +275,7 @@ html[data-theme="dark"]{
 #brand{display:flex;align-items:center;gap:8px;height:40px;padding:0 2px}
 .brand-mark{width:30px;height:30px;flex:0 0 30px;margin:0}
 .brand-mark .logo-mark{width:28px;height:28px}
+.brand-leha{font-size:.5em;font-weight:300;color:var(--accent);vertical-align:baseline}
 .brand-name{font-size:15px;font-weight:780;letter-spacing:-.2px;flex:1;white-space:nowrap}
 .side-icon{width:28px;height:28px;flex:0 0 28px;border:none;border-radius:8px;
   background:transparent;color:var(--muted);cursor:pointer;display:flex;align-items:center;justify-content:center}
@@ -1149,8 +1150,8 @@ body.panel-pinned #app{grid-template-columns:188px minmax(0,1fr) auto!important}
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .acc-badges{display:flex;flex-direction:column;align-items:stretch;
   justify-content:center;gap:var(--sp-1);width:42px;flex:0 0 42px}
-.token-pill{display:block;height:16px;line-height:16px;text-align:center;
-  padding:0 6px;border-radius:999px;font-size:var(--fs-11);font-weight:800;
+.token-pill{display:block;height:15px;line-height:15px;text-align:center;
+  padding:0 4px;border-radius:999px;font-size:10px;font-weight:800;
   color:#fff;background:var(--token-unknown);
   font-variant-numeric:tabular-nums;white-space:nowrap}
 .token-pill.weekly.high{background:var(--token-high)}
@@ -1360,3 +1361,6 @@ html[data-theme="dark"] .btn.primary{color:#0b2b2e}
   border:1px dashed var(--muted)}
 .tab-incognito{font-size:10px;font-weight:700;
   color:var(--muted);white-space:nowrap}
+
+/* Red unread-conversation badge (1.9.16) */
+.unread-badge{position:absolute;top:-5px;right:-7px;min-width:18px;height:18px;padding:0 4px;border-radius:999px;background:#e5484d;color:#fff;font-size:10px;font-weight:700;line-height:16px;text-align:center;border:1.5px solid var(--panel);z-index:3;box-sizing:border-box}

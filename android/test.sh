@@ -20,13 +20,14 @@ TEST="$SRC_DIR/test/com/leha/museleha"
   "$PKG/VaultLogic.java" "$PKG/DeleteLogic.java" "$PKG/Sandbox.java" \
   "$PKG/Profiles.java" "$PKG/TabState.java" \
   "$PKG/Crypto.java" "$PKG/AdBlock.java" "$PKG/PinLock.java" \
-  "$PKG/WireGuard.java" "$PKG/MediaSniff.java" \
-  "$PKG/PageEditor.java" "$PKG/Perf.java" \
+  "$PKG/WireGuard.java" \
+  "$PKG/Perf.java" "$PKG/UnreadChats.java" "$PKG/SwipeReply.java" \
   "$TEST/FileNamesTest.java" "$TEST/DownloadUrlTest.java" \
   "$TEST/TeamEngineTest.java" "$TEST/VaultLogicTest.java" \
   "$TEST/DeleteLogicTest.java" "$TEST/SandboxTest.java" \
-  "$TEST/ProfilesTabsTest.java" "$TEST/Feature1915Test.java" "$TEST/PerfTest.java"
-for t in FileNamesTest DownloadUrlTest TeamEngineTest VaultLogicTest DeleteLogicTest SandboxTest ProfilesTabsTest Feature1915Test PerfTest; do
+  "$TEST/ProfilesTabsTest.java" "$TEST/Feature1915Test.java" "$TEST/PerfTest.java" \
+  "$TEST/UnreadChatsTest.java" "$TEST/SwipeReplyTest.java"
+for t in FileNamesTest DownloadUrlTest TeamEngineTest VaultLogicTest DeleteLogicTest SandboxTest ProfilesTabsTest Feature1915Test PerfTest UnreadChatsTest SwipeReplyTest; do
   echo "== $t =="
   "$JAVA" -cp "$OUT" "com.leha.museleha.$t"
 done
@@ -34,6 +35,7 @@ done
 if command -v node >/dev/null 2>&1; then
   node --check "$TEST/AutoApproveHarness.js"
   node --check "$TEST/DownloadScriptHarness.js"
+  node "$TEST/SwipeReplyHarness.js"
   echo "Node harness syntax: OK"
 fi
 echo "All unit tests passed."

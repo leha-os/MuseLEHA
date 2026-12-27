@@ -167,7 +167,7 @@ public class LibraryActivity extends Activity {
         gate.addView(Ui.menuRow(this, R.drawable.ic_restore,
                 "Quay lại bản trước", null, v -> {
                     LibraryStore.rollback(this); render();
-                    Toast.makeText(this, "Đã quay lại bản trước",
+                    Ui.toast(this, "Đã quay lại bản trước",
                             Toast.LENGTH_SHORT).show();
                 }));
         gate.addView(Ui.divider(this));
@@ -178,7 +178,7 @@ public class LibraryActivity extends Activity {
                     String pack = LibraryStore.contextPack(this);
                     cm.setPrimaryClip(ClipData.newPlainText("MuseLEHA",
                             pack.isEmpty() ? "" : pack));
-                    Toast.makeText(this, pack.isEmpty()
+                    Ui.toast(this, pack.isEmpty()
                             ? "Thư viện chưa có mục đã duyệt"
                             : "Đã sao chép gói ngữ cảnh",
                             Toast.LENGTH_SHORT).show();
@@ -231,7 +231,7 @@ public class LibraryActivity extends Activity {
                 "Lưu vào thư viện", true, false, v -> {
                     if (title.getText().toString().trim().isEmpty()
                             && content.getText().toString().trim().isEmpty()) {
-                        Toast.makeText(this, "Nhập tiêu đề hoặc nội dung",
+                        Ui.toast(this, "Nhập tiêu đề hoặc nội dung",
                                 Toast.LENGTH_SHORT).show();
                         return;
                     }
@@ -240,7 +240,7 @@ public class LibraryActivity extends Activity {
                             title.getText().toString(),
                             content.getText().toString(),
                             tags.getText().toString());
-                    Toast.makeText(this, pendingIt
+                    Ui.toast(this, pendingIt
                             ? "Đã đưa vào Chờ duyệt"
                             : "Đã đồng bộ cho mọi Muse",
                             Toast.LENGTH_SHORT).show();
@@ -257,7 +257,7 @@ public class LibraryActivity extends Activity {
                     i.addCategory(Intent.CATEGORY_OPENABLE);
                     try { startActivityForResult(i, REQ_FILE); }
                     catch (Exception e) {
-                        Toast.makeText(this, "Không mở được trình chọn tệp",
+                        Ui.toast(this, "Không mở được trình chọn tệp",
                                 Toast.LENGTH_SHORT).show();
                     }
                 }));
@@ -376,10 +376,10 @@ public class LibraryActivity extends Activity {
                     : lower.matches(".*\\.(xls|xlsx|csv)$") ? "sheet" : "file";
             boolean pendingIt = LibraryStore.add(this, type, name,
                     "File trong thư viện: " + dest.getName(), "");
-            Toast.makeText(this, pendingIt ? "Đã đưa vào Chờ duyệt"
+            Ui.toast(this, pendingIt ? "Đã đưa vào Chờ duyệt"
                     : "Đã đồng bộ cho mọi Muse", Toast.LENGTH_SHORT).show();
         } catch (Exception e) {
-            Toast.makeText(this, "Không lưu được tệp", Toast.LENGTH_LONG).show();
+            Ui.toast(this, "Không lưu được tệp", Toast.LENGTH_LONG).show();
         }
         render();
     }

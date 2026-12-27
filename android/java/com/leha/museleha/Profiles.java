@@ -6,21 +6,13 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Hồ sơ (sandbox profile) hierarchy (1.9.14), pure logic, JVM
- * testable: Hồ sơ -> nhiều tài khoản -> nhiều thẻ (TabState).
- *
- * Effective sandbox = account override ("Riêng") ?? profile
- * sandbox ("Theo hồ sơ") ?? global default. Accounts in the same
- * profile share the profile defaults; different profiles are
- * fully separate. Each account still keeps its own process +
- * WebView data directory (login/cookies), a profile only supplies
- * shared sandbox defaults.
- *
- * Migration (zero behaviour change): pre-1.9.14 accounts land in
- * the default profile "Mặc định" (global-default sandbox). An
- * account whose stored sandbox differed from the global default
- * keeps it as a private override; an account at defaults
- * inherits, resolving to exactly the same effective config.
+ * Legacy profile records (pre-1.9.16), pure logic, JVM testable.
+ * Phone UI is flat since 1.9.16 (no profile grouping); this
+ * class remains only to (a) resolve a not-yet-migrated
+ * account's effective sandbox for Store.migrateFlatAccounts,
+ * which pins it as the account's own config, and (b) carry
+ * the app PIN lock + WireGuard record (former default
+ * profile, see Store.appLockRecord). Desktop keeps profiles.
  */
 public final class Profiles {
     private Profiles() {}
@@ -82,9 +74,11 @@ public final class Profiles {
         out.adBlock = c.adBlock;
         out.adBlockAllowlist = c.adBlockAllowlist;
         out.adBlockUpdateUrl = c.adBlockUpdateUrl;
-        out.darkPages = c.darkPages;
-        out.noImages = c.noImages;
-        out.unlockCopy = c.unlockCopy;
+        // 1.9.16 phone: page tools removed; old saved values
+        // are ignored so they can never apply again.
+        out.darkPages = false;
+        out.noImages = false;
+        out.unlockCopy = false;
         return out;
     }
 
@@ -117,7 +111,7 @@ public final class Profiles {
                 n.name = cleanName(n.name);
                 if (n.name.isEmpty()) {
                     n.name = DEFAULT_ID.equals(n.id)
-                            ? DEFAULT_NAME : "Hồ sơ";
+                            ? DEFAULT_NAME : "Legacy";
                 }
                 if (n.sandbox == null) n.sandbox = new Sandbox.Config();
                 if (seen.containsKey(n.id)) continue;
@@ -163,123 +157,5 @@ public final class Profiles {
         if (override) return copyConfig(accountConfig);
         if (profile != null) return copyConfig(profile.sandbox);
         return new Sandbox.Config();
-    }
-
-    public static String sourceLabel(boolean override) {
-        return override ? "Riêng" : "Theo hồ sơ";
-    }
-
-    public static final class Result {
-        public boolean ok;
-        public String error = "";
-        public List<Profile> profiles;
-        public Profile profile;
-        public int moved;
-    }
-
-    public static Result create(List<Profile> profiles, String name,
-                                String newId) {
-        Result r = new Result();
-        r.profiles = normalize(profiles);
-        String clean = cleanName(name);
-        if (clean.isEmpty()) {
-            r.error = "Chưa nhập tên hồ sơ.";
-            return r;
-        }
-        for (Profile p : r.profiles) {
-            if (p.name.equalsIgnoreCase(clean)) {
-                r.error = "Đã có hồ sơ tên này.";
-                return r;
-            }
-        }
-        String id = newId == null || newId.trim().isEmpty()
-                ? "p" + System.currentTimeMillis() : newId.trim();
-        while (exists(r.profiles, id)) id += "x";
-        r.profile = new Profile(id, clean);
-        r.profiles.add(r.profile);
-        r.ok = true;
-        return r;
-    }
-
-    public static Result rename(List<Profile> profiles, String id,
-                                String name) {
-        Result r = new Result();
-        r.profiles = normalize(profiles);
-        String clean = cleanName(name);
-        if (clean.isEmpty()) {
-            r.error = "Chưa nhập tên hồ sơ.";
-            return r;
-        }
-        if (!exists(r.profiles, id)) {
-            r.error = "Không tìm thấy hồ sơ.";
-            return r;
-        }
-        for (Profile p : r.profiles) {
-            if (!p.id.equals(id) && p.name.equalsIgnoreCase(clean)) {
-                r.error = "Đã có hồ sơ tên này.";
-                return r;
-            }
-        }
-        for (Profile p : r.profiles) {
-            if (p.id.equals(id)) p.name = clean;
-        }
-        r.ok = true;
-        return r;
-    }
-
-    /**
-     * Delete a profile: slot->profileId assignments pointing at it
-     * move to the default profile. Accounts are NEVER deleted.
-     * Returns the updated assignment map in {@code assignmentsOut}.
-     */
-    public static Result delete(List<Profile> profiles, String id,
-            Map<Integer, String> assignments,
-            Map<Integer, String> assignmentsOut) {
-        Result r = new Result();
-        r.profiles = normalize(profiles);
-        if (assignmentsOut != null) {
-            assignmentsOut.clear();
-            if (assignments != null) assignmentsOut.putAll(assignments);
-        }
-        if (DEFAULT_ID.equals(id)) {
-            r.error = "Không xoá được hồ sơ Mặc định.";
-            return r;
-        }
-        if (!exists(r.profiles, id)) {
-            r.error = "Không tìm thấy hồ sơ.";
-            return r;
-        }
-        r.profiles.removeIf(p -> p.id.equals(id));
-        if (assignmentsOut != null) {
-            for (Map.Entry<Integer, String> e
-                    : assignmentsOut.entrySet()) {
-                if (id.equals(e.getValue())) {
-                    e.setValue(DEFAULT_ID);
-                    r.moved++;
-                }
-            }
-        }
-        r.ok = true;
-        return r;
-    }
-
-    /** Strip grouping order: profile order, default first. */
-    public static Map<String, List<Integer>> groupSlots(
-            List<Profile> profiles,
-            Map<Integer, String> assignments,
-            List<Integer> slotOrder) {
-        List<Profile> list = normalize(profiles);
-        Map<String, List<Integer>> out = new LinkedHashMap<>();
-        for (Profile p : list) out.put(p.id, new ArrayList<>());
-        if (slotOrder != null) {
-            for (Integer slot : slotOrder) {
-                String pid = assignments == null ? null
-                        : assignments.get(slot);
-                if (!out.containsKey(pid)) pid = DEFAULT_ID;
-                out.get(pid).add(slot);
-            }
-        }
-        out.entrySet().removeIf(e -> e.getValue().isEmpty());
-        return out;
     }
 }

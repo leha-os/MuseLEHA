@@ -164,53 +164,12 @@ public class AccountSettingsActivity extends Activity {
         Store.saveAccount(this, account);
     }
 
-    /** 1.9.14: sandbox edits go to the profile when Theo hồ sơ
-     *  (shared by the profile's inheriting accounts), or to this
-     *  account only when Riêng. Display fields are pre-filled
-     *  with the effective config in buildSandboxSection. */
+    /** 1.9.16 flat accounts: sandbox edits save to this
+     *  account only. Display fields are pre-filled with the
+     *  effective config in buildSandboxSection. */
     private void saveSandbox(Store.Account account) {
-        if (account.sandboxOverride) {
-            save(account);
-            return;
-        }
-        java.util.List<Profiles.Profile> profiles =
-                Store.loadProfiles(this);
-        for (Profiles.Profile pr : profiles) {
-            if (pr.id.equals(account.profileId)) {
-                pr.sandbox = account.sandboxConfig();
-                pr.proxyPasswordEnc = account.proxyPasswordEnc;
-            }
-        }
-        Store.saveProfiles(this, profiles);
-        // Keep account row (profile/override flags) current too,
-        // without persisting profile values as a private config:
-        // reload stored own fields before saving the account.
-        Store.Account stored = Store.loadAccount(this, account.slot);
-        account.proxyPasswordEnc = stored.proxyPasswordEnc;
-    }
-
-    private void moveToProfileDialog(final Store.Account account) {
-        java.util.List<Profiles.Profile> profiles =
-                Store.loadProfiles(this);
-        String[] names = new String[profiles.size()];
-        int[] icons = new int[profiles.size()];
-        int current = 0;
-        for (int i = 0; i < profiles.size(); i++) {
-            names[i] = profiles.get(i).name;
-            icons[i] = R.drawable.ic_users;
-            if (profiles.get(i).id.equals(account.profileId)) {
-                current = i;
-            }
-        }
-        Ui.choiceSheet(this, R.drawable.ic_users,
-                "Chuyển sang hồ sơ", names, icons, current, which -> {
-                    account.profileId = profiles.get(which).id;
-                    save(account);
-                    rebuild();
-                    Toast.makeText(this, "Đã chuyển sang hồ sơ "
-                            + profiles.get(which).name,
-                            Toast.LENGTH_SHORT).show();
-                });
+        account.sandboxOverride = true;
+        save(account);
     }
 
     private void rebuild() {
@@ -234,7 +193,7 @@ public class AccountSettingsActivity extends Activity {
     // ---------- main settings ----------
 
     private void buildMain(final Store.Account account) {
-        content.addView(Ui.groupTitle(this, R.drawable.ic_user, "Hồ sơ"));
+        content.addView(Ui.groupTitle(this, R.drawable.ic_user, "Tài khoản"));
         LinearLayout profile = Ui.card(this);
         profile.addView(Ui.menuRow(this, R.drawable.ic_edit, "Đổi tên",
                 account.displayName(), v -> renameDialog(account)));
@@ -252,17 +211,9 @@ public class AccountSettingsActivity extends Activity {
                 "Sao chép cài đặt sang…", null, v -> cloneDialog(account)));
         content.addView(profile);
 
-        content.addView(Ui.groupTitle(this, Ui.night(this)
-                ? R.drawable.ic_sun : R.drawable.ic_moon, "Hiển thị"));
+        content.addView(Ui.groupTitle(this, R.drawable.ic_palette,
+                "Hiển thị & thứ tự"));
         LinearLayout display = Ui.card(this);
-        display.addView(Ui.row(this, Ui.night(this) ? R.drawable.ic_moon
-                        : R.drawable.ic_sun,
-                "Giao diện tối", Ui.night(this) ? "Đang bật" : "Đang tắt",
-                Ui.toggle(this, Ui.night(this), v -> {
-                    Ui.toggleTheme(this);
-                    recreate();
-                }), null));
-        display.addView(Ui.divider(this));
         display.addView(Ui.menuRow(this, R.drawable.ic_palette, "Đổi màu",
                 null, v -> colorDialog(account)));
         display.addView(Ui.divider(this));
@@ -314,32 +265,14 @@ public class AccountSettingsActivity extends Activity {
                 "Lịch gửi việc", null,
                 Ui.valueChevron(this, jobCount == 0 ? "" : jobCount + " việc"),
                 v -> { mode = MODE_JOBS; rebuild(); }));
-        sched.addView(Ui.divider(this));
-        boolean exact = Build.VERSION.SDK_INT < 31 || Scheduler.canExact(this);
-        sched.addView(Ui.row(this, R.drawable.ic_bell, "Báo thức chính xác",
-                null,
-                Ui.valueChevron(this, exact ? "Đã cấp" : "Chưa cấp"),
-                v -> { if (!exact) openExactAlarmSettings(); }));
-        sched.addView(Ui.divider(this));
-        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
-        boolean batteryOk = pm != null
-                && pm.isIgnoringBatteryOptimizations(getPackageName());
-        sched.addView(Ui.row(this, R.drawable.ic_battery, "Tối ưu pin",
-                null,
-                Ui.valueChevron(this, batteryOk ? "Đã tắt" : "Đang bật"),
-                v -> { if (!batteryOk) openBatterySettings(); }));
+
         content.addView(sched);
 
         content.addView(Ui.groupTitle(this, R.drawable.ic_folder, "Dữ liệu"));
         LinearLayout data = Ui.card(this);
         data.addView(Ui.menuRow(this, R.drawable.ic_list, "Nhật ký",
                 null, v -> { mode = MODE_LOG; rebuild(); }));
-        data.addView(Ui.divider(this));
-        data.addView(Ui.menuRow(this, R.drawable.ic_save, "Sao lưu",
-                null, v -> openMain("backup")));
-        data.addView(Ui.divider(this));
-        data.addView(Ui.menuRow(this, R.drawable.ic_restore, "Khôi phục",
-                null, v -> openMain("restore")));
+
         content.addView(data);
     }
 
@@ -347,40 +280,14 @@ public class AccountSettingsActivity extends Activity {
     // ---------- danh tính & sandbox (1.9.12, per account) ----------
 
     private void buildSandboxSection(final Store.Account account) {
-        // Show the EFFECTIVE config; edits save via saveSandbox
-        // (profile when Theo hồ sơ, account when Riêng).
+        // Show the EFFECTIVE config; edits save to this account.
         Sandbox.Config cfg = Store.effectiveSandbox(this, account);
         AccountActivity.applyConfigToAccount(account, cfg);
-        account.proxyPasswordEnc = Store.profileOf(this, account)
+        account.proxyPasswordEnc = Store.loadAccount(this, slot)
                 .proxyPasswordEnc;
-        if (account.sandboxOverride) {
-            account.proxyPasswordEnc = Store.loadAccount(this, slot)
-                    .proxyPasswordEnc;
-        }
         content.addView(Ui.groupTitle(this, R.drawable.ic_shield,
                 "Danh tính & sandbox"));
         LinearLayout card = Ui.card(this);
-        card.addView(Ui.row(this, R.drawable.ic_users, "Hồ sơ",
-                Store.profileOf(this, account).name
-                        + " · chạm để chuyển tài khoản sang hồ sơ khác",
-                Ui.valueChevron(this,
-                        Store.profileOf(this, account).name),
-                v -> moveToProfileDialog(account)));
-        card.addView(Ui.divider(this));
-        card.addView(Ui.row(this, R.drawable.ic_shield,
-                "Sandbox riêng cho tài khoản này",
-                account.sandboxOverride
-                        ? "Riêng · không theo hồ sơ"
-                        : "Theo hồ sơ · dùng chung với hồ sơ "
-                                + Store.profileOf(this, account).name,
-                Ui.toggle(this, account.sandboxOverride, v -> {
-                    // Toggling keeps the current effective values:
-                    // Riêng forks them, Theo hồ sơ inherits again.
-                    account.sandboxOverride = v;
-                    save(account);
-                    rebuild();
-                }), null));
-        card.addView(Ui.divider(this));
         card.addView(Ui.row(this, R.drawable.ic_globe,
                 "Danh tính trình duyệt",
                 Sandbox.uaLabel(account.sandboxUaPreset)
@@ -405,7 +312,7 @@ public class AccountSettingsActivity extends Activity {
                         check.proxyEnabled = true;
                         String err = Sandbox.validateProxy(check);
                         if (err != null) {
-                            Toast.makeText(this, err + " — đặt proxy trước",
+                            Ui.toast(this, err + " — đặt proxy trước",
                                     Toast.LENGTH_LONG).show();
                             rebuild();
                             return;
@@ -475,33 +382,12 @@ public class AccountSettingsActivity extends Activity {
                 "Cộng dồn cho tài khoản này · chạm để đặt lại",
                 Ui.valueChevron(this, String.valueOf(blocked)),
                 v -> resetBlockedDialog(blocked)));
-        card.addView(Ui.divider(this));
-        card.addView(Ui.row(this, R.drawable.ic_moon, "Trang tối",
-                "Đảo màu trang, ảnh giữ nguyên màu",
-                Ui.toggle(this, account.darkPages, v -> {
-                    account.darkPages = v;
-                    saveSandbox(account);
-                }), null));
-        card.addView(Ui.divider(this));
-        card.addView(Ui.row(this, R.drawable.ic_image, "Tắt ảnh",
-                "Không tải ảnh mạng cho tài khoản này",
-                Ui.toggle(this, account.noImages, v -> {
-                    account.noImages = v;
-                    saveSandbox(account);
-                }), null));
-        card.addView(Ui.divider(this));
-        card.addView(Ui.row(this, R.drawable.ic_copy, "Mở khoá sao chép",
-                "Cho chọn và sao chép chữ trên trang",
-                Ui.toggle(this, account.unlockCopy, v -> {
-                    account.unlockCopy = v;
-                    saveSandbox(account);
-                }), null));
         content.addView(card);
 
         // Honest Android limits, stated where the toggles live.
         TextView note = Ui.secondaryLabel(this,
                 SandboxProxy.statusNote()
-                        + " Mỗi tài khoản đã tách riêng tiến trình + hồ sơ"
+                        + " Mỗi tài khoản đã tách riêng tiến trình + vùng"
                         + " WebView (cookie/lưu trữ riêng) — đó là ranh giới"
                         + " sandbox; proxy áp theo tiến trình nên riêng"
                         + " từng tài khoản."
@@ -518,7 +404,7 @@ public class AccountSettingsActivity extends Activity {
     }
 
     private void toastSandboxApply() {
-        Toast.makeText(this,
+        Ui.toast(this,
                 "Đã lưu · áp dụng khi quay lại tài khoản / tải lại trang",
                 Toast.LENGTH_SHORT).show();
     }
@@ -626,7 +512,7 @@ public class AccountSettingsActivity extends Activity {
                             String user = userInput.getText().toString().trim();
                             String pass = passInput.getText().toString();
                             if (!portText.isEmpty() && port == 0) {
-                                Toast.makeText(this,
+                                Ui.toast(this,
                                         "Cổng proxy phải từ 1 đến 65535",
                                         Toast.LENGTH_LONG).show();
                                 return;
@@ -635,14 +521,14 @@ public class AccountSettingsActivity extends Activity {
                                     account.proxyEnabled, type, host, port,
                                     user, pass);
                             if (err != null) {
-                                Toast.makeText(this, err,
+                                Ui.toast(this, err,
                                         Toast.LENGTH_LONG).show();
                                 return;
                             }
                             if (!pass.isEmpty()
                                     && !pass.equals(account.proxyPassword)
                                     && !SandboxSecrets.canEncrypt()) {
-                                Toast.makeText(this,
+                                Ui.toast(this,
                                         "Máy này không mã hoá được mật khẩu"
                                                 + " nên chưa lưu",
                                         Toast.LENGTH_LONG).show();
@@ -705,7 +591,7 @@ public class AccountSettingsActivity extends Activity {
                         Ui.primary(R.drawable.ic_check, "Lưu múi giờ", () -> {
                             String tz = input.getText().toString().trim();
                             if (tz.isEmpty() || !Sandbox.isValidTimezone(tz)) {
-                                Toast.makeText(this,
+                                Ui.toast(this,
                                         "Múi giờ không hợp lệ (dạng"
                                                 + " Asia/Ho_Chi_Minh)",
                                         Toast.LENGTH_LONG).show();
@@ -770,7 +656,7 @@ public class AccountSettingsActivity extends Activity {
                                 false, () -> {
                             Store.saveAdBlockRules(this, "");
                             holder[0].dismiss();
-                            Toast.makeText(this,
+                            Ui.toast(this,
                                     "Đã xoá danh sách bổ sung",
                                     Toast.LENGTH_SHORT).show();
                         }),
@@ -780,7 +666,7 @@ public class AccountSettingsActivity extends Activity {
                                     .trim();
                             if (!url.isEmpty()
                                     && !AdBlock.validUpdateUrl(url)) {
-                                Toast.makeText(this,
+                                Ui.toast(this,
                                         "URL phải là https hợp lệ",
                                         Toast.LENGTH_LONG).show();
                                 return;
@@ -795,7 +681,7 @@ public class AccountSettingsActivity extends Activity {
 
     /** One-shot fetch on user tap only; never background. */
     private void fetchAdBlockList(String url) {
-        Toast.makeText(this, "Đang tải danh sách chặn…",
+        Ui.toast(this, "Đang tải danh sách chặn…",
                 Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             String msg;
@@ -839,7 +725,7 @@ public class AccountSettingsActivity extends Activity {
                         + e.getMessage();
             }
             final String m = msg;
-            runOnUiThread(() -> Toast.makeText(this, m,
+            runOnUiThread(() -> Ui.toast(this, m,
                     Toast.LENGTH_LONG).show());
         }, "museleha-adblock-update").start();
     }
@@ -941,7 +827,7 @@ public class AccountSettingsActivity extends Activity {
                         pickAvatar();
                     } else {
                         Store.avatarFile(this, slot).delete();
-                        Toast.makeText(this, "Đã xoá ảnh đại diện",
+                        Ui.toast(this, "Đã xoá ảnh đại diện",
                                 Toast.LENGTH_SHORT).show();
                         rebuild();
                     }
@@ -956,7 +842,7 @@ public class AccountSettingsActivity extends Activity {
         try {
             startActivityForResult(intent, REQ_AVATAR);
         } catch (Exception e) {
-            Toast.makeText(this, "Không mở được trình chọn ảnh",
+            Ui.toast(this, "Không mở được trình chọn ảnh",
                     Toast.LENGTH_SHORT).show();
         }
     }
@@ -987,7 +873,7 @@ public class AccountSettingsActivity extends Activity {
             }
             final boolean done = ok;
             runOnUiThread(() -> {
-                Toast.makeText(this, done ? "Đã đặt ảnh đại diện"
+                Ui.toast(this, done ? "Đã đặt ảnh đại diện"
                         : "Không đọc được ảnh này", Toast.LENGTH_SHORT).show();
                 rebuild();
             });
@@ -1001,7 +887,7 @@ public class AccountSettingsActivity extends Activity {
             if (a.used() && a.slot != slot) targets.add(a);
         }
         if (targets.isEmpty()) {
-            Toast.makeText(this, "Chưa có tài khoản đích", Toast.LENGTH_SHORT).show();
+            Ui.toast(this, "Chưa có tài khoản đích", Toast.LENGTH_SHORT).show();
             return;
         }
         String[] names = new String[targets.size()];
@@ -1065,9 +951,9 @@ public class AccountSettingsActivity extends Activity {
                                         source.adBlockAllowlist;
                                 target.adBlockUpdateUrl =
                                         source.adBlockUpdateUrl;
-                                target.darkPages = source.darkPages;
-                                target.noImages = source.noImages;
-                                target.unlockCopy = source.unlockCopy;
+                                target.darkPages = false;
+                                target.noImages = false;
+                                target.unlockCopy = false;
                                 target.sandboxOverride = true;
                                 save(target);
                                 if (target.keepAlive) {
@@ -1078,7 +964,7 @@ public class AccountSettingsActivity extends Activity {
                             }
                             int jobs = checked[1]
                                     ? Jobs.cloneForSlot(this, slot, target.slot) : 0;
-                            Toast.makeText(this, "Đã sao chép sang "
+                            Ui.toast(this, "Đã sao chép sang "
                                     + target.displayName()
                                     + (checked[1] ? " · " + jobs + " lịch" : ""),
                                     Toast.LENGTH_LONG).show();
@@ -1171,11 +1057,11 @@ public class AccountSettingsActivity extends Activity {
         save(account);
         if (on) {
             boolean ok = Scheduler.startKeepAlive(this, slot);
-            Toast.makeText(this, ok ? "Đã bật chạy nền" : "Không bật được chạy nền",
+            Ui.toast(this, ok ? "Đã bật chạy nền" : "Không bật được chạy nền",
                     Toast.LENGTH_SHORT).show();
         } else {
             Scheduler.stopKeepAlive(this, slot);
-            Toast.makeText(this, "Đã tắt chạy nền", Toast.LENGTH_SHORT).show();
+            Ui.toast(this, "Đã tắt chạy nền", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -1184,7 +1070,7 @@ public class AccountSettingsActivity extends Activity {
             startActivity(new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
                     Uri.parse("package:" + getPackageName())));
         } catch (Exception e) {
-            Toast.makeText(this, "Không mở được cài đặt", Toast.LENGTH_SHORT).show();
+            Ui.toast(this, "Không mở được cài đặt", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -1194,7 +1080,7 @@ public class AccountSettingsActivity extends Activity {
                     Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                     Uri.parse("package:" + getPackageName())));
         } catch (Exception e) {
-            Toast.makeText(this, "Không mở được cài đặt", Toast.LENGTH_SHORT).show();
+            Ui.toast(this, "Không mở được cài đặt", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -1275,7 +1161,7 @@ public class AccountSettingsActivity extends Activity {
                 Ui.accent(this), v -> {
             boolean ok = Scheduler.startJobService(this, job,
                     System.currentTimeMillis(), false, true);
-            Toast.makeText(this, ok ? "Đang gửi…" : "Không khởi động được",
+            Ui.toast(this, ok ? "Đang gửi…" : "Không khởi động được",
                     Toast.LENGTH_SHORT).show();
         });
         row.addView(send);
@@ -1306,7 +1192,7 @@ public class AccountSettingsActivity extends Activity {
                     } else if (which == 2) {
                         Jobs.Job copy = Jobs.duplicate(this, job);
                         Scheduler.schedule(this, copy);
-                        Toast.makeText(this, "Đã nhân bản", Toast.LENGTH_SHORT).show();
+                        Ui.toast(this, "Đã nhân bản", Toast.LENGTH_SHORT).show();
                         rebuild();
                     } else {
                         Scheduler.cancel(this, job);
@@ -1393,7 +1279,7 @@ public class AccountSettingsActivity extends Activity {
         try {
             startActivityForResult(intent, REQ_ATTACH);
         } catch (Exception e) {
-            Toast.makeText(this, "Không mở được trình chọn file",
+            Ui.toast(this, "Không mở được trình chọn file",
                     Toast.LENGTH_SHORT).show();
         }
     }
@@ -1435,7 +1321,7 @@ public class AccountSettingsActivity extends Activity {
             }
             if (failed > 0) {
                 final int f = failed;
-                runOnUiThread(() -> Toast.makeText(this,
+                runOnUiThread(() -> Ui.toast(this,
                         "Không đọc được " + f + " file", Toast.LENGTH_SHORT).show());
             }
         }).start();
@@ -1614,7 +1500,7 @@ public class AccountSettingsActivity extends Activity {
                                 true, false, false, () -> {
                 String prompt = promptInput.getText().toString().trim();
                 if (prompt.isEmpty() && stagedAttachments().isEmpty()) {
-                    Toast.makeText(this, "Nhập nội dung việc hoặc thêm file",
+                    Ui.toast(this, "Nhập nội dung việc hoặc thêm file",
                             Toast.LENGTH_SHORT).show();
                     return;
                 }
@@ -1633,7 +1519,7 @@ public class AccountSettingsActivity extends Activity {
                 job.enabled = true;
                 job.nextRun = Jobs.computeNextRun(job, System.currentTimeMillis());
                 if (job.nextRun <= 0) {
-                    Toast.makeText(this, "Chọn ngày giờ trong tương lai",
+                    Ui.toast(this, "Chọn ngày giờ trong tương lai",
                             Toast.LENGTH_SHORT).show();
                     return;
                 }
@@ -1645,7 +1531,7 @@ public class AccountSettingsActivity extends Activity {
                 editingJob = null;
                 Jobs.upsert(this, job);
                 Scheduler.schedule(this, job);
-                Toast.makeText(this, "Đã hẹn " + new SimpleDateFormat(
+                Ui.toast(this, "Đã hẹn " + new SimpleDateFormat(
                         "dd/MM/yyyy HH:mm", Locale.getDefault())
                         .format(new Date(job.nextRun)), Toast.LENGTH_SHORT).show();
                 if (holder[0] != null) holder[0].dismiss();

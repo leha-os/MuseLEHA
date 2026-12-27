@@ -291,6 +291,6 @@ public final class WireGuard {
     /** Honest status line used by every UI surface. */
     public static final String NOT_CONNECTED_LABEL =
             "Chưa kết nối VPN — bản này mới lưu cấu hình WireGuard "
-            + "mã hoá theo hồ sơ; đường hầm thật cần bản dựng có "
+            + "mã hoá trên máy; đường hầm thật cần bản dựng có "
             + "native wireguard-go (chưa có trong bản này).";
 }

@@ -1104,5 +1104,11 @@
     return localStorage.getItem('museleha.tokenDiag') || '';
   } catch(e){ return ''; } })()`;
 
-  return { clamp, parseText, parseObject, parseFlight, parseMetersText, parseMetersObject, parseMetersFlight, normalizeMeters, metersKnown, emptyMeters, actionIdIn, actionIdsIn, level, label, SCRIPT, FETCH_SCRIPT, LIGHT_SCRIPT, METERS_SCRIPT, DIAG_SCRIPT, OBSERVER, OPEN_USAGE_SCRIPT };
+  /* Unread-conversation count (1.9.16): distinct chats with
+     new messages, deduped by href; -1 unknown. Same script
+     as Android UnreadChats.SCRIPT. */
+  const UNREAD_SCRIPT = "(function(){try{var seen={},found=0;function keyOf(el){  var a=el.closest?el.closest('a[href]'):null;  if(a){try{var u=new URL(a.href);    return u.pathname.replace(/\\/+$/,'');}catch(e){return a.href;}}  var holder=el.closest?el.closest('[data-conversation-id],[data-chat-id],[data-thread-id]'):null;  if(holder){return 'id:'+(holder.getAttribute('data-conversation-id')    ||holder.getAttribute('data-chat-id')    ||holder.getAttribute('data-thread-id'));}  return null;}function mark(el){var k=keyOf(el);  if(k&&!seen[k]){seen[k]=1;found++;}}var links=document.querySelectorAll('a[href]');var convLinks=0;var unreadRe=/unread|ch\u01b0a \u0111\u1ecdc|tin m\u1edbi|new message/i;for(var i=0;i<links.length;i++){var a=links[i];  var href=a.getAttribute('href')||'';  var isConv=/\\/(chat|conversation|side-chat|thread)s?\\//i.test(href)    ||/chat|conversation/i.test(a.getAttribute('data-testid')||'');  if(!isConv)continue;convLinks++;  var hay=(a.getAttribute('aria-label')||'')+' '+(a.className||'')    +' '+(a.getAttribute('data-unread')||'');  var bad=unreadRe.test(hay)||a.getAttribute('data-unread')==='true';  if(!bad){var dots=a.querySelectorAll(    '[data-testid*=\"unread\" i],[aria-label*=\"unread\" i],     [class*=\"unread\" i]');    if(dots.length)bad=true;}  if(bad)mark(a);}var marks=document.querySelectorAll(  '[aria-label*=\"unread\" i],[data-unread=\"true\"],   [data-testid*=\"unread\" i]');for(var j=0;j<marks.length;j++)mark(marks[j]);if(convLinks===0&&found===0)return JSON.stringify({count:-1});return JSON.stringify({count:found});}catch(e){return JSON.stringify({count:-1});}})()";
+  function unreadLabel(n){return n<=0?'':(n>99?'99+':String(n));}
+
+  return { clamp, parseText, parseObject, parseFlight, parseMetersText, parseMetersObject, parseMetersFlight, normalizeMeters, metersKnown, emptyMeters, actionIdIn, actionIdsIn, level, label, SCRIPT, FETCH_SCRIPT, LIGHT_SCRIPT, METERS_SCRIPT, DIAG_SCRIPT, UNREAD_SCRIPT, unreadLabel, OBSERVER, OPEN_USAGE_SCRIPT };
 });

@@ -49,24 +49,13 @@ public final class Perf {
     }
 
     // ---------- 1.9.15 perf guardrails ----------
-    /** Injected-script size budgets (UTF-8 bytes). Editor/media
-     *  scripts load ONLY on user action, never at startup. */
-    public static final int EDITOR_SCRIPT_BUDGET = 24 * 1024;
-    public static final int MEDIA_EXTRACT_BUDGET = 8 * 1024;
+    /** Injected-script size budget (UTF-8 bytes). */
     public static final int COSMETIC_CSS_BUDGET = 16 * 1024;
 
     /** Disabled features do zero background work: adblock matcher
-     *  is built only when on; editor/sniffer scripts only on tap. */
+     *  is built only when on. */
     public static boolean shouldBuildAdBlock(boolean adBlockOn) {
         return adBlockOn;
-    }
-    public static boolean shouldInjectEditor(boolean userOpened) {
-        return userOpened;
-    }
-    /** Passive media sniff: cheap extension check per request,
-     *  no polling, no DOM scans. */
-    public static boolean shouldSniffMedia(String url) {
-        return url != null && MediaSniff.isMedia(url, null);
     }
 
     /** Effective warm accounts: smooth mode caps at 3 unless user set less. */

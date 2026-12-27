@@ -173,8 +173,8 @@ public abstract class AccountService extends Service {
             String effectiveUa = Sandbox.resolveUa(cfg.uaPreset,
                     cfg.desktopSite, originalUa);
             if (effectiveUa != null) s.setUserAgentString(effectiveUa);
-            s.setBlockNetworkImage(cfg.noImages);
-            s.setLoadsImagesAutomatically(!cfg.noImages);
+            s.setBlockNetworkImage(false);
+            s.setLoadsImagesAutomatically(true);
             CookieManager.getInstance().setAcceptThirdPartyCookies(
                     webView, !cfg.blockThirdPartyCookies);
             SandboxProxy.apply(cfg);
@@ -206,8 +206,8 @@ public abstract class AccountService extends Service {
         String effectiveUa = Sandbox.resolveUa(cfg.uaPreset,
                 cfg.desktopSite, originalUa);
         if (effectiveUa != null) s.setUserAgentString(effectiveUa);
-        s.setBlockNetworkImage(cfg.noImages);
-        s.setLoadsImagesAutomatically(!cfg.noImages);
+        s.setBlockNetworkImage(false);
+        s.setLoadsImagesAutomatically(true);
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
         cookies.setAcceptThirdPartyCookies(webView,

@@ -93,16 +93,6 @@ public final class AutoEngine {
          * it while a fetch it started is in flight, so a page cannot
          * spoof the badge at arbitrary times.
          */
-        /** 1.9.15 page editor screenshot (local only). */
-        private Runnable editorShotUi;
-        public void setEditorShotUi(Runnable r) { editorShotUi = r; }
-
-        @JavascriptInterface
-        public void editorScreenshot() {
-            Runnable r = editorShotUi;
-            if (r != null) main.post(r);
-        }
-
         @JavascriptInterface
         public void tokenPercent(final int pct) {
             if (pct < 0 || pct > 100) return;
@@ -374,7 +364,8 @@ public final class AutoEngine {
         // One evaluateJavascript for all page scripts (was 3 bridge
         // round-trips on every page-finish).
         String all = DownloadScript.script()
-                + composerPageScript(Store.enterToSend(webView.getContext()));
+                + composerPageScript(Store.enterToSend(webView.getContext()))
+                + SwipeReply.script();
         if (!account.off && Perf.needsObserver(account.autoDownload, account.approveMode)) {
             all += buildScript(config);
         }
@@ -422,20 +413,6 @@ public final class AutoEngine {
             + "ev.preventDefault();ev.stopPropagation();"
             + "if(wantSend){var btn=findSend(el);if(btn)btn.click();}"
             + "else newline(el);},true);"
-            + "var tx=0,ty=0,tt=0,tel=null;"
-            + "function msgEl(el){while(el&&el!==document.body){var t=(el.innerText||'').trim();"
-            + "if(t.length>2&&t.length<4000&&el.getBoundingClientRect().height>24)return el;el=el.parentElement;}return null;}"
-            + "function quote(el){var m=msgEl(el);if(!m)return;var text=(m.innerText||'').trim().slice(0,500);"
-            + "var c=document.querySelector('textarea,[contenteditable=\"true\"],[role=\"textbox\"]');if(!c)return;c.focus();"
-            + "var q=text.split('\\n').map(function(l){return '> '+l;}).join('\\n')+'\\n\\n';"
-            + "if(c.tagName==='TEXTAREA'){var proto=HTMLTextAreaElement.prototype;"
-            + "Object.getOwnPropertyDescriptor(proto,'value').set.call(c,q+c.value);"
-            + "c.dispatchEvent(new Event('input',{bubbles:true}));}"
-            + "else document.execCommand('insertText',false,q);}"
-            + "document.addEventListener('touchstart',function(ev){var t=ev.touches[0];tx=t.clientX;ty=t.clientY;tt=Date.now();tel=ev.target;},{passive:true});"
-            + "document.addEventListener('touchend',function(ev){var t=ev.changedTouches[0];var dx=t.clientX-tx,dy=t.clientY-ty;"
-            + "if(Math.abs(dx)>70&&Math.abs(dy)<50)quote(tel);"
-            + "else if(Date.now()-tt>650&&Math.abs(dx)<12&&Math.abs(dy)<12)quote(tel);},{passive:true});"
 + "var GEN=['','muse','chat','new chat','chat mới','đoạn chat mới',"
             + "'cuộc trò chuyện mới','new conversation','trang chủ','home'];"
             + "function clean(v){var s=String(v||'').replace(/\\s+/g,' ').trim();"

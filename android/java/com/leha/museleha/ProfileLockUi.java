@@ -16,12 +16,13 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Profile lock UI (1.9.15): PIN (PBKDF2 record in profiles.json,
+ * App PIN lock UI (1.9.16, formerly profile lock): PIN (PBKDF2
+ * record in the app lock record in profiles.json,
  * never plaintext) + framework BiometricPrompt when the device
- * supports it and the profile allows it. Lockout after repeated
- * failures persists in the profile record. Unlock state is
- * per-process: switching to an account of a locked profile in a
- * fresh process asks again (Pawxy-style), warm return does not.
+ * supports it and the lock allows it. Lockout after repeated
+ * failures persists in the record. Unlock state is
+ * per-process: opening an account in a fresh process asks
+ * again, warm return does not.
  */
 public final class ProfileLockUi {
     private ProfileLockUi() {}
@@ -74,7 +75,7 @@ public final class ProfileLockUi {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setGravity(Gravity.CENTER_HORIZONTAL);
         TextView info = Ui.label(activity,
-                "Hồ sơ \"" + pr.name + "\" đang khoá. Nhập PIN"
+                "App đang khoá. Nhập PIN"
                         + (pr.pinBiometric
                                 && AppLock.biometricAvailable(activity)
                                 ? " hoặc dùng vân tay/khuôn mặt." : "."),
@@ -82,7 +83,7 @@ public final class ProfileLockUi {
         info.setGravity(Gravity.CENTER);
         box.addView(info);
         final EditText pin = new EditText(activity);
-        pin.setHint("Mã PIN hồ sơ");
+        pin.setHint("Mã PIN khoá app");
         pin.setInputType(InputType.TYPE_CLASS_NUMBER
                 | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
         pin.setGravity(Gravity.CENTER);
@@ -150,12 +151,12 @@ public final class ProfileLockUi {
                         error.setText(lockSec > 0
                                 ? "Sai PIN — khoá thử lại " + lockSec
                                         + " giây"
-                                : "Sai mã PIN hồ sơ");
+                                : "Sai mã PIN");
                         pin.setText("");
                     }
                 }));
         AlertDialog dialog = Ui.sheet(activity, R.drawable.ic_shield,
-                "Hồ sơ đang khoá", null, box, actions);
+                "Khoá app bằng PIN", null, box, actions);
         holder[0] = dialog;
         dialog.setCancelable(false);
         if (pr.pinBiometric && AppLock.biometricAvailable(activity)) {
@@ -171,7 +172,7 @@ public final class ProfileLockUi {
         }
         try {
             BiometricPrompt prompt = new BiometricPrompt.Builder(activity)
-                    .setTitle("Mở khoá hồ sơ " + pr.name)
+                    .setTitle("Mở khoá app")
                     .setNegativeButton("Dùng mã PIN",
                             activity.getMainExecutor(),
                             (d, w) -> { })
@@ -197,7 +198,7 @@ public final class ProfileLockUi {
         }
     }
 
-    /** Set/change/remove profile PIN (verifies current first). */
+    /** Set/change/remove app PIN (verifies current first). */
     public static void managePin(final Activity activity,
                                  final Profiles.Profile pr0,
                                  final Runnable after) {
@@ -220,7 +221,7 @@ public final class ProfileLockUi {
                     false, true, false, () -> {
                         if (!PinLock.verify(pr.pinRecord,
                                 cur.getText().toString())) {
-                            Toast.makeText(activity, "Sai PIN",
+                            Ui.toast(activity, "Sai PIN",
                                     Toast.LENGTH_SHORT).show();
                             return;
                         }
@@ -231,7 +232,7 @@ public final class ProfileLockUi {
                         save(activity, p);
                         relock(pr.id);
                         holder[0].dismiss();
-                        Toast.makeText(activity, "Đã bỏ khoá hồ sơ",
+                        Ui.toast(activity, "Đã bỏ khoá app",
                                 Toast.LENGTH_SHORT).show();
                         if (after != null) after.run();
                     }));
@@ -242,7 +243,7 @@ public final class ProfileLockUi {
                     false, false, false, () -> {
                         if (!PinLock.verify(pr.pinRecord,
                                 cur.getText().toString())) {
-                            Toast.makeText(activity, "Sai PIN",
+                            Ui.toast(activity, "Sai PIN",
                                     Toast.LENGTH_SHORT).show();
                             return;
                         }
@@ -250,8 +251,8 @@ public final class ProfileLockUi {
                         p.pinBiometric = !p.pinBiometric;
                         save(activity, p);
                         holder[0].dismiss();
-                        Toast.makeText(activity, p.pinBiometric
-                                ? "Đã bật sinh trắc học cho hồ sơ"
+                        Ui.toast(activity, p.pinBiometric
+                                ? "Đã bật sinh trắc học"
                                 : "Đã tắt sinh trắc học, chỉ dùng PIN",
                                 Toast.LENGTH_SHORT).show();
                         if (after != null) after.run();
@@ -260,7 +261,7 @@ public final class ProfileLockUi {
                     true, false, false, () -> {
                         if (!PinLock.verify(pr.pinRecord,
                                 cur.getText().toString())) {
-                            Toast.makeText(activity, "Sai PIN",
+                            Ui.toast(activity, "Sai PIN",
                                     Toast.LENGTH_SHORT).show();
                             return;
                         }
@@ -268,7 +269,7 @@ public final class ProfileLockUi {
                         setPinDialog(activity, pr, after);
                     }));
             holder[0] = Ui.sheet(activity, R.drawable.ic_lock,
-                    "Khoá hồ sơ " + pr.name,
+                    "Khoá app bằng PIN",
                     "PIN lưu dạng băm PBKDF2, không lưu mã gốc",
                     box, actions);
         } else {
@@ -306,13 +307,13 @@ public final class ProfileLockUi {
                 true, false, false, () -> {
                     String p1 = pin1.getText().toString();
                     if (!PinLock.validPin(p1)) {
-                        Toast.makeText(activity,
+                        Ui.toast(activity,
                                 "PIN phải là 4-12 chữ số",
                                 Toast.LENGTH_SHORT).show();
                         return;
                     }
                     if (!p1.equals(pin2.getText().toString())) {
-                        Toast.makeText(activity, "PIN không khớp",
+                        Ui.toast(activity, "PIN không khớp",
                                 Toast.LENGTH_SHORT).show();
                         return;
                     }
@@ -323,12 +324,12 @@ public final class ProfileLockUi {
                     save(activity, p);
                     markUnlocked(pr.id);
                     holder[0].dismiss();
-                    Toast.makeText(activity,
-                            "Đã khoá hồ sơ " + pr.name,
+                    Ui.toast(activity,
+                            "Đã bật khoá app bằng PIN",
                             Toast.LENGTH_SHORT).show();
                     if (after != null) after.run();
                 }));
         holder[0] = Ui.sheet(activity, R.drawable.ic_lock,
-                "Đặt PIN hồ sơ " + pr.name, null, box, actions);
+                "Đặt PIN khoá app", null, box, actions);
     }
 }

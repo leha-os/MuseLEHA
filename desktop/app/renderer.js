@@ -136,7 +136,10 @@ function avatarHtml(a, id) {
   return `<span class="avatar" ${id ? `id="${id}"` : ''} ` +
     `style="--ring-color:${esc(a.color)}" ` +
     `title="${esc(tokenTitle(a))}">${LOGO_MARK}` +
-    `${a.warm ? '<span class="dot"></span>' : ''}</span>`;
+    `${a.warm ? '<span class="dot"></span>' : ''}` +
+    `${a.unreadChats > 0 ? `<span class="unread-badge" ` +
+      `aria-label="${a.unreadChats} cuộc trò chuyện chưa đọc">` +
+      `${TokenUsage.unreadLabel(a.unreadChats)}</span>` : ''}</span>`;
 }
 /* External http/https links from the renderer UI always open
    outside the app view: the existing main-process external-open
@@ -237,6 +240,15 @@ async function scanTokenUsageNow(onlySlot, force) {
           meters = TokenUsage.normalizeMeters(
             await wv.executeJavaScript(TokenUsage.LIGHT_SCRIPT));
         }
+        try {
+          const unreadJson = await wv.executeJavaScript(TokenUsage.UNREAD_SCRIPT);
+          const unread = unreadJson ? JSON.parse(unreadJson).count : -1;
+          if (unread >= 0 && unread !== a.unreadChats) {
+            a.unreadChats = unread;
+            window.api.updateAccount(a.slot, { unreadChats: unread });
+            renderStrip();
+          }
+        } catch (_) {}
         try {
           const diagJson = await wv.executeJavaScript(TokenUsage.DIAG_SCRIPT);
           if (diagJson) tokenDiags.set(a.slot, JSON.parse(diagJson));
@@ -2720,7 +2732,7 @@ function aboutModal() {
       <li>Tự duyệt, tự tải file và lịch gửi việc theo từng tài khoản</li>
     </ul>
     <div class="about-info">
-      <div class="about-row"><span>Phiên bản</span><b>1.9.15</b></div>
+      <div class="about-row"><span>Phiên bản</span><b>1.9.16</b></div>
       <div class="about-row"><span>Ngày phát hành</span><b>27/12/2026</b></div>
       <div class="about-row"><span>Phát triển bởi</span><b>Le Ha</b></div>
       <div class="about-row"><span>Copyright</span><b>© 2026 Le Ha</b></div>

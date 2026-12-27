@@ -23,10 +23,9 @@ public final class Feature1915Test {
         adBlock();
         pinLock();
         wireGuard();
-        media();
-        editorAndPerf();
+        perfOnly();
         crypto();
-        tabs();
+        singlePage();
         System.out.println("Feature1915Test: " + checks + " checks OK");
     }
 
@@ -148,177 +147,11 @@ public final class Feature1915Test {
         ok(!WireGuard.validIp("2001:::1"), "wg bad ipv6 refused");
     }
 
-    private static MediaSniff.Item item(String url, int h, long bw,
-                                        boolean audio) {
-        MediaSniff.Item it = new MediaSniff.Item();
-        it.url = url;
-        it.height = h;
-        it.width = h * 16 / 9;
-        it.bandwidth = bw;
-        it.audioOnly = audio;
-        it.kind = MediaSniff.classify(url, null);
-        return it;
-    }
-
-    private static void media() {
-        ok(MediaSniff.classify("https://x.vn/a.m3u8?t=1", null)
-                == MediaSniff.Kind.HLS, "classify hls");
-        ok(MediaSniff.classify("https://x.vn/a.mpd", null)
-                == MediaSniff.Kind.DASH, "classify dash");
-        ok(MediaSniff.classify("https://x.vn/a.mp4", null)
-                == MediaSniff.Kind.VIDEO, "classify mp4");
-        // YouTube refused (noted only).
-        ok(MediaSniff.isYoutubeUrl("https://www.youtube.com/watch?v=x"),
-                "youtube host detected");
-        ok(MediaSniff.isYoutubeUrl("https://rr1---sn.googlevideo.com/v"),
-                "googlevideo detected");
-        ok(!MediaSniff.isYoutubeUrl("https://www.tiktok.com/@a"),
-                "tiktok not youtube");
-        ok(MediaSniff.collectChannelItems(
-                "watch?v=abcdefghijk /shorts/abcdefghijk",
-                "https://www.youtube.com/@chan").isEmpty(),
-                "youtube channel batch refused");
-
-        List<MediaSniff.Item> items = Arrays.asList(
-                item("https://x.vn/720.mp4", 720, 2000000, false),
-                item("https://x.vn/1080.mp4", 1080, 5000000, false),
-                item("https://x.vn/audio.m4a", 0, 128000, true));
-        ok(MediaSniff.pickHighest(items).height == 1080,
-                "pick highest nét căng");
-        ok(MediaSniff.pickAudioOnly(items).url.endsWith("audio.m4a"),
-                "pick audio only");
-        ok(MediaSniff.dedupe(Arrays.asList(items.get(0),
-                items.get(0)), 80).size() == 1, "dedupe");
-
-        String master = "#EXTM3U\n"
-                + "#EXT-X-STREAM-INF:BANDWIDTH=800000,"
-                + "RESOLUTION=640x360,CODECS=\"avc1.4d401f,mp4a.40.2\"\n"
-                + "360.m3u8\n"
-                + "#EXT-X-STREAM-INF:BANDWIDTH=5000000,"
-                + "RESOLUTION=1920x1080,CODECS=\"avc1.640028,mp4a.40.2\"\n"
-                + "1080.m3u8\n"
-                + "#EXT-X-MEDIA:TYPE=AUDIO,NAME=\"vi\",URI=\"audio.m3u8\"\n";
-        MediaSniff.HlsPlaylist h = MediaSniff.parseHls(master,
-                "https://x.vn/master.m3u8");
-        ok(h.master && h.variants.size() == 3, "hls master variants");
-        ok(MediaSniff.pickHighest(h.variants).height == 1080,
-                "hls pick 1080");
-        ok(MediaSniff.pickAudioOnly(h.variants) != null,
-                "hls audio rendition");
-        MediaSniff.HlsPlaylist enc = MediaSniff.parseHls(
-                "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n"
-                + "#EXTINF:4,\nseg1.ts\n#EXT-X-ENDLIST\n",
-                "https://x.vn/v.m3u8");
-        ok(enc.encrypted, "hls encrypted flagged (DRM refuse)");
-        MediaSniff.HlsPlaylist vod = MediaSniff.parseHls(
-                "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n"
-                + "#EXTINF:4,\nseg1.ts\n#EXT-X-ENDLIST\n",
-                "https://x.vn/v.m3u8");
-        ok(!vod.live && vod.segments.size() == 1
-                && vod.initSegment.endsWith("init.mp4"), "hls vod");
-
-        String mpd = "<MPD><Period>"
-                + "<AdaptationSet mimeType=\"video/mp4\">"
-                + "<SegmentTemplate initialization=\"init-$RepresentationID$.mp4\""
-                + " media=\"seg-$RepresentationID$-$Number%05d$.m4s\""
-                + " startNumber=\"1\">"
-                + "<SegmentTimeline><S t=\"0\" d=\"4\" r=\"2\"/>"
-                + "</SegmentTimeline></SegmentTemplate>"
-                + "<Representation id=\"v1080\" width=\"1920\""
-                + " height=\"1080\" bandwidth=\"5000000\"/>"
-                + "<Representation id=\"v360\" width=\"640\""
-                + " height=\"360\" bandwidth=\"800000\"/>"
-                + "</AdaptationSet>"
-                + "<AdaptationSet mimeType=\"audio/mp4\">"
-                + "<Representation id=\"a1\" bandwidth=\"128000\">"
-                + "<BaseURL>audio.mp4</BaseURL></Representation>"
-                + "</AdaptationSet></Period></MPD>";
-        MediaSniff.DashManifest d = MediaSniff.parseDash(mpd,
-                "https://x.vn/manifest.mpd");
-        ok(!d.drm && d.representations.size() == 3, "dash reps");
-        ok(MediaSniff.pickHighest(d.representations).height == 1080,
-                "dash pick 1080");
-        boolean segOk = false;
-        for (List<String> segs : d.segments.values()) {
-            if (segs.toString().contains("seg-v1080-00001.m4s")
-                    && segs.toString().contains("seg-v1080-00003.m4s")) {
-                segOk = true;
-            }
-        }
-        ok(segOk, "dash $Number%05d$ segments");
-        ok(MediaSniff.parseDash(
-                "<MPD><ContentProtection/></MPD>",
-                "https://x.vn/m.mpd").drm, "dash DRM flagged");
-
-        // TikTok channel batch: collect/dedupe/select/skip/throttle.
-        String html = "https://www.tiktok.com/@kenh/video/7300000000000000001 "
-                + "https://www.tiktok.com/@kenh/video/7300000000000000001 "
-                + "https://www.tiktok.com/@kenh/video/7300000000000000002 "
-                + "https://www.tiktok.com/@kenh/video/7300000000000000003";
-        List<MediaSniff.ChannelItem> all =
-                MediaSniff.collectChannelItems(html,
-                        "https://www.tiktok.com/@kenh");
-        ok(all.size() == 3, "tiktok collect dedupe");
-        ok(MediaSniff.select(all, 2, 3, 0).size() == 2,
-                "channel select range");
-        ok(MediaSniff.select(all, 1, 0, 2).size() == 2,
-                "channel select count");
-        java.util.Set<String> done = MediaSniff.parseRegistry(
-                all.get(0).id);
-        ok(MediaSniff.skipDownloaded(all, done).size() == 2,
-                "channel skip downloaded");
-        ok(MediaSniff.throttleMs(0) >= 1000, "channel throttle");
-        ok(!MediaSniff.stopReason(429, "").isEmpty(), "stop 429");
-        ok(!MediaSniff.stopReason(200, "log in to continue")
-                .isEmpty(), "stop login wall");
-        ok(MediaSniff.stopReason(200, "ok").isEmpty(), "continue ok");
-        ok("kenh".equals(MediaSniff.channelFolder("",
-                "https://www.tiktok.com/@kenh")), "channel folder");
-
-        // Queue state/speed/ETA/parallel.
-        List<MediaSniff.QueueItem> q = new ArrayList<>();
-        for (int i = 0; i < 5; i++) {
-            MediaSniff.QueueItem qi = new MediaSniff.QueueItem();
-            qi.id = "q" + i;
-            qi.state = i == 0 ? MediaSniff.State.RUNNING
-                    : MediaSniff.State.QUEUED;
-            q.add(qi);
-        }
-        ok(MediaSniff.nextRunnable(q, 3).size() == 2,
-                "queue parallel cap, unlimited waiting");
-        MediaSniff.QueueItem run = q.get(0);
-        run.doneBytes = 500;
-        run.totalBytes = 1000;
-        run.startedAtMs = 0;
-        ok(run.percent() == 50, "queue percent");
-        ok(run.speedBps(1000) == 500, "queue speed");
-        ok(run.etaSeconds(1000) == 1, "queue eta");
-        ok(run.canPause() && !run.canResume(), "queue transitions");
-        String extract = MediaSniff.extractionScript();
-        ok(extract.getBytes(StandardCharsets.UTF_8).length
-                <= Perf.MEDIA_EXTRACT_BUDGET, "extract script budget");
-    }
-
-    private static void editorAndPerf() {
-        String script = PageEditor.script();
-        ok(PageEditor.scriptBytes() <= PageEditor.SCRIPT_BUDGET_BYTES,
-                "editor script budget");
-        ok(!script.contains("fetch(")
-                && !script.contains("XMLHttpRequest")
-                && !script.contains("sendBeacon"),
-                "editor local-only, no network");
-        ok(script.contains("chỉ trên máy bạn"), "editor label in page");
-        ok(PageEditor.command("add-text", "a'b").contains("a\\'b"),
-                "editor command escaped");
+    private static void perfOnly() {
         ok(!Perf.shouldBuildAdBlock(false)
                 && Perf.shouldBuildAdBlock(true),
                 "perf disabled = no adblock build");
-        ok(!Perf.shouldInjectEditor(false)
-                && Perf.shouldInjectEditor(true),
-                "perf editor only on open");
-        ok(Perf.shouldSniffMedia("https://x.vn/a.mp4")
-                && !Perf.shouldSniffMedia("https://x.vn/page.html"),
-                "perf sniff cheap classify");
+        ok(Perf.COSMETIC_CSS_BUDGET > 0, "cosmetic budget present");
     }
 
     private static void crypto() throws Exception {
@@ -344,29 +177,16 @@ public final class Feature1915Test {
         ok(threw, "backup wrong password fails clean");
     }
 
-    private static void tabs() {
-        TabState.State s = TabState.sanitize(null, "",
+    private static void singlePage() {
+        java.util.List<TabState.Tab> saved = new ArrayList<>();
+        saved.add(new TabState.Tab("a", "https://a.vn/", "A"));
+        TabState.Tab inc = new TabState.Tab("b",
+                "https://secret.vn/", "B");
+        inc.incognito = true;
+        saved.add(inc);
+        TabState.State flat = TabState.sanitize(saved, "b",
                 TabState.HOME_URL);
-        TabState.Result a = TabState.add(s, "https://a.vn/");
-        ok(a.ok, "tab add");
-        s = a.state;
-        String firstId = s.tabs.get(0).id;
-        TabState.Result pin = TabState.setPinned(s, a.tab.id, true);
-        ok(pin.ok && pin.state.tabs.get(0).id.equals(a.tab.id),
-                "pinned tab first");
-        ok(!TabState.close(pin.state, a.tab.id).ok,
-                "pinned tab cannot close");
-        TabState.Result grp = TabState.setGroup(pin.state, firstId,
-                "  Việc   A ");
-        ok(grp.ok && TabState.groups(grp.state)
-                .contains("Việc A"), "tab group label");
-        TabState.Result inc = TabState.addIncognito(grp.state,
-                "https://secret.vn/");
-        ok(inc.ok && inc.tab.incognito, "incognito tab");
-        boolean leaked = false;
-        for (TabState.Tab t : TabState.persistable(inc.state)) {
-            if (t.incognito) leaked = true;
-        }
-        ok(!leaked, "incognito never persisted");
+        ok(flat.tabs.size() == 1 && !flat.active().incognito,
+                "one page, incognito flag cleared");
     }
 }

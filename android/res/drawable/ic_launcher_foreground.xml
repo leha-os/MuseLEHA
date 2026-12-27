@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Adaptive-icon foreground (1.9.15): smaller M + bold LeHa
-     wordmark (tools/make-logo.py), content padded ~21% sides /
-     ~16% top-bottom in the PNG plus 6% inset here, so launcher
-     masks never crop the wordmark and LeHa stays legible. -->
+<!-- Adaptive-icon foreground (1.9.16): ORIGINAL script-M mark,
+     original colours (tools/make-logo.py, docs/brand boards),
+     padded in PNG + 6% inset so launcher masks never crop it. -->
 <inset xmlns:android="http://schemas.android.com/apk/res/android"
     android:drawable="@drawable/logo_foreground"
     android:insetLeft="6%"

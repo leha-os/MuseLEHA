@@ -243,9 +243,9 @@ public final class Store {
         public boolean darkPages = false;
         public boolean noImages = false;
         public boolean unlockCopy = false;
-        // 1.9.14 Hồ sơ: profile this account belongs to + whether
-        // its sandbox fields above are a private override (Riêng)
-        // or inherited from the profile (Theo hồ sơ).
+        // Legacy profile fields (pre-1.9.16): kept on disk for
+        // migration/backup compat; phone UI is flat and every
+        // account carries its own sandbox config.
         public String profileId = Profiles.DEFAULT_ID;
         public boolean sandboxOverride = false;
 
@@ -360,7 +360,7 @@ public final class Store {
                         a.profileId = o.optString("profileId",
                                 Profiles.DEFAULT_ID);
                         // Migration: legacy custom sandbox -> Riêng
-                        // (effective unchanged); default -> Theo hồ sơ.
+                        // (effective unchanged); flat migration pins it.
                         a.sandboxOverride = Profiles.legacyOverride(
                                 a.sandboxConfig(),
                                 o.has("sandboxOverride")
@@ -495,7 +495,7 @@ public final class Store {
         a.noImages = false;
         a.unlockCopy = false;
         a.profileId = Profiles.DEFAULT_ID;
-        a.sandboxOverride = false;
+        a.sandboxOverride = true;
     }
 
     public static void saveAccount(Context ctx, Account updated) {
@@ -593,7 +593,8 @@ public final class Store {
                 .toLowerCase(java.util.Locale.ROOT);
     }
 
-    // ---------- Hồ sơ (1.9.14 profiles.json) ----------
+    // ---------- legacy profiles.json (PIN/WireGuard record +
+    // pre-1.9.16 sandbox inheritance source for migration) ----------
 
     private static JSONObject sandboxToJson(Sandbox.Config c,
                                             String passwordEnc) {
@@ -724,7 +725,11 @@ public final class Store {
                 a == null ? Profiles.DEFAULT_ID : a.profileId);
     }
 
-    /** Effective sandbox: Riêng override ?? Theo hồ sơ ?? default. */
+    /** Effective sandbox of one account. 1.9.16 phone has no
+     *  profile grouping: after migrateFlatAccounts() every
+     *  account carries its own config. The legacy profile
+     *  fallback stays only so a not-yet-migrated (or restored
+     *  old-backup) account resolves exactly as before. */
     public static Sandbox.Config effectiveSandbox(Context ctx,
                                                   Account a) {
         if (a == null) return new Sandbox.Config();
@@ -732,26 +737,58 @@ public final class Store {
                 a.sandboxConfig(), profileOf(ctx, a));
     }
 
-    /** Delete profile: accounts move to Mặc định, never deleted. */
-    public static Profiles.Result deleteProfile(Context ctx,
-                                                String profileId) {
+    /** App PIN lock + WireGuard record (1.9.16): the former
+     *  default profile's record, kept in profiles.json so the
+     *  PIN hash/biometric/lockout and the encrypted WireGuard
+     *  config survive unchanged. Other legacy profiles' PIN/
+     *  WireGuard records stay in the file untouched (inactive,
+     *  never silently deleted). */
+    public static Profiles.Profile appLockRecord(Context ctx) {
+        return Profiles.byId(loadProfiles(ctx), Profiles.DEFAULT_ID);
+    }
+
+    /**
+     * 1.9.16 phone migration, idempotent: pin each account's
+     * effective sandbox (incl. inherited profile values and
+     * the decrypted proxy password, re-encrypted on save) as
+     * its own config, then flatten profile assignment. Login/
+     * session data is never touched. Returns accounts changed.
+     */
+    public static int migrateFlatAccounts(Context ctx) {
         List<Account> accounts = loadAccounts(ctx);
-        java.util.Map<Integer, String> assign =
-                new java.util.LinkedHashMap<>();
-        for (Account a : accounts) assign.put(a.slot, a.profileId);
-        java.util.Map<Integer, String> out =
-                new java.util.LinkedHashMap<>();
-        Profiles.Result r = Profiles.delete(loadProfiles(ctx),
-                profileId, assign, out);
-        if (r.ok) {
-            for (Account a : accounts) {
-                a.profileId = out.getOrDefault(a.slot,
-                        Profiles.DEFAULT_ID);
-            }
-            saveAccounts(ctx, accounts);
-            saveProfiles(ctx, r.profiles);
+        List<Profiles.Profile> profiles = loadProfiles(ctx);
+        int changed = 0;
+        for (Account a : accounts) {
+            boolean flat = a.sandboxOverride
+                    && Profiles.DEFAULT_ID.equals(a.profileId);
+            if (flat) continue;
+            Sandbox.Config eff = Profiles.effective(
+                    a.sandboxOverride, a.sandboxConfig(),
+                    Profiles.byId(profiles, a.profileId));
+            a.sandboxUaPreset = eff.uaPreset;
+            a.desktopSite = eff.desktopSite;
+            a.proxyEnabled = eff.proxyEnabled;
+            a.proxyType = eff.proxyType;
+            a.proxyHost = eff.proxyHost;
+            a.proxyPort = eff.proxyPort;
+            a.proxyUser = eff.proxyUser;
+            a.proxyPassword = eff.proxyPassword;
+            a.proxyPasswordEnc = "";
+            a.blockThirdPartyCookies = eff.blockThirdPartyCookies;
+            a.doNotTrack = eff.doNotTrack;
+            a.sandboxTimezone = eff.timezoneId;
+            a.adBlock = eff.adBlock;
+            a.adBlockAllowlist = eff.adBlockAllowlist;
+            a.adBlockUpdateUrl = eff.adBlockUpdateUrl;
+            a.darkPages = false;
+            a.noImages = false;
+            a.unlockCopy = false;
+            a.profileId = Profiles.DEFAULT_ID;
+            a.sandboxOverride = true;
+            changed++;
         }
-        return r;
+        if (changed > 0) saveAccounts(ctx, accounts);
+        return changed;
     }
 
     // ---------- settings ----------
@@ -879,6 +916,10 @@ public final class Store {
         // requests for this slot (flushed in batches, see
         // addBlocked). Persisted so settings can show the count.
         public long blockedCount = 0;
+        // 1.9.16 unread conversations (distinct chats with new
+        // messages); -1 unknown, 0 none. Red badge count.
+        public int unreadChats = -1;
+        public long unreadAt = 0;
         // 1.9.14 tabs within this account (persisted list +
         // active; restore lazy, only active loads immediately).
         public List<TabState.Tab> tabs = new ArrayList<>();
@@ -894,6 +935,7 @@ public final class Store {
         c.tokenAdditionalUnlimited = s.tokenAdditionalUnlimited;
         c.tokenAdditionalLeft = s.tokenAdditionalLeft;
         c.blockedCount = s.blockedCount;
+        c.unreadChats = s.unreadChats; c.unreadAt = s.unreadAt;
         for (TabState.Tab t : s.tabs) c.tabs.add(t.copy());
         c.activeTabId = s.activeTabId;
         return c;
@@ -915,6 +957,8 @@ public final class Store {
                             : s.tokenAdditionalLeft);
             o.put("tokenAt", s.tokenAt);
             o.put("blockedCount", s.blockedCount);
+            o.put("unreadChats", s.unreadChats);
+            o.put("unreadAt", s.unreadAt);
             JSONArray tabArr = new JSONArray();
             for (TabState.Tab t : s.tabs) {
                 if (t.incognito) continue; // never persisted
@@ -956,6 +1000,8 @@ public final class Store {
             s.tokenAdditionalLeft = o.optString("tokenAdditionalLeft", "");
             s.tokenAt = o.optLong("tokenAt", 0);
             s.blockedCount = Math.max(0, o.optLong("blockedCount", 0));
+            s.unreadChats = o.optInt("unreadChats", -1);
+            s.unreadAt = o.optLong("unreadAt", 0);
             JSONArray tabArr = o.optJSONArray("tabs");
             if (tabArr != null) {
                 for (int i = 0; i < tabArr.length(); i++) {
@@ -1066,6 +1112,16 @@ public final class Store {
         } catch (Exception ignored) {}
     }
 
+    /** Save unread-conversation count. Unknown (-1) never
+     *  erases the last known count; a real 0 clears the badge. */
+    public static void saveUnreadChats(Context ctx, int slot, int count) {
+        if (count < 0) return;
+        State next = copyState(loadState(ctx, slot));
+        next.unreadChats = count;
+        next.unreadAt = System.currentTimeMillis();
+        writeState(ctx, slot, next);
+    }
+
     /** Add to the cumulative blocked-request count. Callers batch
      *  (shouldInterceptRequest runs on a background thread and must
      *  not hit disk per request). Synchronized: the account process
@@ -1096,6 +1152,7 @@ public final class Store {
                     + (st.tokenPercent + 2) * 131L
                     + (st.tokenAdditionalPercent + 2) * 137L
                     + (st.tokenAdditionalUnlimited ? 139 : 0)
+                    + (st.unreadChats + 2) * 149L
                     + st.tokenAt / 1000L;
             h = (h ^ v) * 1099511628211L;
         }
@@ -1305,35 +1362,5 @@ public final class Store {
         } catch (Exception e) {
             return false;
         }
-    }
-
-    /** Channel batch dedupe registry (downloaded video ids). */
-    public static java.util.Set<String> downloadedMediaIds(Context ctx) {
-        try {
-            File f = file(ctx, "media-downloaded.txt");
-            if (!f.isFile()) return new java.util.LinkedHashSet<>();
-            return MediaSniff.parseRegistry(new String(
-                    java.nio.file.Files.readAllBytes(f.toPath()),
-                    java.nio.charset.StandardCharsets.UTF_8));
-        } catch (Exception e) {
-            return new java.util.LinkedHashSet<>();
-        }
-    }
-
-    public static void markMediaDownloaded(Context ctx, String id) {
-        if (id == null || id.isEmpty()) return;
-        java.util.Set<String> ids = downloadedMediaIds(ctx);
-        if (!ids.add(id)) return;
-        // Cap registry so it never grows unbounded.
-        while (ids.size() > 20000) {
-            java.util.Iterator<String> it = ids.iterator();
-            it.next(); it.remove();
-        }
-        try {
-            java.nio.file.Files.write(
-                    file(ctx, "media-downloaded.txt").toPath(),
-                    MediaSniff.encodeRegistry(ids).getBytes(
-                            java.nio.charset.StandardCharsets.UTF_8));
-        } catch (Exception ignored) {}
     }
 }

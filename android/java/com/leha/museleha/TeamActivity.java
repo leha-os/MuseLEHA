@@ -260,7 +260,7 @@ public class TeamActivity extends Activity {
     }
 
     private void toast(String text) {
-        Toast.makeText(this, text, Toast.LENGTH_LONG).show();
+        Ui.toast(this, text, Toast.LENGTH_LONG).show();
     }
 
     // ---------- list screen ----------

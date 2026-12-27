@@ -26,16 +26,16 @@ const profiles = require('../app/profiles');
 const sandbox = require('../app/sandbox');
 const backup = require('../app/backup');
 
-test('version 1.9.15 in desktop package.jsons and locks', () => {
+test('version 1.9.16 in desktop package.jsons and locks', () => {
   for (const rel of ['package.json', 'app/package.json']) {
-    assert.strictEqual(JSON.parse(read(rel)).version, '1.9.15');
+    assert.strictEqual(JSON.parse(read(rel)).version, '1.9.16');
   }
   for (const rel of ['package-lock.json', 'app/package-lock.json']) {
     const lock = JSON.parse(read(rel));
-    assert.strictEqual(lock.version, '1.9.15');
-    assert.strictEqual(lock.packages[''].version, '1.9.15');
+    assert.strictEqual(lock.version, '1.9.16');
+    assert.strictEqual(lock.packages[''].version, '1.9.16');
   }
-  assert.ok(read('app/renderer.js').includes('<b>1.9.15</b>'));
+  assert.ok(read('app/renderer.js').includes('<b>1.9.16</b>'));
 });
 
 test('menu: monochrome, one accent, wrap no ellipsis', () => {
@@ -386,7 +386,7 @@ test('media queue: transitions, parallel, pause/cancel/retry',
     assert.strictEqual(q.snapshot()
       .find((it) => it.id === a.id).state, 'cancelled');
     release();
-    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* Windows temp cleanup */ }
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 
 test('media download: Range resume against local server',
@@ -425,7 +425,7 @@ test('media download: Range resume against local server',
         dest: path.join(dir, 'y.mp4') }), /ghi nhận/);
     } finally {
       server.close();
-      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* Windows temp cleanup */ }
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
@@ -470,7 +470,7 @@ test('backup: encrypted round-trip incl partitions, wrong pass',
       assert.ok(main.includes("walk(partitionsDir, 'Partitions')"));
       assert.ok(!main.includes('fs.copyFileSync(tmpZip, filePath)'));
     } finally {
-      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* Windows temp cleanup */ }
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 

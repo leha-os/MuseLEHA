@@ -26,6 +26,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
+import android.widget.Toast;
 import android.widget.TextView;
 
 import java.util.List;
@@ -38,13 +39,14 @@ import java.util.function.Consumer;
  * compact like the Menu sheet, not Menu enlarged to them):
  * page margin 12dp, header 48dp, page title 16sp, section 10.5sp,
  * setting row min 44dp, icon box 30dp, row text 13.5sp,
- * secondary 11.5sp, input/primary button 44dp, field label 12sp,
+ * secondary 10sp Light muted, input/primary button 44dp, field label 12sp,
  * radio/touch min 44dp, card radius 16dp, button/input radius 12dp,
  * 4dp spacing unit. Light bg #F5F6FA / dark bg #0F1117 (existing palette,
  * see colour methods below). Every action is a vector icon + Vietnamese
- * label. Font: Inter Regular/SemiBold/Bold (bundled unmodified, SIL OFL
- * 1.1, full Vietnamese diacritics) with system fallback if loading fails;
- * Plus Jakarta Sans resources stay bundled for existing callers.
+ * label. Font (1.9.16): Inter Regular/Medium/SemiBold/Bold,
+ * bundled subset Latin+Vietnamese (SIL OFL 1.1, see
+ * android/FONT-LICENSE.txt + FONT-PROVENANCE.md), full Vietnamese
+ * diacritics, with system fallback only if loading fails.
  */
 public final class Ui {
     private Ui() {}
@@ -63,7 +65,7 @@ public final class Ui {
     public static final int ICON_BOX_DP = 30;
     public static final int ICON_GLYPH_DP = 17;
     public static final float ROW_TEXT_SP = 13.5f;
-    public static final float SECONDARY_SP = 11.5f;
+    public static final float SECONDARY_SP = 10f;
     public static final int INPUT_HEIGHT_DP = 44;
     public static final int PRIMARY_BUTTON_HEIGHT_DP = 44;
     public static final float FIELD_LABEL_SP = 12f;
@@ -75,19 +77,21 @@ public final class Ui {
     public static final int RADIUS_INPUT = 12;
     public static final int RADIUS_ICON = 10;
     public static final int RADIUS_PILL = 999;
-    // Base palette anchors (theme variants resolve in the methods below).
-    public static final int BG_LIGHT = 0xFFF5F6FA;
-    public static final int BG_DARK = 0xFF0F1117;
+    // Brand palette 1.9.16 (docs/brand/board-1): Navy #0A1A54,
+    // Blue #0047D6 accent, Cyan #00B2EB sparing, Ink #101626,
+    // bg #F6F7FA. Mono/warm/midnight user themes unchanged.
+    public static final int BG_LIGHT = 0xFFF6F7FA;
+    public static final int BG_DARK = 0xFF0D111C;
     public static final int SURFACE_LIGHT = 0xFFFFFFFF;
-    public static final int SURFACE_DARK = 0xFF171B24;
-    public static final int ACCENT_LIGHT = 0xFF0E7C86;
-    public static final int ACCENT_DARK = 0xFF2BB3BE;
-    public static final int TEXT_LIGHT = 0xFF141A24;
-    public static final int TEXT_DARK = 0xFFF2F5FA;
-    public static final int MUTED_LIGHT = 0xFF66707E;
-    public static final int MUTED_DARK = 0xFF9AA7B8;
-    public static final int DIVIDER_LIGHT = 0xFFE8EAF1;
-    public static final int DIVIDER_DARK = 0xFF262D3B;
+    public static final int SURFACE_DARK = 0xFF181E2E;
+    public static final int ACCENT_LIGHT = 0xFF0047D6;
+    public static final int ACCENT_DARK = 0xFF5B9BFF;
+    public static final int TEXT_LIGHT = 0xFF101626;
+    public static final int TEXT_DARK = 0xFFF0F4FA;
+    public static final int MUTED_LIGHT = 0xFF6B7488;
+    public static final int MUTED_DARK = 0xFFA3ADC0;
+    public static final int DIVIDER_LIGHT = 0xFFE4E8F0;
+    public static final int DIVIDER_DARK = 0xFF2A3246;
 
     public static int dp(Context ctx, float v) {
         return Math.round(v * ctx.getResources().getDisplayMetrics().density);
@@ -158,54 +162,62 @@ public final class Ui {
         if (is(ctx, "mono")) return 0xFF111111;
         if (is(ctx, "warm")) return 0xFFB3541E;
         if (is(ctx, "midnight")) return 0xFF7C9CFF;
-        return night(ctx) ? 0xFF2BB3BE : 0xFF0E7C86;
+        return night(ctx) ? 0xFF5B9BFF : 0xFF0047D6;
     }
+    /** Selected account/tab: SOLID brand Blue cell, white text
+     *  (Ha 27/12: pale selected bg was unreadable). Same in
+     *  light/dark; white on #0047D6 = 7.31:1. */
+    public static int selectedBg() { return 0xFF0047D6; }
     public static int accentSoft(Context ctx) {
         if (is(ctx, "mono")) return 0xFFE8E8E8;
         if (is(ctx, "warm")) return 0xFFF7E3D3;
         if (is(ctx, "midnight")) return 0xFF1B2748;
-        return night(ctx) ? 0xFF15323A : 0xFFE1F2F3;
+        return night(ctx) ? 0xFF1A2650 : 0xFFE8F0FF;
     }
     public static int bg(Context ctx) {
         if (is(ctx, "mono")) return 0xFFF4F4F4;
         if (is(ctx, "warm")) return 0xFFFAF3EA;
         if (is(ctx, "midnight")) return 0xFF070B18;
-        return night(ctx) ? 0xFF0F1117 : 0xFFF5F6FA;
+        return night(ctx) ? 0xFF0D111C : 0xFFF6F7FA;
     }
     public static int surface(Context ctx) {
         if (is(ctx, "mono")) return 0xFFFFFFFF;
         if (is(ctx, "warm")) return 0xFFFFFBF5;
         if (is(ctx, "midnight")) return 0xFF0E1528;
-        return night(ctx) ? 0xFF171B24 : 0xFFFFFFFF;
+        return night(ctx) ? 0xFF181E2E : 0xFFFFFFFF;
     }
     public static int surfaceMuted(Context ctx) {
         if (is(ctx, "mono")) return 0xFFEDEDED;
         if (is(ctx, "warm")) return 0xFFF3E7D8;
         if (is(ctx, "midnight")) return 0xFF16203C;
-        return night(ctx) ? 0xFF202633 : 0xFFECEEF4;
+        return night(ctx) ? 0xFF1F2739 : 0xFFEEF0F5;
     }
     public static int dividerColor(Context ctx) {
         if (is(ctx, "mono")) return 0xFFDDDDDD;
         if (is(ctx, "warm")) return 0xFFEBDCC8;
         if (is(ctx, "midnight")) return 0xFF22315C;
-        return night(ctx) ? 0xFF262D3B : 0xFFE8EAF1;
+        return night(ctx) ? 0xFF2A3246 : 0xFFE4E8F0;
     }
     public static int text(Context ctx) {
         if (is(ctx, "mono")) return 0xFF111111;
         if (is(ctx, "warm")) return 0xFF2B1D12;
         if (is(ctx, "midnight")) return 0xFFEAF0FF;
-        return night(ctx) ? 0xFFF2F5FA : 0xFF141A24;
+        return night(ctx) ? 0xFFF0F4FA : 0xFF101626;
     }
     public static int muted(Context ctx) {
         if (is(ctx, "mono")) return 0xFF666666;
         if (is(ctx, "warm")) return 0xFF8A6F57;
         if (is(ctx, "midnight")) return 0xFF93A7D4;
-        return night(ctx) ? 0xFF9AA7B8 : 0xFF66707E;
+        return night(ctx) ? MUTED_DARK : MUTED_LIGHT;
     }
     public static int danger(Context ctx) { return night(ctx) ? 0xFFFF8A80 : 0xFFC62828; }
     public static int success(Context ctx) { return night(ctx) ? 0xFF69D58C : 0xFF1E8E4F; }
     public static int warning(Context ctx) { return night(ctx) ? 0xFFFFC46B : 0xFFB26A00; }
-    public static int onAccent(Context ctx) { return Color.WHITE; }
+    /** Text on filled accent: white on light accent, near-black
+     *  on the brighter dark-theme accent (contrast >= 6:1). */
+    public static int onAccent(Context ctx) {
+        return night(ctx) ? 0xFF0D111C : Color.WHITE;
+    }
 
     // Back-compat names used across the app.
     public static int textColor(Context ctx) { return text(ctx); }
@@ -247,6 +259,8 @@ public final class Ui {
 
     // ---------- font ----------
     private static Typeface fontRegular;
+    private static Typeface fontLight;
+    private static Typeface fontMedium;
     private static Typeface fontSemibold;
     private static Typeface fontBold;
     private static boolean fontTried;
@@ -255,17 +269,26 @@ public final class Ui {
         if (fontTried) return;
         fontTried = true;
         try {
-            fontRegular = ctx.getResources().getFont(R.font.inter_regular);
-            fontSemibold = ctx.getResources().getFont(R.font.inter_semibold);
-            fontBold = ctx.getResources().getFont(R.font.inter_bold);
+            fontRegular = ctx.getResources()
+                    .getFont(R.font.inter_regular);
+            fontLight = ctx.getResources()
+                    .getFont(R.font.inter_light);
+            fontMedium = ctx.getResources()
+                    .getFont(R.font.inter_medium);
+            fontSemibold = ctx.getResources()
+                    .getFont(R.font.inter_semibold);
+            fontBold = ctx.getResources()
+                    .getFont(R.font.inter_bold);
         } catch (Exception ignored) {
+            fontLight = null;
             fontRegular = null;
+            fontMedium = null;
             fontSemibold = null;
             fontBold = null;
         }
     }
 
-    /** Inter Regular (false) / SemiBold (true: headings, row titles). */
+    /** Inter Regular (false) / SemiBold (true: headings). */
     public static Typeface font(Context ctx, boolean semibold) {
         loadFonts(ctx);
         Typeface f = semibold ? fontSemibold : fontRegular;
@@ -273,7 +296,77 @@ public final class Ui {
         return semibold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT;
     }
 
-    /** Inter Bold: Muse account names, token badge, key numbers. */
+    /** Inter Light: LEHA wordmark only. */
+    public static Typeface fontLight(Context ctx) {
+        loadFonts(ctx);
+        return fontLight != null ? fontLight : font(ctx, false);
+    }
+
+    /** Inter Medium: row titles, values. */
+    public static Typeface fontMedium(Context ctx) {
+        loadFonts(ctx);
+        return fontMedium != null ? fontMedium
+                : font(ctx, true);
+    }
+
+    /**
+     * Toast in Inter (Ha 27/12: font everywhere, no
+     * system-font leftovers). Same signature as Toast.makeText
+     * so call sites keep .show(). Custom view pill; falls back
+     * to the system toast if the platform rejects it.
+     */
+    public static Toast toast(Context ctx, CharSequence text, int duration) {
+        try {
+            TextView tv = new TextView(ctx);
+            tv.setText(text);
+            tv.setTypeface(font(ctx, false));
+            tv.setTextSize(ROW_TEXT_SP);
+            tv.setTextColor(Color.WHITE);
+            tv.setGravity(Gravity.CENTER);
+            tv.setPadding(dp(ctx, 16), dp(ctx, 10), dp(ctx, 16), dp(ctx, 10));
+            tv.setBackground(rounded(0xE6101626, dp(ctx, RADIUS_PILL)));
+            tv.setMaxWidth(ctx.getResources().getDisplayMetrics().widthPixels
+                    - dp(ctx, 48));
+            Toast t = new Toast(ctx);
+            t.setView(tv);
+            t.setDuration(duration);
+            t.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL,
+                    0, dp(ctx, 72));
+            return t;
+        } catch (Exception e) {
+            return Toast.makeText(ctx, text, duration);
+        }
+    }
+
+    /**
+     * Force Inter on every text-bearing view in a tree
+     * (dialog/sheet content built outside Ui helpers included).
+     * Bold views keep a bold weight; everything else Regular,
+     * except views already carrying a bundled font.
+     */
+    public static void applyFont(Context ctx, View root) {
+        if (root == null) return;
+        if (root instanceof TextView) {
+            TextView tv = (TextView) root;
+            Typeface cur = tv.getTypeface();
+            boolean bold = cur != null
+                    && (cur.getStyle() & Typeface.BOLD) != 0;
+            boolean bundled = cur == fontRegular || cur == fontLight
+                    || cur == fontMedium || cur == fontSemibold
+                    || cur == fontBold;
+            if (!bundled) {
+                tv.setTypeface(bold ? font(ctx, true) : font(ctx, false));
+            }
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) root;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                applyFont(ctx, g.getChildAt(i));
+            }
+        }
+    }
+
+    /** Inter Bold: account names, token badge, numbers. */
     public static Typeface fontBold(Context ctx) {
         loadFonts(ctx);
         return fontBold != null ? fontBold : Typeface.DEFAULT_BOLD;
@@ -340,7 +433,7 @@ public final class Ui {
         return icon(ctx, resId, tint, ICON_GLYPH_DP);
     }
 
-    /** Final MuseLEHA logo (option 5, font 5) (own colours, never tinted).
+    /** Original MuseLEHA logo (script-M, original colours, never tinted).
      *  FIT_CENTER (contain, never crop/cover) + ~14% inset padding on
      *  every side so the mark is never clipped by its container/ring. */
     public static ImageView logo(Context ctx, int sizeDp) {
@@ -356,12 +449,48 @@ public final class Ui {
         return iv;
     }
 
+    /** Horizontal brand lockup (board 2): original script-M mark
+     *  + Muse (navy/white) LEHA (blue/cyan), ~40dp tall. */
+    public static LinearLayout brandHeader(Context ctx) {
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(ctx, PAGE_MARGIN_DP), dp(ctx, 2),
+                dp(ctx, PAGE_MARGIN_DP), dp(ctx, 6));
+        ImageView mark = new ImageView(ctx);
+        mark.setImageResource(R.drawable.logo_foreground);
+        mark.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        mark.setContentDescription("MuseLEHA");
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(
+                dp(ctx, 52), dp(ctx, 36));
+        mlp.setMargins(0, 0, dp(ctx, 8), 0);
+        row.addView(mark, mlp);
+        TextView muse = label(ctx, "Muse", 20f,
+                night(ctx) ? 0xFFFFFFFF : 0xFF0A1A54, false);
+        muse.setTypeface(fontBold(ctx));
+        // Board v4: LEHA ~half size, baseline aligned with Muse.
+        TextView leha = label(ctx, "LEHA", 10f,
+                night(ctx) ? 0xFF00B2EB : 0xFF0047D6, false);
+        leha.setTypeface(fontLight(ctx));
+        row.addView(muse);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        llp.gravity = Gravity.BOTTOM;
+        llp.setMargins(dp(ctx, 1), 0, 0, dp(ctx, 1));
+        row.addView(leha, llp);
+        return row;
+    }
+
     public static TextView label(Context ctx, String text, float sp, int color, boolean bold) {
         TextView tv = new TextView(ctx);
         tv.setText(text);
         tv.setTextSize(sp);
         tv.setTextColor(color);
         tv.setTypeface(font(ctx, bold));
+        // Tabular figures where the font supports them (Be
+        // Vietnam Pro has no tnum; harmless no-op then).
+        tv.setFontFeatureSettings("tnum");
         tv.setEllipsize(TextUtils.TruncateAt.END);
         tv.setIncludeFontPadding(true);
         return tv;
@@ -489,6 +618,27 @@ public final class Ui {
         d.setColor(color);
         d.setStroke(dp(ctx, 1), surface(ctx));
         return d;
+    }
+
+    /** Red unread-conversation badge (Ha 27/12): count of
+     *  chats with new messages, white Semibold on #E5484D,
+     *  thin white ring. Null when count <= 0 (hidden). */
+    public static TextView unreadBadge(Context ctx, int count) {
+        if (!UnreadChats.visible(count)) return null;
+        TextView tv = new TextView(ctx);
+        tv.setText(UnreadChats.label(count));
+        tv.setTextSize(9f);
+        tv.setTypeface(font(ctx, true));
+        tv.setTextColor(Color.WHITE);
+        tv.setGravity(Gravity.CENTER);
+        tv.setMinWidth(dp(ctx, 18));
+        tv.setMinHeight(dp(ctx, 18));
+        tv.setPadding(dp(ctx, 4), 0, dp(ctx, 4), 0);
+        GradientDrawable bg = rounded(UnreadChats.RED, dp(ctx, 999));
+        bg.setStroke(Math.max(1, dp(ctx, 1)), Color.WHITE);
+        tv.setBackground(bg);
+        tv.setContentDescription(count + " cuộc trò chuyện chưa đọc");
+        return tv;
     }
 
     /** Circular progress ring drawable (option 2 around avatar). */
@@ -642,9 +792,12 @@ public final class Ui {
     public static LinearLayout card(Context ctx) {
         LinearLayout box = new LinearLayout(ctx);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackground(rounded(surface(ctx), dp(ctx, RADIUS_CARD)));
+        GradientDrawable cardBg = rounded(surface(ctx),
+                dp(ctx, RADIUS_CARD));
+        cardBg.setStroke(Math.max(1, dp(ctx, 1)), dividerColor(ctx));
+        box.setBackground(cardBg);
         box.setClipToOutline(true);
-        box.setElevation(dp(ctx, Perf.elevationDp(Store.smoothMode(ctx), 2)));
+        box.setElevation(dp(ctx, Perf.elevationDp(Store.smoothMode(ctx), 1)));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.setMargins(dp(ctx, PAGE_MARGIN_DP), 0, dp(ctx, PAGE_MARGIN_DP), 0);
@@ -751,6 +904,7 @@ public final class Ui {
         texts.setOrientation(LinearLayout.VERTICAL);
         TextView t = label(ctx, title, ROW_TEXT_SP,
                 danger ? danger(ctx) : text(ctx), true);
+        t.setTypeface(fontMedium(ctx));
         // Titles wrap (max 2 lines), never ellipsize into unreadable
         // text in half-width menu cells (1.9.10 fix).
         t.setSingleLine(false);
@@ -769,7 +923,32 @@ public final class Ui {
         }
         row.addView(texts, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        if (trailing != null) row.addView(trailing);
+        if (trailing != null) {
+            boolean manyActions = trailing instanceof ViewGroup
+                    && ((ViewGroup) trailing).getChildCount() > 2;
+            if (!manyActions) {
+                row.addView(trailing);
+                return row;
+            }
+            // 3+ trailing actions must never squeeze the text
+            // column (the broken profile-screen layout): text
+            // gets the full first line, actions their own line
+            // below, right-aligned, each >=44dp touch.
+            LinearLayout column = new LinearLayout(ctx);
+            column.setOrientation(LinearLayout.VERTICAL);
+            column.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            column.addView(row);
+            LinearLayout actions = new LinearLayout(ctx);
+            actions.setOrientation(LinearLayout.HORIZONTAL);
+            actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            actions.setPadding(dp(ctx, PAGE_MARGIN_DP), 0,
+                    dp(ctx, SPACING_DP), dp(ctx, SPACING_DP));
+            actions.addView(trailing);
+            column.addView(actions);
+            return column;
+        }
         return row;
     }
 
@@ -820,6 +999,7 @@ public final class Ui {
     public static Switch toggle(Context ctx, boolean checked,
                                 Consumer<Boolean> onChange) {
         Switch sw = new Switch(ctx);
+        sw.setTypeface(font(ctx, false));
         sw.setChecked(checked);
         sw.setMinimumHeight(dp(ctx, TOUCH_MIN_DP));
         sw.setMinimumWidth(dp(ctx, 48));
@@ -1050,6 +1230,7 @@ public final class Ui {
             root.addView(actionBox);
         }
 
+        applyFont(ctx, root);
         dialog.show();
         Window w = dialog.getWindow();
         if (w != null) {

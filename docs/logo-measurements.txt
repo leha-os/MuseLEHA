@@ -1,6 +1,6 @@
-MuseLEHA logo 1.9.15 measurements (PIL, tools/make-logo.py)
-Mark: smaller M + bold LeHa wordmark, safe padding.
-48px bbox=(10, 8, 38, 40) pad L20.8% R20.8% T16.7% B16.7% contentW=58.3%
-72px bbox=(15, 11, 56, 59) pad L20.8% R22.2% T15.3% B18.1% contentW=56.9%
-96px bbox=(20, 15, 75, 79) pad L20.8% R21.9% T15.6% B17.7% contentW=57.3%
-192px bbox=(41, 31, 150, 158) pad L21.4% R21.9% T16.1% B17.7% contentW=56.8%
+MuseLEHA logo 1.9.16 (tools/make-logo.py)
+Original script-M (1.9.10), Navy #0A1A54 Blue #0047D6 Cyan #00B2EB.
+48px bbox=(7, 13, 41, 35) contentW=70.8%
+72px bbox=(10, 19, 61, 53) contentW=70.8%
+96px bbox=(13, 25, 82, 70) contentW=71.9%
+192px bbox=(27, 51, 165, 141) contentW=71.9%

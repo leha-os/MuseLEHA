@@ -20,10 +20,10 @@ DELIVERY_DIR="$ROOT_DIR/delivery"
 
 export JAVA_HOME="${JAVA_HOME:-$HOME/jdk}"
 export PATH="$JAVA_HOME/bin:$PATH"
-ANDROID_SDK="${ANDROID_SDK:-${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Android/Sdk}}}"
+ANDROID_SDK="${ANDROID_SDK:-$HOME/Android/Sdk}"
 BT="$ANDROID_SDK/build-tools/35.0.0"
 PLATFORM="$ANDROID_SDK/platforms/android-34/android.jar"
-VERSION_NAME="1.9.15"
+VERSION_NAME="1.9.16"
 APK_OUT="$DELIVERY_DIR/MuseLEHA-$VERSION_NAME.apk"
 
 mkdir -p "$SIGNING_DIR" "$BUILD_DIR" "$DELIVERY_DIR"
@@ -36,14 +36,6 @@ echo "9aab326d9492800991854360ac248f493ce7f7c3183519309b78ace9e240f6f6  $ANNOTAT
 echo "Vendored jars OK: androidx.webkit 1.12.1 + annotation-jvm 1.8.1"
 
 # --- signing credentials (private, generated once, never printed) ---
-if [ -n "${KEYSTORE_PATH:-}" ] && [ -f "$KEYSTORE_PATH" ]; then
-  umask 077
-  mkdir -p "$SIGNING_DIR"
-  cp "$KEYSTORE_PATH" "$SIGNING_DIR/museleha.keystore"
-  printf 'alias=%s\nstorePassword=%s\nkeyPassword=%s\n' "${KEY_ALIAS:-museleha}" "$KEYSTORE_PASSWORD" "$KEY_PASSWORD" > "$SIGNING_DIR/credentials.properties"
-  chmod 600 "$SIGNING_DIR/credentials.properties" "$SIGNING_DIR/museleha.keystore"
-  echo "Using configured CI keystore for release signing."
-fi
 CRED_FILE="$SIGNING_DIR/credentials.properties"
 KEYSTORE="$SIGNING_DIR/museleha.keystore"
 if [ ! -f "$CRED_FILE" ]; then
@@ -124,5 +116,3 @@ echo "[6/6] apksigner sign + verify"
 echo "Built: $APK_OUT"
 ls -l "$APK_OUT"
 sha256sum "$APK_OUT"
-mkdir -p "$ROOT_DIR/dist"
-cp "$APK_OUT" "$ROOT_DIR/dist/"

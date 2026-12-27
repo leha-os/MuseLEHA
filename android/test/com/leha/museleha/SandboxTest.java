@@ -150,26 +150,6 @@ public final class SandboxTest {
                 "example.com".equals(
                         Sandbox.hostOf("https://u:p@example.com:8443/a")));
 
-        // Page tools
-        check("translate url",
-                Sandbox.translateUrl("https://example.com/a b")
-                        .startsWith("https://translate.google.com/translate")
-                        && Sandbox.translateUrl("https://example.com/a b")
-                                .contains("tl=vi"));
-        check("translate rejects non-http",
-                Sandbox.translateUrl("about:blank") == null);
-        check("reader uses textContent",
-                Sandbox.readerScript().contains("textContent"));
-        check("dark on/off",
-                Sandbox.darkPagesScript(true).contains("invert(1)")
-                        && Sandbox.darkPagesScript(false)
-                                .contains("remove"));
-        check("unlock copy flag",
-                Sandbox.unlockCopyScript(true)
-                        .contains("__muselehaUnlock=true")
-                        && Sandbox.unlockCopyScript(false)
-                                .contains("__muselehaUnlock=false"));
-
         // Config defaults preserve old behaviour; key changes
         Sandbox.Config fresh = new Sandbox.Config();
         check("defaults off",

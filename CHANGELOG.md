@@ -6,6 +6,79 @@ versioning for the Android app (`android/version.properties`).
 
 <!-- CHANGELOG:INSERT -->
 
+## [1.9.16] - 2026-12-27
+
+Android (versionCode 43, cài đè) + Desktop giữ nguyên tính năng,
+chung số phiên bản. Bản này chỉ bỏ/gọn trên điện thoại (Android)
+theo yêu cầu của chị Ha 27/12; Desktop không đổi hành vi.
+YouTube downloader: vẫn chỉ ghi nhận, CHƯA làm.
+
+- Bỏ trên điện thoại: thanh thẻ (thẻ mới/đóng thẻ/nhóm thẻ/ghim
+  thẻ), mỗi tài khoản một trang; dữ liệu thẻ cũ chuyển an toàn
+  sang trang đang mở.
+- Bỏ trên điện thoại: mục Công cụ trang — Đọc gọn, In/lưu PDF,
+  Dịch trang, Trang tối, Tắt ảnh, Mở khoá sao chép, Chỉnh sửa
+  trang, Tải media (kể cả quét media nền), Thẻ ẩn danh mới.
+  Tải file một chạm im lặng vẫn giữ nguyên.
+- Bỏ trên điện thoại: nhóm Hồ sơ (màn Hồ sơ, Mặc định, Tạo/Đổi
+  tên/Xoá hồ sơ, Tài khoản theo hồ sơ, header nhóm trên thanh
+  tài khoản). Tài khoản hiện phẳng; cấu hình sandbox hiệu lực
+  của từng tài khoản (kể cả phần đang thừa hưởng) được chốt
+  thành cấu hình riêng, không đổi hành vi, không mất đăng nhập.
+- Giữ trên điện thoại, chuyển vào Cài đặt chung > Bảo mật:
+  Khoá app bằng PIN (giữ nguyên PIN đã đặt, sinh trắc học,
+  khoá thử lại) và WireGuard (giữ cấu hình đã lưu, vẫn ghi
+  trung thực "Chưa kết nối", không giả lập tunnel).
+- Font giao diện điện thoại đổi sang Inter
+  300/400/500/600/700 (OFL, subset Latin + tiếng Việt, gỡ
+  Be Vietnam Pro khỏi gói), thống nhất mọi màn, dialog, toast,
+  thông báo tải, strip/badge, khoá PIN. Chữ phụ nhỏ hơn và
+  nhạt hơn (10sp Inter Light, muted nhạt, tương phản sáng
+  4.6 / tối 7.4), tiêu đề hàng Medium/SemiBold. Wordmark:
+  Muse Inter Bold, LEHA Inter Light mỏng nhỏ xích xuống,
+  mark M màu gốc không đổi.
+- Vuốt ngang tin nhắn = trả lời ngay như app nhắn tin: tin
+  trượt theo ngón kèm icon trả lời, qua ngưỡng thả tay thì
+  trích dẫn tin đó vào ô soạn (nút trả lời gốc của trang nếu
+  có), con trỏ sẵn sau trích dẫn, không tự gửi. Bỏ handler
+  cũ chèn thô ký tự ">" dưới ô soạn. Cuộn dọc/link/nút/chọn
+  chữ không bị chặn.
+- Khôi phục lối vào "Kết nối chung" trong Menu (nhóm Hệ
+  thống) và Cài đặt chung: đăng nhập một chỗ mỗi dịch vụ,
+  cấp quyền cho các Muse dùng chung; khai báo VaultActivity
+  trong manifest (process :vault riêng), dữ liệu vault cũ
+  giữ nguyên.
+- Trình bày lại logic, gọn một trang: Menu vừa một trang không
+  cuộn ở khổ điện thoại phổ biến; một hệ mật độ/chữ/màu/icon/
+  card duy nhất; hàng nhiều nút không còn bóp cột chữ; chữ
+  không cắt cụt.
+- Bỏ thêm trên điện thoại (27/12): Nhật ký hiệu năng, Cửa sổ
+  nổi/tự nổi (kèm khai báo manifest), Tóm tắt thông báo, Tìm
+  tài khoản, Gửi/Nhận trang cho Muse khác. Thông báo tải một
+  chạm ở thanh trạng thái giữ nguyên.
+- Badge đỏ số cuộc trò chuyện chưa đọc trên avatar (strip +
+  Quản lý tài khoản + Desktop rail): 1 cuộc có tin mới = 1,
+  2 cuộc = 2, 0 ẩn, trên 99 hiện 99+. Đọc nhẹ cùng nhịp token,
+  ngủ đông không chạy nền (giữ số cuối), không đếm được thì
+  không hiện số sai.
+- Số token trên strip thu nhỏ thành một pill gộp
+  "bổ sung·tuần" (vd 82%·64%), không khuất kể cả kèm badge đỏ
+  99+ và tên dài; một số hiện một số.
+- Menu sắp lại theo luồng: Thường dùng / Tài khoản / Trang
+  hiện tại / Hệ thống, bỏ trùng Giao diện tối, Chế độ mượt,
+  Đóng tất cả (về Vùng nguy hiểm trong Cài đặt chung), Sao lưu
+  & khôi phục gộp một mục. Mọi màn trong rà logic, nguy hiểm
+  cuối + đỏ.
+- Font Inter áp toàn bộ giao diện điện thoại kể cả
+  toast, dialog, thông báo tải xuống (layout riêng), strip/
+  badge, màn khoá PIN.
+- Nguyên bộ nhận diện gốc: trả logo chữ M viết tay màu gốc
+  (Navy #0A1A54 / Blue #0047D6 / Cyan #00B2EB, nguyên chân chữ)
+  cho icon app, logo trong app, header Menu và Desktop; màu
+  giao diện theo palette gốc (accent Blue, Cyan tiết chế, nền
+  #F6F7FA, chữ Ink #101626), sáng/tối như board mẫu trong
+  docs/brand. Bỏ logo hình học "LeHa" đậm của 1.9.15.
+
 ## [1.9.15] - 2026-12-27
 
 Android (versionCode 42, install-over) + Desktop, shared version.

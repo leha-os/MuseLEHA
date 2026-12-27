@@ -56,6 +56,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // 1.9.16 flat accounts: pin effective sandbox per
+        // account before anything reads it (idempotent).
+        Store.migrateFlatAccounts(this);
         Ui.applyWindowChrome(this);
         Notify.ensureChannels(this);
         if (Build.VERSION.SDK_INT >= 33
@@ -242,12 +245,15 @@ public class MainActivity extends Activity {
     private void themePicker() {
         String[] names = {"Hệ thống", "Sáng", "Tối", "Mono", "Warm", "Midnight"};
         String[] modes = {"system", "light", "dark", "mono", "warm", "midnight"};
-        new android.app.AlertDialog.Builder(this)
-                .setTitle("Kiểu giao diện")
-                .setItems(names, (d, i) -> {
+        int checked = 0;
+        for (int i = 0; i < modes.length; i++) {
+            if (modes[i].equals(Ui.themeMode(this))) checked = i;
+        }
+        Ui.choiceSheet(this, R.drawable.ic_palette, "Kiểu giao diện",
+                names, null, checked, i -> {
                     Ui.setThemeMode(this, modes[i]);
                     recreate();
-                }).show();
+                });
     }
 
     private void showSettings() {
@@ -274,12 +280,8 @@ public class MainActivity extends Activity {
                 v -> themePicker()));
         content.addView(display);
 
-        content.addView(Ui.groupTitle(this, R.drawable.ic_users, "Tự động"));
+        content.addView(Ui.groupTitle(this, R.drawable.ic_users, "Tự động hoá"));
         LinearLayout auto = Ui.card(this);
-        auto.addView(Ui.menuRow(this, R.drawable.ic_users,
-                "Đội Muse phối hợp", "Làm · Kiểm chéo · Chốt",
-                v -> openTeam()));
-        auto.addView(Ui.divider(this));
         boolean enterSend = Store.enterToSend(this);
         auto.addView(Ui.row(this, R.drawable.ic_send,
                 "Enter = Gửi",
@@ -291,25 +293,8 @@ public class MainActivity extends Activity {
                 }), null));
         content.addView(auto);
 
-        content.addView(Ui.groupTitle(this, R.drawable.ic_folder, "Dữ liệu"));
-        LinearLayout data = Ui.card(this);
-        data.addView(Ui.menuRow(this, R.drawable.ic_save, "Sao lưu",
-                null, v -> startBackupFlow()));
-        data.addView(Ui.divider(this));
-        data.addView(Ui.menuRow(this, R.drawable.ic_restore, "Khôi phục",
-                null, v -> startRestoreFlow()));
-        data.addView(Ui.divider(this));
-        data.addView(Ui.menuRow(this, R.drawable.ic_trash, "Xoá bộ nhớ đệm",
-                null, v -> confirmClearCache()));
-        content.addView(data);
-
-        content.addView(Ui.groupTitle(this, R.drawable.ic_user, "Tài khoản"));
+        content.addView(Ui.groupTitle(this, R.drawable.ic_user, "Tài khoản & hiệu năng"));
         LinearLayout accounts = Ui.card(this);
-        accounts.addView(Ui.menuRow(this, R.drawable.ic_users,
-                "Hồ sơ", Store.loadProfiles(this).size()
-                        + " hồ sơ · nhóm tài khoản, sandbox chung",
-                v -> showProfiles()));
-        accounts.addView(Ui.divider(this));
         accounts.addView(Ui.row(this, R.drawable.ic_layers,
                 "Giữ sẵn khi chuyển", null,
                 Ui.valueChevron(this, String.valueOf(Store.warmLimit(this))),
@@ -321,13 +306,7 @@ public class MainActivity extends Activity {
                     Store.setSmoothMode(this, v);
                     showSettings();
                 }), null));
-        accounts.addView(Ui.divider(this));
-        accounts.addView(Ui.row(this, R.drawable.ic_power, "Đóng tất cả",
-                null, Ui.valueChevron(this, null), v -> {
-                    closeAllAccountProcesses();
-                    Toast.makeText(this, "Đã đóng tất cả", Toast.LENGTH_SHORT).show();
-                    finish();
-                }, true));
+
         content.addView(accounts);
 
         content.addView(Ui.groupTitle(this, R.drawable.ic_shield, "Bảo mật"));
@@ -348,7 +327,7 @@ public class MainActivity extends Activity {
                     Ui.toggle(this, AppLock.biometricWanted(this), v -> {
                         Store.putSetting(this, "lockBiometric", v);
                         if (v && !AppLock.biometricAvailable(this)) {
-                            Toast.makeText(this,
+                            Ui.toast(this,
                                     "Máy chưa sẵn sàng sinh trắc học, vẫn dùng PIN",
                                     Toast.LENGTH_LONG).show();
                         }
@@ -359,10 +338,40 @@ public class MainActivity extends Activity {
                     Ui.valueChevron(this, lockTimeoutLabel()),
                     v -> chooseLockTimeout()));
         }
+        // 1.9.16: former profile PIN/WireGuard, now app-level
+        // (default record kept; see Store.appLockRecord).
+        Profiles.Profile lockRec = Store.appLockRecord(this);
+        security.addView(Ui.divider(this));
+        security.addView(Ui.menuRow(this, R.drawable.ic_lock,
+                "Khoá app bằng PIN",
+                lockRec.locked()
+                        ? "Đang bật · hỏi PIN/sinh trắc khi mở tài khoản"
+                        : "Chưa đặt · PIN + vân tay/khuôn mặt",
+                v -> ProfileLockUi.managePin(this, lockRec,
+                        this::showSettings)));
+        security.addView(Ui.divider(this));
+        security.addView(Ui.menuRow(this, R.drawable.ic_shield,
+                "WireGuard",
+                lockRec.wireguardEnc != null
+                        && !lockRec.wireguardEnc.isEmpty()
+                        ? "Đã lưu cấu hình mã hoá · chưa kết nối"
+                        : "Chưa có cấu hình · chưa kết nối",
+                v -> wireguardDialog(lockRec)));
         content.addView(security);
 
+        content.addView(Ui.groupTitle(this, R.drawable.ic_folder, "Sao lưu & khôi phục"));
+        LinearLayout data = Ui.card(this);
+        data.addView(Ui.menuRow(this, R.drawable.ic_save, "Sao lưu",
+                null, v -> startBackupFlow()));
+        data.addView(Ui.divider(this));
+        data.addView(Ui.menuRow(this, R.drawable.ic_restore, "Khôi phục",
+                null, v -> startRestoreFlow()));
+
+        content.addView(data);
+
+
         content.addView(Ui.groupTitle(this, R.drawable.ic_archive,
-                "Sao lưu tự động"));
+                "Sao lưu tự động (nâng cao)"));
         LinearLayout autoBackup = Ui.card(this);
         boolean abOn = Store.settingBool(this, "autoBackupEnabled", false);
         autoBackup.addView(Ui.row(this, R.drawable.ic_archive,
@@ -432,10 +441,39 @@ public class MainActivity extends Activity {
                 }));
         content.addView(perms);
 
+        content.addView(Ui.groupTitle(this, R.drawable.ic_alert,
+                "Vùng nguy hiểm"));
+        LinearLayout danger = Ui.card(this);
+        danger.addView(Ui.row(this, R.drawable.ic_trash,
+                "Xoá bộ nhớ đệm", null, Ui.valueChevron(this, null),
+                v -> confirmClearCache(), true));
+        danger.addView(Ui.divider(this));
+        danger.addView(Ui.row(this, R.drawable.ic_power, "Đóng tất cả",
+                "Đóng mọi tài khoản đang mở", Ui.valueChevron(this, null),
+                v -> {
+                    closeAllAccountProcesses();
+                    Ui.toast(this, "Đã đóng tất cả",
+                            Toast.LENGTH_SHORT).show();
+                    finish();
+                }, true));
+        content.addView(danger);
+
         content.addView(Ui.groupTitle(this, R.drawable.ic_info, "Ứng dụng"));
         LinearLayout app = Ui.card(this);
+        app.addView(Ui.row(this, R.drawable.ic_link, "Kết nối chung",
+                "Đăng nhập một chỗ · các Muse dùng chung",
+                Ui.valueChevron(this, null), v -> {
+                    try {
+                        startActivity(new Intent(this,
+                                VaultActivity.class));
+                    } catch (Exception e) {
+                        Ui.toast(this, "Chưa mở được Kết nối chung",
+                                Toast.LENGTH_SHORT).show();
+                    }
+                }));
+        app.addView(Ui.divider(this));
         app.addView(Ui.row(this, R.drawable.ic_info, "Giới thiệu", null,
-                Ui.valueChevron(this, "1.9.15"), v -> showAbout(true)));
+                Ui.valueChevron(this, "1.9.16"), v -> showAbout(true)));
         content.addView(app);
 
         scroll.addView(content);
@@ -443,114 +481,9 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
     }
 
-    /** 1.9.14 Hồ sơ management (main process): create/rename/
-     *  delete profiles, move accounts. Delete moves accounts to
-     *  Mặc định, never deletes accounts. */
-    private void showProfiles() {
-        showShell("Hồ sơ");
-        shellBackAction = this::showSettings;
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(0, 0, 0, Ui.dp(this, Ui.SPACING_DP * 3));
-        java.util.List<Profiles.Profile> profiles =
-                Store.loadProfiles(this);
-        java.util.List<Store.Account> accounts =
-                Store.orderedAccounts(this);
-        content.addView(Ui.groupTitle(this, R.drawable.ic_users,
-                "Hồ sơ"));
-        LinearLayout card = Ui.card(this);
-        boolean first = true;
-        for (final Profiles.Profile pr : profiles) {
-            if (!first) card.addView(Ui.divider(this));
-            first = false;
-            int count = 0;
-            for (Store.Account a : accounts) {
-                if (a.used() && pr.id.equals(a.profileId)) count++;
-            }
-            LinearLayout trail = new LinearLayout(this);
-            trail.setOrientation(LinearLayout.HORIZONTAL);
-            trail.setGravity(Gravity.CENTER_VERTICAL);
-            trail.addView(Ui.iconButton(this, R.drawable.ic_lock,
-                    pr.locked() ? "Khoá hồ sơ (đang bật)"
-                            : "Khoá hồ sơ bằng PIN",
-                    Ui.text(this), v -> ProfileLockUi.managePin(
-                            this, pr, this::showProfiles)));
-            trail.addView(Ui.iconButton(this, R.drawable.ic_shield,
-                    "WireGuard của hồ sơ", Ui.text(this),
-                    v -> wireguardDialog(pr)));
-            trail.addView(Ui.iconButton(this, R.drawable.ic_edit,
-                    "Đổi tên hồ sơ", Ui.text(this),
-                    v -> renameProfileDialog(pr)));
-            if (!Profiles.DEFAULT_ID.equals(pr.id)) {
-                trail.addView(Ui.iconButton(this, R.drawable.ic_trash,
-                        "Xoá hồ sơ", Ui.danger(this), v ->
-                                new AlertDialog.Builder(this)
-                                        .setTitle("Xoá hồ sơ "
-                                                + pr.name + "?")
-                                        .setMessage("Tài khoản trong "
-                                                + "hồ sơ chuyển về Mặc "
-                                                + "định, không tài khoản "
-                                                + "nào bị xoá.")
-                                        .setPositiveButton("Xoá hồ sơ",
-                                                (d, w) -> {
-                                                    Profiles.Result r =
-                                                            Store.deleteProfile(
-                                                                    this,
-                                                                    pr.id);
-                                                    Toast.makeText(this,
-                                                            r.ok ? "Đã xoá hồ sơ, chuyển "
-                                                                    + r.moved
-                                                                    + " tài khoản về Mặc định"
-                                                                    : r.error,
-                                                            Toast.LENGTH_LONG)
-                                                            .show();
-                                                    showProfiles();
-                                                })
-                                        .setNegativeButton("Huỷ", null)
-                                        .show()));
-            }
-            card.addView(Ui.row(this, R.drawable.ic_users, pr.name,
-                    count + " tài khoản"
-                            + (pr.locked() ? " · đã khoá PIN" : "")
-                            + (pr.wireguardEnc != null
-                                    && !pr.wireguardEnc.isEmpty()
-                                    ? " · WireGuard (chưa kết nối)"
-                                    : ""),
-                    trail, null));
-        }
-        card.addView(Ui.divider(this));
-        card.addView(Ui.menuRow(this, R.drawable.ic_plus,
-                "Tạo hồ sơ", null, v -> createProfileDialog()));
-        content.addView(card);
-        content.addView(Ui.groupTitle(this, R.drawable.ic_user,
-                "Tài khoản theo hồ sơ"));
-        LinearLayout accCard = Ui.card(this);
-        boolean firstAcc = true;
-        for (final Store.Account a : accounts) {
-            if (!a.used()) continue;
-            if (!firstAcc) accCard.addView(Ui.divider(this));
-            firstAcc = false;
-            accCard.addView(Ui.menuRow(this, R.drawable.ic_user,
-                    a.displayName(),
-                    "Hồ sơ " + Store.profileOf(this, a).name
-                            + " · Sandbox "
-                            + Profiles.sourceLabel(a.sandboxOverride)
-                            + " · chạm để chuyển hồ sơ",
-                    v -> moveAccountProfileDialog(a)));
-        }
-        if (firstAcc) {
-            accCard.addView(Ui.menuRow(this, R.drawable.ic_user,
-                    "Chưa có tài khoản", null, v -> {}));
-        }
-        content.addView(accCard);
-        scroll.addView(content);
-        shellBody.addView(scroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-    }
-
-    /** WireGuard per profile: paste/import .conf, validate,
-     *  store encrypted (KeyStore). Honest NOT-connected label. */
+    /** WireGuard (app-level, 1.9.16): paste/import .conf,
+     *  validate, store encrypted (KeyStore) in the app lock
+     *  record. Honest NOT-connected label, no fake tunnel. */
     private void wireguardDialog(final Profiles.Profile pr0) {
         final Profiles.Profile pr = Profiles.byId(
                 Store.loadProfiles(this), pr0.id);
@@ -561,7 +494,7 @@ public class MainActivity extends Activity {
                 : SandboxSecrets.decrypt(pr.wireguardEnc);
         TextView info = Ui.label(this,
                 (current.isEmpty()
-                        ? "Chưa có cấu hình WireGuard cho hồ sơ này. "
+                        ? "Chưa có cấu hình WireGuard. "
                         : "Đã lưu cấu hình mã hoá"
                                 + (pr.wireguardName.isEmpty() ? ""
                                         : " (" + pr.wireguardName + ")")
@@ -596,7 +529,7 @@ public class MainActivity extends Activity {
                     false, true, false, () -> {
                         saveWireguard(pr, "", "");
                         holder[0].dismiss();
-                        showProfiles();
+                        showSettings();
                     }));
         }
         actions.add(new Ui.Action(R.drawable.ic_folder, "Nhập file .conf",
@@ -610,7 +543,7 @@ public class MainActivity extends Activity {
                         startActivityForResult(intent,
                                 REQ_WIREGUARD_OPEN);
                     } catch (Exception e) {
-                        Toast.makeText(this,
+                        Ui.toast(this,
                                 "Không mở được trình chọn file",
                                 Toast.LENGTH_SHORT).show();
                     }
@@ -620,25 +553,25 @@ public class MainActivity extends Activity {
                     String text = conf.getText().toString();
                     WireGuard.Result r = WireGuard.parse(text);
                     if (!r.ok) {
-                        Toast.makeText(this, r.error,
+                        Ui.toast(this, r.error,
                                 Toast.LENGTH_LONG).show();
                         return;
                     }
                     if (!saveWireguard(pr, text, r.config.endpoint)) {
-                        Toast.makeText(this,
+                        Ui.toast(this,
                                 "Máy không lưu được mã hoá — chưa lưu "
                                         + "gì (không lưu bản rõ)",
                                 Toast.LENGTH_LONG).show();
                         return;
                     }
                     holder[0].dismiss();
-                    Toast.makeText(this,
+                    Ui.toast(this,
                             "Đã lưu WireGuard mã hoá · chưa kết nối VPN",
                             Toast.LENGTH_LONG).show();
-                    showProfiles();
+                    showSettings();
                 }));
         holder[0] = Ui.sheet(this, R.drawable.ic_shield,
-                "WireGuard · " + pr.name, null, box, actions);
+                "WireGuard", null, box, actions);
     }
 
     private boolean saveWireguard(Profiles.Profile pr, String confText,
@@ -661,72 +594,6 @@ public class MainActivity extends Activity {
         return true;
     }
 
-    private void createProfileDialog() {
-        EditText input = new EditText(this);
-        input.setHint("Tên hồ sơ, ví dụ: Khách A");
-        input.setSingleLine(true);
-        Ui.styleInput(this, input);
-        new AlertDialog.Builder(this).setTitle("Tạo hồ sơ")
-                .setView(input)
-                .setPositiveButton("Tạo", (d, w) -> {
-                    Profiles.Result r = Profiles.create(
-                            Store.loadProfiles(this),
-                            input.getText().toString(),
-                            "p" + System.currentTimeMillis());
-                    if (!r.ok) {
-                        Toast.makeText(this, r.error,
-                                Toast.LENGTH_LONG).show();
-                        return;
-                    }
-                    Store.saveProfiles(this, r.profiles);
-                    showProfiles();
-                })
-                .setNegativeButton("Huỷ", null).show();
-    }
-
-    private void renameProfileDialog(final Profiles.Profile pr) {
-        EditText input = new EditText(this);
-        input.setText(pr.name);
-        input.setSingleLine(true);
-        Ui.styleInput(this, input);
-        new AlertDialog.Builder(this).setTitle("Đổi tên hồ sơ")
-                .setView(input)
-                .setPositiveButton("Lưu", (d, w) -> {
-                    Profiles.Result r = Profiles.rename(
-                            Store.loadProfiles(this), pr.id,
-                            input.getText().toString());
-                    if (!r.ok) {
-                        Toast.makeText(this, r.error,
-                                Toast.LENGTH_LONG).show();
-                        return;
-                    }
-                    Store.saveProfiles(this, r.profiles);
-                    showProfiles();
-                })
-                .setNegativeButton("Huỷ", null).show();
-    }
-
-    private void moveAccountProfileDialog(final Store.Account a) {
-        java.util.List<Profiles.Profile> profiles =
-                Store.loadProfiles(this);
-        String[] names = new String[profiles.size()];
-        int current = 0;
-        for (int i = 0; i < profiles.size(); i++) {
-            names[i] = profiles.get(i).name;
-            if (profiles.get(i).id.equals(a.profileId)) current = i;
-        }
-        new AlertDialog.Builder(this)
-                .setTitle(a.displayName() + " → hồ sơ")
-                .setSingleChoiceItems(names, current, (d, which) -> {
-                    a.profileId = profiles.get(which).id;
-                    Store.saveAccount(this, a);
-                    d.dismiss();
-                    showProfiles();
-                })
-                .setNegativeButton("Huỷ", null).show();
-    }
-
-    /** Team Muse coordination screen. */
     private void openTeam() {
         Store.touchInternalNav(this);
         Intent i = new Intent();
@@ -736,7 +603,7 @@ public class MainActivity extends Activity {
         try {
             startActivity(i);
         } catch (Exception e) {
-            Toast.makeText(this, "Chưa mở được Team Muse điều phối",
+            Ui.toast(this, "Chưa mở được Team Muse điều phối",
                     Toast.LENGTH_SHORT).show();
         }
     }
@@ -813,13 +680,13 @@ public class MainActivity extends Activity {
                     String p1 = pw.getText().toString();
                     if (p1.length() < 6
                             || !p1.equals(pw2.getText().toString())) {
-                        Toast.makeText(this,
+                        Ui.toast(this,
                                 "Mật khẩu từ 6 ký tự và phải khớp",
                                 Toast.LENGTH_LONG).show();
                         return;
                     }
                     if (!AutoBackup.setPassphrase(this, p1)) {
-                        Toast.makeText(this,
+                        Ui.toast(this,
                                 "Máy không lưu được mã hoá — chưa "
                                         + "lưu gì",
                                 Toast.LENGTH_LONG).show();
@@ -827,7 +694,7 @@ public class MainActivity extends Activity {
                     }
                     holder[0].dismiss();
                     Scheduler.scheduleAutoBackup(this);
-                    Toast.makeText(this,
+                    Ui.toast(this,
                             "Đã đặt mật khẩu sao lưu tự động",
                             Toast.LENGTH_SHORT).show();
                     showSettings();
@@ -840,7 +707,7 @@ public class MainActivity extends Activity {
         try {
             startActivityForResult(intent, REQ_AUTOBACKUP_TREE);
         } catch (Exception e) {
-            Toast.makeText(this, "Không mở được trình chọn thư mục",
+            Ui.toast(this, "Không mở được trình chọn thư mục",
                     Toast.LENGTH_LONG).show();
         }
     }
@@ -886,7 +753,7 @@ public class MainActivity extends Activity {
             String result = AutoBackup.runNow(this);
             runOnUiThread(() -> {
                 hideProgress();
-                Toast.makeText(this, result, Toast.LENGTH_LONG).show();
+                Ui.toast(this, result, Toast.LENGTH_LONG).show();
                 showSettings();
             });
         }).start();
@@ -897,7 +764,7 @@ public class MainActivity extends Activity {
             startActivity(new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
                     Uri.parse("package:" + getPackageName())));
         } catch (Exception e) {
-            Toast.makeText(this, "Không mở được cài đặt", Toast.LENGTH_SHORT).show();
+            Ui.toast(this, "Không mở được cài đặt", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -907,7 +774,7 @@ public class MainActivity extends Activity {
                     Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                     Uri.parse("package:" + getPackageName())));
         } catch (Exception e) {
-            Toast.makeText(this, "Không mở được cài đặt", Toast.LENGTH_SHORT).show();
+            Ui.toast(this, "Không mở được cài đặt", Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -940,7 +807,7 @@ public class MainActivity extends Activity {
                         restartKeepAliveAccounts();
                         runOnUiThread(() -> {
                             hideProgress();
-                            Toast.makeText(this, "Đã xoá bộ nhớ đệm",
+                            Ui.toast(this, "Đã xoá bộ nhớ đệm",
                                     Toast.LENGTH_SHORT).show();
                             returnToAccount();
                         });
@@ -1018,7 +885,7 @@ public class MainActivity extends Activity {
         infoLp.setMargins(0, Ui.dp(this, Ui.SPACING_DP * 3), 0, 0);
         info.setLayoutParams(infoLp);
         String[][] infoRows = {
-                {"Phiên bản", "1.9.15"},
+                {"Phiên bản", "1.9.16"},
                 {"Ngày phát hành", "27/12/2026"},
                 {"Phát triển bởi", "Le Ha"},
                 {"Copyright", "© 2026 Le Ha"},
@@ -1083,7 +950,7 @@ public class MainActivity extends Activity {
             startActivity(new Intent(Intent.ACTION_VIEW,
                     Uri.parse("https://github.com/leha-os/MuseLEHA/releases/latest")));
         } catch (Exception e) {
-            Toast.makeText(this, "Không mở được trình duyệt",
+            Ui.toast(this, "Không mở được trình duyệt",
                     Toast.LENGTH_SHORT).show();
         }
     }
@@ -1133,7 +1000,7 @@ public class MainActivity extends Activity {
             Store.setLastSlot(this, last ? slot : fallback);
             runOnUiThread(() -> {
                 hideProgress();
-                Toast.makeText(this, "Đã xoá tài khoản " + name,
+                Ui.toast(this, "Đã xoá tài khoản " + name,
                         Toast.LENGTH_LONG).show();
                 Store.openSlot(this, last ? slot : fallback);
                 finish();
@@ -1162,7 +1029,7 @@ public class MainActivity extends Activity {
             AutoLog.clear(this, a.slot);
             runOnUiThread(() -> {
                 hideProgress();
-                Toast.makeText(this, "Đã xoá dữ liệu " + a.displayName(),
+                Ui.toast(this, "Đã xoá dữ liệu " + a.displayName(),
                         Toast.LENGTH_SHORT).show();
                 returnToAccount();
             });
@@ -1217,6 +1084,7 @@ public class MainActivity extends Activity {
                 .setView(box)
                 .setCancelable(false)
                 .create();
+        Ui.applyFont(this, box);
         progressDialog.show();
     }
 
@@ -1272,14 +1140,14 @@ public class MainActivity extends Activity {
                         Ui.primary(R.drawable.ic_save, "Tiếp tục sao lưu", () -> {
                     String p1 = pw.getText().toString();
                     if (p1.length() < 6) {
-                        Toast.makeText(this,
+                        Ui.toast(this,
                                 "Mật khẩu sao lưu bắt buộc, từ 6 ký tự "
                                         + "(tệp chứa phiên đăng nhập)",
                                 Toast.LENGTH_LONG).show();
                         return;
                     }
                     if (!p1.equals(pw2.getText().toString())) {
-                        Toast.makeText(this, "Mật khẩu không khớp",
+                        Ui.toast(this, "Mật khẩu không khớp",
                                 Toast.LENGTH_LONG).show();
                         finishIfShellEmpty();
                         return;
@@ -1295,7 +1163,7 @@ public class MainActivity extends Activity {
                     try {
                         startActivityForResult(intent, REQ_BACKUP_CREATE);
                     } catch (Exception e) {
-                        Toast.makeText(this, "Không mở được nơi lưu tệp",
+                        Ui.toast(this, "Không mở được nơi lưu tệp",
                                 Toast.LENGTH_LONG).show();
                         finishIfShellEmpty();
                     }
@@ -1372,7 +1240,7 @@ public class MainActivity extends Activity {
         try {
             startActivityForResult(intent, REQ_RESTORE_OPEN);
         } catch (Exception e) {
-            Toast.makeText(this, "Không mở được trình chọn tệp", Toast.LENGTH_LONG).show();
+            Ui.toast(this, "Không mở được trình chọn tệp", Toast.LENGTH_LONG).show();
             finishIfShellEmpty();
         }
     }
@@ -1467,7 +1335,7 @@ public class MainActivity extends Activity {
                 msg.append(sum.slotsWithProfile.size())
                         .append(" tài khoản có dữ liệu đăng nhập.\n")
                         .append("Khôi phục sẽ ghi đè dữ liệu hiện tại.\n")
-                        .append("PIN hồ sơ, WireGuard và mật khẩu "
+                        .append("PIN khoá app, WireGuard và mật khẩu "
                                 + "proxy không nằm trong tệp sao lưu "
                                 + "— đặt/nhập lại sau khi khôi phục.");
                 Runnable cancelRestore = () -> {
@@ -1564,7 +1432,7 @@ public class MainActivity extends Activity {
                         java.nio.charset.StandardCharsets.UTF_8);
                 WireGuard.Result r = WireGuard.parse(text);
                 if (!r.ok) {
-                    Toast.makeText(this, r.error, Toast.LENGTH_LONG)
+                    Ui.toast(this, r.error, Toast.LENGTH_LONG)
                             .show();
                     return;
                 }
@@ -1572,17 +1440,17 @@ public class MainActivity extends Activity {
                         Store.loadProfiles(this),
                         pendingWireguardProfileId);
                 if (saveWireguard(pr, text, r.config.endpoint)) {
-                    Toast.makeText(this,
+                    Ui.toast(this,
                             "Đã nhập WireGuard mã hoá · chưa kết nối VPN",
                             Toast.LENGTH_LONG).show();
-                    showProfiles();
+                    showSettings();
                 } else {
-                    Toast.makeText(this,
+                    Ui.toast(this,
                             "Máy không lưu được mã hoá — chưa lưu gì",
                             Toast.LENGTH_LONG).show();
                 }
             } catch (Exception e) {
-                Toast.makeText(this, "Chưa đọc được file .conf",
+                Ui.toast(this, "Chưa đọc được file .conf",
                         Toast.LENGTH_LONG).show();
             }
         } else if (requestCode == REQ_AUTOBACKUP_TREE) {
@@ -1596,7 +1464,7 @@ public class MainActivity extends Activity {
             Store.putSetting(this, "autoBackupTreeUri", tree.toString());
             Store.putSetting(this, "autoBackupEnabled", true);
             Scheduler.scheduleAutoBackup(this);
-            Toast.makeText(this, "Đã chọn thư mục sao lưu tự động",
+            Ui.toast(this, "Đã chọn thư mục sao lưu tự động",
                     Toast.LENGTH_SHORT).show();
             showSettings();
         }

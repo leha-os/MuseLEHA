@@ -7,6 +7,7 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
+import android.widget.RemoteViews;
 
 /** Notifications for auto-download, auto-approve/payment, jobs, keep-alive. */
 public final class Notify {
@@ -55,6 +56,40 @@ public final class Notify {
         channelsReady = true;
     }
 
+
+    /** Download notification body in Inter via a custom
+     *  content view; system shade chrome stays (decorated style). */
+    private static RemoteViews downloadView(Context ctx, String title,
+            String text, int progress, boolean indeterminate) {
+        RemoteViews rv = new RemoteViews(ctx.getPackageName(),
+                R.layout.notification_download);
+        rv.setTextViewText(R.id.notif_title, title);
+        rv.setTextViewText(R.id.notif_text, text);
+        if (progress >= 0) {
+            rv.setViewVisibility(R.id.notif_progress,
+                    android.view.View.VISIBLE);
+            rv.setProgressBar(R.id.notif_progress, 100, progress,
+                    indeterminate);
+        } else {
+            rv.setViewVisibility(R.id.notif_progress,
+                    android.view.View.GONE);
+        }
+        return rv;
+    }
+
+    private static Notification.Builder downloadBuilder(Context ctx,
+            String title, String text, int progress,
+            boolean indeterminate) {
+        RemoteViews rv = downloadView(ctx, title, text, progress,
+                indeterminate);
+        return new Notification.Builder(ctx, CH_DOWNLOAD)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setStyle(new Notification.DecoratedCustomViewStyle())
+                .setCustomContentView(rv)
+                .setCustomBigContentView(rv);
+    }
+
     public static PendingIntent openAccountIntent(Context ctx, int slot) {
         Intent i = new Intent(ctx, Store.activityClass(slot));
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -96,10 +131,10 @@ public final class Notify {
         } else if (done > 0) {
             label = text + " · " + mb(done) + " MB";
         }
-        Notification.Builder b = new Notification.Builder(ctx, CH_DOWNLOAD)
+        Notification.Builder b = downloadBuilder(ctx, title, label,
+                total > 0 ? (int) Math.min(100, done * 100 / total) : 0,
+                total <= 0)
                 .setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle(title)
-                .setContentText(label)
                 .setContentIntent(openAccountIntent(ctx, slot))
                 .setOngoing(true)
                 .setShowWhen(false)
@@ -138,11 +173,8 @@ public final class Notify {
                                 | PendingIntent.FLAG_IMMUTABLE);
             } catch (Exception ignored) {}
         }
-        Notification n = new Notification.Builder(ctx, CH_DOWNLOAD)
+        Notification n = downloadBuilder(ctx, title, text, -1, false)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
-                .setContentTitle(title)
-                .setContentText(text)
-                .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setContentIntent(open)
                 .setOnlyAlertOnce(true)
                 .setAutoCancel(true)
@@ -171,12 +203,10 @@ public final class Notify {
                                 | PendingIntent.FLAG_IMMUTABLE);
             } catch (Exception ignored) {}
         }
-        Notification n = new Notification.Builder(ctx, CH_DOWNLOAD)
+        Notification n = downloadBuilder(ctx, title,
+                text + (retryUrl != null ? " — chạm để thử lại." : ""),
+                -1, false)
                 .setSmallIcon(android.R.drawable.stat_notify_error)
-                .setContentTitle(title)
-                .setContentText(text)
-                .setStyle(new Notification.BigTextStyle().bigText(text
-                        + (retryUrl != null ? " — chạm để thử lại." : "")))
                 .setContentIntent(open)
                 .setOnlyAlertOnce(true)
                 .setAutoCancel(true)

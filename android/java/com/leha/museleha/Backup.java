@@ -63,7 +63,7 @@ public final class Backup {
             // meta.json
             JSONObject meta = new JSONObject();
             meta.put("app", "MuseLEHA");
-            meta.put("version", "1.9.15");
+            meta.put("version", "1.9.16");
             meta.put("containsSessions", true);
             meta.put("warning", "Tệp chứa phiên đăng nhập "
                     + "(cookie/token) của mọi tài khoản — ai có tệp "
