@@ -130,7 +130,8 @@ function tokenBadgesHtml(a) {
       ` title="${esc(weeklyTokenTitle(a))}"` +
       ` aria-label="${esc(weeklyTokenTitle(a))}">${b.label}</span>`
   ).join('');
-  return `<span class="acc-badges">${html}</span>`;
+  const dual = badges.length > 1 ? ' dual' : '';
+  return `<span class="acc-badges${dual}">${html}</span>`;
 }
 function avatarHtml(a, id) {
   return `<span class="avatar" ${id ? `id="${id}"` : ''} ` +
@@ -2732,7 +2733,7 @@ function aboutModal() {
       <li>Tự duyệt, tự tải file và lịch gửi việc theo từng tài khoản</li>
     </ul>
     <div class="about-info">
-      <div class="about-row"><span>Phiên bản</span><b>1.9.16</b></div>
+      <div class="about-row"><span>Phiên bản</span><b>1.9.18</b></div>
       <div class="about-row"><span>Ngày phát hành</span><b>27/12/2026</b></div>
       <div class="about-row"><span>Phát triển bởi</span><b>Le Ha</b></div>
       <div class="about-row"><span>Copyright</span><b>© 2026 Le Ha</b></div>

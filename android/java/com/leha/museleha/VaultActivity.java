@@ -85,7 +85,8 @@ public final class VaultActivity extends Activity {
         LinearLayout intro = Ui.card(this);
         TextView t = Ui.label(this,
                 "Đăng nhập 1 lần, Muse chính duyệt khi con khác cần vào.",
-                13.5f, Ui.muted(this), false);
+                11f, Ui.subtextColor(this), false);
+        t.setTypeface(Ui.fontLight(this));
         t.setEllipsize(null);
         t.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12),
                 Ui.dp(this, 13));

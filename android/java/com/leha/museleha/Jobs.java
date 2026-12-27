@@ -64,6 +64,9 @@ public final class Jobs {
         public long nextRun;      // millis of next scheduled occurrence
         public String lastRunKey = ""; // occurrence id already handled
         public long dateMillis;   // exact date for REPEAT_ONCE (0 = legacy)
+        public String lastError = "";   // last send failure reason (1.9.17)
+        public long lastResultAt;       // last send attempt result time
+        public int retryCount;          // consecutive failures
         public final List<Attachment> attachments = new ArrayList<>();
 
         public String occurrenceKey(long scheduledTime) {
@@ -116,6 +119,9 @@ public final class Jobs {
             j.nextRun = o.optLong("nextRun", 0);
             j.lastRunKey = o.optString("lastRunKey", "");
             j.dateMillis = o.optLong("dateMillis", 0);
+            j.lastError = o.optString("lastError", "");
+            j.lastResultAt = o.optLong("lastResultAt", 0);
+            j.retryCount = o.optInt("retryCount", 0);
             JSONArray atts = o.optJSONArray("attachments");
             if (atts != null) {
                 for (int k = 0; k < atts.length(); k++) {
@@ -153,6 +159,9 @@ public final class Jobs {
                 o.put("nextRun", j.nextRun);
                 o.put("lastRunKey", j.lastRunKey);
                 o.put("dateMillis", j.dateMillis);
+                o.put("lastError", j.lastError);
+                o.put("lastResultAt", j.lastResultAt);
+                o.put("retryCount", j.retryCount);
                 JSONArray atts = new JSONArray();
                 for (Attachment at : j.attachments) {
                     JSONObject ao = new JSONObject();

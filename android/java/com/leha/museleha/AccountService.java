@@ -523,8 +523,34 @@ public abstract class AccountService extends Service {
                         : success ? "Đã gửi việc theo lịch · " : "Gửi việc thất bại · ")
                         + account.displayName(),
                 text + " Chạm để mở tài khoản.");
-        if (!manual) {
-            Scheduler.advanceAfterRun(this, job, occurrence);
+        job.lastResultAt = System.currentTimeMillis();
+        if (success && !missingFiles) {
+            job.lastError = "";
+            job.retryCount = 0;
+            if (!manual) Scheduler.advanceAfterRun(this, job, occurrence);
+            else Jobs.upsert(this, job);
+        } else if (!manual) {
+            // 1.9.17: failure never loses the schedule. Retry in
+            // 15 min up to 3 times, then keep it enabled with no
+            // next run for manual "Gửi ngay"; error stays visible.
+            job.retryCount++;
+            job.lastError = error != null ? error
+                    : "Gửi thiếu file: " + attachFailedNames;
+            job.enabled = true;
+            job.nextRun = ScheduleLogic.retryNextRun(
+                    System.currentTimeMillis(), job.retryCount);
+            Jobs.upsert(this, job);
+            Scheduler.schedule(this, job);
+            AutoLog.add(this, slot(), "job",
+                    job.nextRun > 0
+                            ? "Sẽ tự gửi lại sau 15 phút (lần "
+                                    + job.retryCount + "/"
+                                    + ScheduleLogic.MAX_RETRIES + ")"
+                            : "Đã giữ lịch để gửi lại bằng nút Gửi ngay");
+        } else {
+            job.lastError = error != null ? error
+                    : "Gửi thiếu file: " + attachFailedNames;
+            Jobs.upsert(this, job);
         }
         try {
             CookieManager.getInstance().flush();

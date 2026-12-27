@@ -152,7 +152,7 @@ public abstract class AccountActivity extends Activity {
     private boolean profileGatePending = false; // app PIN gate
     private volatile long lastBlockedFlushAt;
     private static final String[] PANEL_LABELS = {"", "Lịch gửi việc", "Tải xuống",
-            "Nhật ký", "Cài đặt tài khoản"};
+            "Nhật ký", "Ngủ đông & dữ liệu"};
     private static final int[] PANEL_ICONS = {0, R.drawable.ic_calendar,
             R.drawable.ic_download, R.drawable.ic_list,
             R.drawable.ic_settings};
@@ -539,6 +539,7 @@ public abstract class AccountActivity extends Activity {
     }
 
     private long unreadScanAt;
+    private int unreadRetries;
 
     /** Light unread-conversation read, same rhythm as the
      *  light token read (open/switch/page-finish), throttled
@@ -555,7 +556,19 @@ public abstract class AccountActivity extends Activity {
                 try {
                     int count = new org.json.JSONObject(json)
                             .optInt("count", -1);
-                    if (count < 0) return; // unknown: keep last
+                    if (count < 0) {
+                        // 1.9.17: page not ready yet must not eat the
+                        // 20s throttle and lose the badge; retry a
+                        // few times as the SPA list renders.
+                        unreadScanAt = 0;
+                        if (unreadRetries < 6 && webView != null) {
+                            unreadRetries++;
+                            webView.postDelayed(
+                                    this::scanUnreadChats, 4000);
+                        }
+                        return; // unknown: keep last known count
+                    }
+                    unreadRetries = 0;
                     int before = Store.loadState(this, slot())
                             .unreadChats;
                     Store.saveUnreadChats(this, slot(), count);
@@ -952,13 +965,22 @@ public abstract class AccountActivity extends Activity {
         LinearLayout item = new LinearLayout(this);
         item.setOrientation(LinearLayout.VERTICAL);
         item.setGravity(Gravity.CENTER_HORIZONTAL);
-        item.setPadding(Ui.dp(this, 4), Ui.dp(this, 2),
-                Ui.dp(this, 4), Ui.dp(this, 2));
-        item.setMinimumWidth(Ui.dp(this, compactWindow ? 60 : 64));
+        // 1.9.17 (Ha 27/12 15:19): every strip cell has the SAME
+        // fixed width/height; the selected cell differs only by
+        // the solid Blue rounded background, never by size.
+        item.setPadding(Ui.dp(this, 2), Ui.dp(this, 3),
+                Ui.dp(this, 2), Ui.dp(this, 3));
+        item.setLayoutParams(new LinearLayout.LayoutParams(
+                Ui.dp(this, compactWindow ? 58 : 62),
+                Ui.dp(this, a.graySleep()
+                        ? (compactWindow ? 80 : 84)
+                        : (compactWindow ? 68 : 72))));
         item.setClipToOutline(false); item.setClipChildren(false); item.setClipToPadding(false);
+        // 1.9.18 (Ha 15:50): NO solid Blue block on the
+        // selected cell - colour is a small accent only
+        // (ring + name + underline), same transparent cell.
         item.setBackground(Ui.boundedRipple(this,
-                active && !a.graySleep() ? Ui.selectedBg()
-                        : android.graphics.Color.TRANSPARENT, 14));
+                android.graphics.Color.TRANSPARENT, 14));
         item.setClickable(true);
         item.setFocusable(true);
         item.setTag(a.slot);
@@ -984,8 +1006,10 @@ public abstract class AccountActivity extends Activity {
                 + ". Giữ lâu rồi kéo để sắp xếp");
 
         FrameLayout frame = new FrameLayout(this);
-        int frameSize = Ui.dp(this, compactWindow ? 54 : 58); frame.setClipChildren(false); frame.setClipToPadding(false);
-        frame.setLayoutParams(new LinearLayout.LayoutParams(frameSize, frameSize));
+        int frameW = Ui.dp(this, compactWindow ? 54 : 58);
+        int frameH = Ui.dp(this, compactWindow ? 46 : 50);
+        frame.setClipChildren(false); frame.setClipToPadding(false);
+        frame.setLayoutParams(new LinearLayout.LayoutParams(frameW, frameH));
         int avSize = compactWindow ? 27 : 30;
         View avatar = Ui.avatarView(this, a, avSize, 16);
         FrameLayout.LayoutParams avLp = new FrameLayout.LayoutParams(
@@ -993,9 +1017,10 @@ public abstract class AccountActivity extends Activity {
         avatar.setLayoutParams(avLp);
         if (!active) avatar.setAlpha(0.82f);
         if (active && !a.graySleep()) {
+            // Blue ring around the avatar (1.9.18).
             View ring = new View(this);
-            ring.setBackground(Ui.circle(android.graphics.Color.WHITE));
-            int rs = Ui.dp(this, avSize + 6);
+            ring.setBackground(Ui.ring(this, Ui.accent(this), 2));
+            int rs = Ui.dp(this, avSize + 4);
             ring.setLayoutParams(new FrameLayout.LayoutParams(
                     rs, rs, Gravity.CENTER));
             frame.addView(ring);
@@ -1003,8 +1028,7 @@ public abstract class AccountActivity extends Activity {
         frame.addView(avatar);
         if (a.hasNote()) {
             View dot = new View(this);
-            dot.setBackground(Ui.circle(active && !a.graySleep()
-                    ? android.graphics.Color.WHITE : Ui.accent(this)));
+            dot.setBackground(Ui.circle(Ui.accent(this)));
             int dotSize = Ui.dp(this, 9);
             FrameLayout.LayoutParams dotLp = new FrameLayout.LayoutParams(
                     dotSize, dotSize, Gravity.BOTTOM | Gravity.END);
@@ -1023,31 +1047,69 @@ public abstract class AccountActivity extends Activity {
                     aState.tokenAdditionalUnlimited);
             boolean hasWeekly = pct >= 0;
             if (hasAdd || hasWeekly) {
-                String label = hasAdd && hasWeekly
+                String addLabel = hasAdd
                         ? TokenUsage.additionalLabel(
                                 aState.tokenAdditionalPercent,
-                                aState.tokenAdditionalUnlimited)
-                                + "·" + TokenUsage.label(pct)
-                        : hasAdd ? TokenUsage.additionalLabel(
-                                aState.tokenAdditionalPercent,
-                                aState.tokenAdditionalUnlimited)
-                        : TokenUsage.label(pct);
+                                aState.tokenAdditionalUnlimited) : null;
+                String weekLabel = hasWeekly
+                        ? TokenUsage.label(pct) : null;
+                String label = addLabel != null && weekLabel != null
+                        ? addLabel + "·" + weekLabel
+                        : addLabel != null ? addLabel : weekLabel;
+                // Dual meter: additional BOLD white, weekly Light
+                // pale (75% white) — told apart at a glance.
+                // Single meter stays bold.
+                android.text.SpannableStringBuilder pillText =
+                        new android.text.SpannableStringBuilder();
+                if (addLabel != null) {
+                    int s0 = pillText.length();
+                    pillText.append(addLabel);
+                    pillText.setSpan(new android.text.style.StyleSpan(
+                            android.graphics.Typeface.BOLD), s0,
+                            pillText.length(), android.text.Spanned
+                                    .SPAN_EXCLUSIVE_EXCLUSIVE);
+                }
+                if (weekLabel != null) {
+                    if (addLabel != null) pillText.append("·");
+                    int s0 = pillText.length();
+                    pillText.append(weekLabel);
+                    boolean dual = addLabel != null;
+                    pillText.setSpan(new android.text.style.StyleSpan(
+                            dual ? android.graphics.Typeface.NORMAL
+                                    : android.graphics.Typeface.BOLD),
+                            s0, pillText.length(), android.text.Spanned
+                                    .SPAN_EXCLUSIVE_EXCLUSIVE);
+                    if (dual) pillText.setSpan(
+                            new android.text.style.ForegroundColorSpan(
+                                    0xBFFFFFFF), s0, pillText.length(),
+                            android.text.Spanned
+                                    .SPAN_EXCLUSIVE_EXCLUSIVE);
+                }
                 TextView pill = new TextView(this);
-                pill.setText(label);
-                pill.setTextSize(8f);
-                pill.setTypeface(Ui.fontBold(this));
-                pill.setTextColor(active && !a.graySleep()
-                        ? Ui.selectedBg() : android.graphics.Color.WHITE);
+                pill.setText(pillText);
+                // 1.9.17: dual meter ("100%·100%") must fit whole,
+                // never clip the last %. DIP (not SP) so a large
+                // system font scale cannot overflow the cell, and
+                // the pill width is measured from the real text.
+                pill.setTextSize(android.util.TypedValue
+                        .COMPLEX_UNIT_DIP, label.length() > 5 ? 7.5f : 8f);
+                pill.setIncludeFontPadding(false);
+                pill.setTypeface(Ui.fontLight(this));
+                pill.setTextColor(android.graphics.Color.WHITE);
                 pill.setGravity(Gravity.CENTER);
                 pill.setSingleLine(true);
-                pill.setPadding(Ui.dp(this, 4), 0, Ui.dp(this, 4), 0);
+                pill.setPadding(Ui.dp(this, 3), 0, Ui.dp(this, 3), 0);
                 pill.setBackground(Ui.pill(this, a.graySleep()
-                        ? 0xFF9AA0A6 : active
-                        ? android.graphics.Color.WHITE
+                        ? 0xFF9AA0A6
                         : hasAdd ? TokenUsage.ADDITIONAL_COLOR
                         : TokenUsage.levelColor(pct)));
+                // Measure WITH spans (bold additional is wider)
+                // so 100%·100% never clips the last %.
+                int pillW = (int) Math.ceil(android.text.Layout
+                        .getDesiredWidth(pillText, pill.getPaint()))
+                        + Ui.dp(this, 6);
                 FrameLayout.LayoutParams pLp = new FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 15),
+                        Math.min(pillW, frameW), Ui.dp(this, 15),
                         Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
                 pill.setLayoutParams(pLp);
                 frame.addView(pill);
@@ -1065,9 +1127,7 @@ public abstract class AccountActivity extends Activity {
         }
         if (a.pinned) {
             android.widget.ImageView star = Ui.icon(this,
-                    R.drawable.ic_star, active && !a.graySleep()
-                            ? android.graphics.Color.WHITE
-                            : Ui.accent(this), 13);
+                    R.drawable.ic_star, Ui.accent(this), 13);
             star.setLayoutParams(new FrameLayout.LayoutParams(
                     Ui.dp(this, 13), Ui.dp(this, 13), Gravity.TOP | Gravity.START));
             frame.addView(star);
@@ -1077,18 +1137,31 @@ public abstract class AccountActivity extends Activity {
         TextView name = new TextView(this);
         name.setText(a.displayName());
         name.setTextSize(10f);
-        // Selected: white SemiBold on solid Blue; else muted.
+        // Selected: Semibold accent name; else muted (1.9.18).
         name.setTypeface(active ? Ui.font(this, true)
                 : Ui.fontMedium(this));
         name.setTextColor(a.graySleep() ? 0xFF9AA0A6
-                : active ? android.graphics.Color.WHITE
+                : active ? Ui.accent(this)
                 : Ui.muted(this));
         name.setSingleLine(true);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         name.setGravity(Gravity.CENTER);
-        name.setMaxWidth(Ui.dp(this, 72));
-        name.setPadding(0, Ui.dp(this, 2), 0, Ui.dp(this, 2));
+        name.setMaxWidth(Ui.dp(this, compactWindow ? 54 : 58));
+        name.setIncludeFontPadding(false);
+        name.setPadding(0, Ui.dp(this, 2), 0, Ui.dp(this, 1));
         item.addView(name);
+        // Small accent underline for the selected account;
+        // transparent spacer keeps every cell identical size.
+        View bar = new View(this);
+        bar.setBackground(Ui.rounded(active && !a.graySleep()
+                ? Ui.accent(this)
+                : android.graphics.Color.TRANSPARENT, Ui.dp(this, 2)));
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
+                Ui.dp(this, 18), Ui.dp(this, 3));
+        barLp.setMargins(0, Ui.dp(this, 2), 0, 0);
+        barLp.gravity = Gravity.CENTER_HORIZONTAL;
+        bar.setLayoutParams(barLp);
+        item.addView(bar);
         if (a.graySleep()) {
             // Whole item grayscale: avatar/icon/badges/name.
             android.graphics.ColorMatrix cm =
@@ -1344,9 +1417,7 @@ public abstract class AccountActivity extends Activity {
         TextView t = Ui.label(this, title, Ui.PAGE_TITLE_SP, Ui.text(this), true);
         t.setSingleLine(true);
         texts.addView(t);
-        TextView sub = Ui.label(this,
-                Store.loadAccount(this, slot()).displayName(),
-                Ui.SECONDARY_SP, Ui.muted(this), false);
+        TextView sub = Ui.subtext(this, Store.loadAccount(this, slot()).displayName());
         sub.setSingleLine(true);
         texts.addView(sub);
         header.addView(texts, new LinearLayout.LayoutParams(0,
@@ -1373,17 +1444,53 @@ public abstract class AccountActivity extends Activity {
             for (int i = 0; i < jobs.size(); i++) {
                 final Jobs.Job job = jobs.get(i);
                 if (i > 0) card.addView(Ui.divider(this));
-                String sub = job.repeatLabel() + " " + job.timeLabel()
-                        + (job.nextRun > 0 ? " · tới " + fmt.format(new Date(job.nextRun)) : "")
-                        + (job.attachments.isEmpty() ? "" : " · " + job.attachments.size() + " tệp");
+                boolean handled = job.occurrenceKey(job.nextRun)
+                        .equals(job.lastRunKey);
+                String sub = ScheduleLogic.statusLabel(job.enabled,
+                                job.nextRun, System.currentTimeMillis(),
+                                handled, job.lastError)
+                        + " · " + job.repeatLabel() + " " + job.timeLabel()
+                        + (job.enabled && job.nextRun > 0
+                                ? " · tới " + fmt.format(new Date(job.nextRun)) : "")
+                        + (job.attachments.isEmpty() ? " · không file"
+                                : " · " + job.attachments.get(0).name
+                                        + " (" + Backup.humanSize(
+                                                job.attachments.get(0).size) + ")"
+                                        + (job.attachments.size() > 1
+                                                ? " +" + (job.attachments.size() - 1)
+                                                : ""));
                 String title = job.prompt == null || job.prompt.trim().isEmpty()
                         ? "Việc gửi Muse" : job.prompt.trim();
                 card.addView(Ui.row(this, R.drawable.ic_calendar, title, sub,
                         Ui.toggle(this, job.enabled, v -> {
                             job.enabled = v;
+                            if (v) {
+                                // 1.9.17 fix: recompute next run when
+                                // turning back on (was: stale/0 nextRun
+                                // scheduled nothing, job never sent).
+                                job.nextRun = Jobs.computeNextRun(job,
+                                        System.currentTimeMillis());
+                                job.retryCount = 0;
+                                if (job.nextRun <= 0) {
+                                    job.enabled = false;
+                                    Ui.toast(this, "Ngày giờ đã qua, "
+                                            + "chạm lịch để chọn lại",
+                                            android.widget.Toast.LENGTH_LONG)
+                                            .show();
+                                } else {
+                                    Ui.toast(this, "Đã bật, gửi lúc "
+                                            + fmt.format(new Date(job.nextRun)),
+                                            android.widget.Toast.LENGTH_SHORT)
+                                            .show();
+                                }
+                            } else {
+                                Ui.toast(this, "Đã tắt lịch",
+                                        android.widget.Toast.LENGTH_SHORT).show();
+                            }
                             Jobs.upsert(this, job);
-                            if (v) Scheduler.schedule(this, job);
+                            if (job.enabled) Scheduler.schedule(this, job);
                             else Scheduler.cancel(this, job);
+                            showPanel(1);
                         }),
                         v -> openSettings(slot(), "jobs")));
             }
@@ -1440,7 +1547,8 @@ public abstract class AccountActivity extends Activity {
         content.addView(fixCard);
         TextView where = Ui.label(this,
                 "Tệp nằm trong Downloads/MuseLEHA/" + folder + "/",
-                12.5f, Ui.muted(this), false);
+                Ui.SECONDARY_SP, Ui.subtextColor(this), false);
+        where.setTypeface(Ui.fontLight(this));
         where.setPadding(Ui.dp(this, 12), Ui.dp(this, 8),
                 Ui.dp(this, 12), 0);
         content.addView(where);
@@ -1468,29 +1576,14 @@ public abstract class AccountActivity extends Activity {
         content.addView(card);
     }
 
+    /**
+     * Ngủ đông & dữ liệu (1.9.18): only what must run in this
+     * account process (sleep pause, split window, Burn with
+     * this profile's WebViews/cookies). Everything else lives
+     * once in Cài đặt tài khoản này - no duplicate panel.
+     */
     private void buildSettingsPanel(LinearLayout content) {
         final Store.Account account = Store.loadAccount(this, slot());
-        content.addView(Ui.groupTitle(this, R.drawable.ic_user, "Tài khoản"));
-        LinearLayout profile = Ui.card(this);
-        profile.addView(Ui.menuRow(this, R.drawable.ic_edit, "Đổi tên",
-                account.displayName(), v -> renameDialog(account)));
-        profile.addView(Ui.divider(this));
-        profile.addView(Ui.row(this, R.drawable.ic_camera, "Ảnh đại diện", null,
-                Ui.valueChevron(this, Store.hasAvatar(this, slot()) ? "Đã đặt" : ""),
-                v -> openSettings(slot(), null)));
-        profile.addView(Ui.divider(this));
-        profile.addView(Ui.menuRow(this, R.drawable.ic_note, "Ghi chú",
-                account.hasNote() ? account.note.trim().split("\n")[0] : null,
-                v -> noteDialog(account)));
-        profile.addView(Ui.divider(this));
-        profile.addView(Ui.row(this, R.drawable.ic_star, "Ưu tiên lên đầu", null,
-                Ui.toggle(this, account.pinned, v -> {
-                    account.pinned = v;
-                    Store.saveAccount(this, account);
-                    rebuildStrip();
-                }), null));
-        content.addView(profile);
-
         content.addView(Ui.groupTitle(this, R.drawable.ic_power,
                 "Ngủ đông tài khoản"));
         LinearLayout offCard = Ui.card(this);
@@ -1501,7 +1594,8 @@ public abstract class AccountActivity extends Activity {
                 "Hiện xám trên thanh tài khoản, tắt chạy nền, "
                         + "vẫn đăng nhập",
                 "Ẩn khỏi thanh tài khoản, tắt chạy nền, "
-                        + "vẫn đăng nhập; đánh thức trong Quản lý"};
+                        + "vẫn đăng nhập; đánh thức trong "
+                        + "Tất cả tài khoản"};
         for (int mode = 0; mode < 3; mode++) {
             final int m = mode;
             if (mode > 0) offCard.addView(Ui.divider(this));
@@ -1521,46 +1615,14 @@ public abstract class AccountActivity extends Activity {
         }
         content.addView(offCard);
 
-        content.addView(Ui.groupTitle(this, R.drawable.ic_zap, "Tự động"));
-        LinearLayout auto = Ui.card(this);
-        auto.addView(Ui.row(this, R.drawable.ic_download, "Tự tải file", null,
-                Ui.toggle(this, account.autoDownload, v -> {
-                    account.autoDownload = v;
-                    Store.saveAccount(this, account);
-                }), null));
-        auto.addView(Ui.divider(this));
-        auto.addView(approveToggleRow(account, () -> showPanel(4)));
-        auto.addView(Ui.divider(this));
-        auto.addView(Ui.row(this, R.drawable.ic_power, "Chạy nền", null,
-                Ui.toggle(this, account.keepAlive, v -> {
-                    account.keepAlive = v;
-                    Store.saveAccount(this, account);
-                    if (v) Scheduler.startKeepAlive(this, slot());
-                    else Scheduler.stopKeepAlive(this, slot());
-                }), null));
-        content.addView(auto);
+        content.addView(Ui.groupTitle(this, R.drawable.ic_window,
+                "Cửa sổ"));
+        LinearLayout win = Ui.card(this);
+        win.addView(Ui.menuRow(this, R.drawable.ic_window,
+                "Cửa sổ riêng", "Mở Muse khác chia màn hình",
+                v -> separateWindowDialog()));
+        content.addView(win);
 
-        content.addView(Ui.groupTitle(this, R.drawable.ic_settings, "Quản lý"));
-        LinearLayout other = Ui.card(this);
-        other.addView(Ui.menuRow(this, R.drawable.ic_user,
-                "Cài đặt tài khoản", null, v -> openSettings(slot(), null)));
-        other.addView(Ui.divider(this));
-        other.addView(Ui.menuRow(this, R.drawable.ic_shield,
-                "Danh tính & sandbox",
-                Sandbox.uaLabel(
-                                Store.effectiveSandbox(this, account)
-                                        .uaPreset),
-                v -> openSettings(slot(), null)));
-        other.addView(Ui.divider(this));
-        other.addView(Ui.menuRow(this, R.drawable.ic_window,
-                "Cửa sổ riêng", null, v -> separateWindowDialog()));
-        other.addView(Ui.divider(this));
-        other.addView(Ui.menuRow(this, R.drawable.ic_list, "Nhật ký",
-                null, v -> showPanel(3)));
-
-        content.addView(other);
-
-        // Danger last, separated, red (Ha 27/12 logic order).
         content.addView(Ui.groupTitle(this, R.drawable.ic_alert,
                 "Vùng nguy hiểm"));
         LinearLayout danger = Ui.card(this);
@@ -1612,25 +1674,27 @@ public abstract class AccountActivity extends Activity {
             if (!firstHealth) box.addView(Ui.divider(this));
             firstHealth = false;
             Store.State st = Store.loadState(this, a.slot);
-            String sub = (a.sleeping() ? a.sleepLabel() + " · " : "")
-                    + (TokenUsage.hasAdditional(
+            boolean stHasAdd = TokenUsage.hasAdditional(
+                    st.tokenAdditionalPercent,
+                    st.tokenAdditionalUnlimited);
+            CharSequence sub = Ui.tokenPair(this,
+                    (a.sleeping() ? a.sleepLabel() + " · " : "")
+                            + (stHasAdd ? "Token bổ sung "
+                                    : "Hạn mức tuần "),
+                    stHasAdd ? TokenUsage.additionalLabel(
                             st.tokenAdditionalPercent,
-                            st.tokenAdditionalUnlimited)
-                            ? "Token bổ sung " + TokenUsage.additionalLabel(
-                                    st.tokenAdditionalPercent,
-                                    st.tokenAdditionalUnlimited) + " · "
-                            : "")
-                    + (st.tokenPercent >= 0
-                            ? "Hạn mức tuần "
-                                    + TokenUsage.label(st.tokenPercent)
-                            : "Token chưa đọc")
-                    + " · " + (Store.hasLoginData(this, a.slot)
+                            st.tokenAdditionalUnlimited) : null,
+                    " · Hạn mức tuần ",
+                    st.tokenPercent >= 0
+                            ? TokenUsage.label(st.tokenPercent) : null,
+                    (st.tokenPercent >= 0 ? "" : "Token chưa đọc")
+                            + " · " + (Store.hasLoginData(this, a.slot)
                     ? "Có đăng nhập" : "Chưa thấy đăng nhập")
                     + (a.keepAlive ? " · chạy nền" : "")
                     + (a.autoDownload ? " · tự tải" : "")
                     + (st.lastOpened > 0
                     ? " · mở cuối " + fmt.format(new java.util.Date(st.lastOpened))
-                    : "");
+                    : ""));
             box.addView(Ui.menuRow(this, R.drawable.ic_user,
                     a.displayName(), sub, null));
         }
@@ -1793,12 +1857,29 @@ public abstract class AccountActivity extends Activity {
                         if (holder[0] != null) holder[0].dismiss();
                         confirmDeleteAccount(a);
                     }));
-            LinearLayout row = Ui.row(this, R.drawable.ic_user,
-                    a.displayName(),
-                    "Sandbox riêng"
+            Store.State aSt = Store.loadState(this, a.slot);
+            boolean aHasAdd = TokenUsage.hasAdditional(
+                    aSt.tokenAdditionalPercent,
+                    aSt.tokenAdditionalUnlimited);
+            boolean aHasWeek = aSt.tokenPercent >= 0;
+            CharSequence aSub = (aHasAdd || aHasWeek)
+                    ? Ui.tokenPair(this, "",
+                            aHasAdd ? TokenUsage.additionalLabel(
+                                    aSt.tokenAdditionalPercent,
+                                    aSt.tokenAdditionalUnlimited) : null,
+                            "·",
+                            aHasWeek ? TokenUsage.label(
+                                    aSt.tokenPercent) : null,
+                            " · Sandbox riêng"
+                                    + (a.sleeping()
+                                            ? " · " + a.sleepLabel()
+                                            : ""))
+                    : "Sandbox riêng"
                             + (a.sleeping()
                                     ? " · " + a.sleepLabel()
-                                    : ""),
+                                    : "");
+            LinearLayout row = Ui.row(this, R.drawable.ic_user,
+                    a.displayName(), aSub,
                     trail, v -> {
                         if (holder[0] != null) holder[0].dismiss();
                         if (a.sleeping()) applySleepMode(a, 0);
@@ -1952,10 +2033,12 @@ public abstract class AccountActivity extends Activity {
     }
 
     private void colorDialog(final Store.Account a) {
-        int[] icons = new int[Store.PALETTE_NAMES.length];
-        java.util.Arrays.fill(icons, R.drawable.ic_palette);
-        Ui.choiceSheet(this, R.drawable.ic_palette, "Đổi màu tài khoản",
-                Store.PALETTE_NAMES, icons, -1, which -> {
+        int sel = -1;
+        for (int i = 0; i < Store.PALETTE.length; i++) {
+            if (Store.PALETTE[i] == a.color) sel = i;
+        }
+        Ui.colorSheet(this, "Đổi màu tài khoản",
+                Store.PALETTE, Store.PALETTE_NAMES, sel, which -> {
                     a.color = Store.PALETTE[which];
                     Store.saveAccount(this, a);
                     rebuildStrip();
@@ -3135,15 +3218,19 @@ public abstract class AccountActivity extends Activity {
     }
 
     /**
-     * Menu (1.9.16, logic order Ha 27/12): ONE page, no scroll
-     * at 360x800dp / 412x915dp (font scale 1.0). Flow order:
-     * current account + token, frequent, accounts, current
-     * page, system. No duplicates: dark/smooth toggles live in
-     * Cài đặt chung only, backup+restore one entry, share page
-     * one entry, close-all in Cài đặt chung danger zone, no big
-     * Đóng button (back/swipe closes the sheet).
-     * Height: sheet chrome ~76 + brand 44 + account 52 +
-     * 4 labels 88 + 9 grid rows x 52 = ~728dp.
+     * Menu (1.9.18, Ha 27/12 15:50 "tổ chức menu không chuẩn,
+     * phải mở nhiều lớp"): ONE page, ONE column, max 2 layers
+     * (Menu -> function screen), no nested sub-menus, no
+     * duplicate entries. 9 entries in 4 groups by frequency:
+     * Thường dùng (daily work) / Tài khoản (who) / Trang
+     * (current page, 3-button toolbar) / Hệ thống (app).
+     * Removed duplicates: token header = token status (tap),
+     * Thêm tài khoản lives inside Tất cả tài khoản, Giới
+     * thiệu is the footer line, Cài đặt tài khoản and Lịch go
+     * straight to their screens (no intermediate panel).
+     * Height ~ brand 44 + header 52 + 4 labels 88 + 8 rows
+     * x44 + toolbar 52 + footer 28 = ~616dp: one page at
+     * 360x800 and 412x915, font scale 1.0, no scroll.
      */
     private void showMenu() {
         buildMenuSheet();
@@ -3160,66 +3247,73 @@ public abstract class AccountActivity extends Activity {
         };
         Store.Account curAcc = Store.loadAccount(this, slot());
         Store.State tokState = Store.loadState(this, slot());
-
-        // Current account + token (supplementary first, weekly
-        // after; never a "--" placeholder). Tap = refresh.
-        String tokSub = "Token: " + (TokenUsage.hasAdditional(
+        boolean tokHasAdd = TokenUsage.hasAdditional(
+                tokState.tokenAdditionalPercent,
+                tokState.tokenAdditionalUnlimited);
+        CharSequence tokSub = Ui.tokenPair(this,
+                tokHasAdd ? "Token: bổ sung " : "Token: tuần ",
+                tokHasAdd ? TokenUsage.additionalLabel(
                         tokState.tokenAdditionalPercent,
-                        tokState.tokenAdditionalUnlimited)
-                        ? "bổ sung " + TokenUsage.additionalLabel(
-                                tokState.tokenAdditionalPercent,
-                                tokState.tokenAdditionalUnlimited) + " · "
-                        : "")
-                + (tokState.tokenPercent >= 0
-                        ? "tuần " + TokenUsage.label(tokState.tokenPercent)
-                        : "chưa đọc được")
-                + " · chạm để đọc lại";
+                        tokState.tokenAdditionalUnlimited) : null,
+                " · tuần ",
+                tokState.tokenPercent >= 0
+                        ? TokenUsage.label(tokState.tokenPercent) : null,
+                (tokState.tokenPercent >= 0 ? "" : "chưa đọc được")
+                        + " · chạm xem mọi Muse");
         content.addView(Ui.brandHeader(this));
         LinearLayout head = menuCard();
-        head.setTag("menuHeader");
         head.addView(Ui.row(this, R.drawable.ic_battery,
                 curAcc.displayName(), tokSub,
                 Ui.valueChevron(this, null),
-                v -> go.accept(this::refreshTokenUsage)));
+                v -> go.accept(this::healthDialog)));
         content.addView(head);
 
-        // 1) Thường dùng.
+        // 1) Thường dùng: việc hằng ngày, 1 chạm tới nơi.
         content.addView(menuSection("Thường dùng"));
         LinearLayout frequent = menuCard();
         frequent.addView(Ui.menuRow(this, R.drawable.ic_users,
-                "Đội Muse", null, v -> go.accept(this::openTeam)));
-        frequent.addView(Ui.menuRow(this, R.drawable.ic_check_circle,
-                "Trạng thái token", null,
-                v -> go.accept(this::healthDialog)));
-        frequent.addView(Ui.menuRow(this, R.drawable.ic_download,
-                "Tải xuống", null, v -> go.accept(() -> showPanel(2))));
+                "Đội Muse", "Giao việc chung · kiểm chéo",
+                v -> go.accept(this::openTeam)));
+        frequent.addView(Ui.divider(this));
         frequent.addView(Ui.menuRow(this, R.drawable.ic_calendar,
-                "Lịch gửi việc", null, v -> go.accept(() -> showPanel(1))));
+                "Lịch gửi việc", "Hẹn giờ gửi · có file đính kèm",
+                v -> go.accept(() -> openSettings(slot(), "jobs"))));
+        frequent.addView(Ui.divider(this));
+        frequent.addView(Ui.menuRow(this, R.drawable.ic_download,
+                "Tải xuống", "File Muse đã tạo",
+                v -> go.accept(() -> showPanel(2))));
         content.addView(frequent);
 
-        // 2) Tài khoản.
+        // 2) Tài khoản: ai đang dùng / đổi ai.
         content.addView(menuSection("Tài khoản"));
         LinearLayout accounts = menuCard();
         accounts.addView(Ui.menuRow(this, R.drawable.ic_users,
-                "Quản lý tài khoản", null,
+                "Tất cả tài khoản", "Chuyển · thêm · xoá · đánh thức",
                 v -> go.accept(this::manageAccountsDialog)));
-        accounts.addView(Ui.menuRow(this, R.drawable.ic_user_plus,
-                "Thêm tài khoản", null,
-                v -> go.accept(this::addAccountDialog)));
+        accounts.addView(Ui.divider(this));
         accounts.addView(Ui.menuRow(this, R.drawable.ic_user,
-                "Cài đặt tài khoản", null,
+                "Cài đặt tài khoản này",
+                "Tên · màu · sandbox · tự động",
+                v -> go.accept(() -> openSettings(slot(), null))));
+        accounts.addView(Ui.divider(this));
+        accounts.addView(Ui.menuRow(this, R.drawable.ic_power,
+                "Ngủ đông & dữ liệu",
+                "Ngủ đông · cửa sổ riêng · xoá dữ liệu",
                 v -> go.accept(() -> showPanel(4))));
         content.addView(accounts);
 
-        // 3) Trang hiện tại.
+        // 3) Trang hiện tại: thanh 3 nút, không chiếm 3 dòng.
         content.addView(menuSection("Trang hiện tại"));
         LinearLayout page = menuCard();
-        page.addView(Ui.menuRow(this, R.drawable.ic_home, "Trang chủ",
-                null, v -> go.accept(
-                        () -> loadUrlWithSandboxHeaders(webView,
-                                Store.appHome(curAcc.app)))));
-        page.addView(Ui.menuRow(this, R.drawable.ic_copy,
-                "Sao chép liên kết", null, v -> go.accept(() -> {
+        LinearLayout toolbar = new LinearLayout(this);
+        toolbar.setOrientation(LinearLayout.HORIZONTAL);
+        toolbar.addView(menuTool(R.drawable.ic_home, "Trang chủ",
+                v -> go.accept(() -> loadUrlWithSandboxHeaders(webView,
+                        Store.appHome(curAcc.app)))),
+                new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        toolbar.addView(menuTool(R.drawable.ic_copy, "Sao chép link",
+                v -> go.accept(() -> {
                     ClipboardManager cm = (ClipboardManager)
                             getSystemService(CLIPBOARD_SERVICE);
                     String url = webView.getUrl();
@@ -3227,9 +3321,11 @@ public abstract class AccountActivity extends Activity {
                             url == null ? "" : url));
                     Ui.toast(this, "Đã sao chép liên kết",
                             Toast.LENGTH_SHORT).show();
-                })));
-        page.addView(Ui.menuRow(this, R.drawable.ic_external,
-                "Mở bằng trình duyệt", null, v -> go.accept(() -> {
+                })),
+                new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        toolbar.addView(menuTool(R.drawable.ic_external, "Trình duyệt",
+                v -> go.accept(() -> {
                     String url = webView.getUrl();
                     if (url != null) {
                         try {
@@ -3240,29 +3336,64 @@ public abstract class AccountActivity extends Activity {
                                     Toast.LENGTH_SHORT).show();
                         }
                     }
-                })));
+                })),
+                new LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        page.addView(toolbar);
         content.addView(page);
 
-        // 4) Hệ thống.
+        // 4) Hệ thống: của app, không của tài khoản.
         content.addView(menuSection("Hệ thống"));
         LinearLayout system = menuCard();
         system.addView(Ui.menuRow(this, R.drawable.ic_settings,
-                "Cài đặt chung", null,
+                "Cài đặt chung", "Giao diện · bảo mật · tự động hoá",
                 v -> go.accept(() -> openMain("settings", slot()))));
+        system.addView(Ui.divider(this));
         system.addView(Ui.menuRow(this, R.drawable.ic_archive,
-                "Sao lưu & khôi phục", null,
+                "Sao lưu & khôi phục",
+                "Mã hoá · khôi phục không đăng nhập lại",
                 v -> go.accept(this::backupRestoreSheet)));
+        system.addView(Ui.divider(this));
         system.addView(Ui.menuRow(this, R.drawable.ic_link,
                 "Kết nối chung",
                 "Đăng nhập một chỗ · các Muse dùng chung",
                 v -> go.accept(this::openVault)));
-        system.addView(Ui.menuRow(this, R.drawable.ic_info, "Giới thiệu",
-                "1.9.16", v -> go.accept(() -> openMain("about", slot()))));
         content.addView(system);
 
-        menuGrid(content);
+        TextView footer = Ui.subtext(this, "MuseLEHA 1.9.18 · Giới thiệu");
+        footer.setGravity(Gravity.CENTER);
+        footer.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 2));
+        footer.setClickable(true);
+        footer.setFocusable(true);
+        footer.setOnClickListener(
+                v -> go.accept(() -> openMain("about", slot())));
+        content.addView(footer);
+
         holder[0] = Ui.sheet(this, R.drawable.ic_more, "Menu",
                 null, content, null);
+    }
+
+    /** One cell of the current-page toolbar: icon over small label. */
+    private LinearLayout menuTool(int icon, String label,
+                                  View.OnClickListener click) {
+        LinearLayout cell = new LinearLayout(this);
+        cell.setOrientation(LinearLayout.VERTICAL);
+        cell.setGravity(Gravity.CENTER);
+        cell.setMinimumHeight(Ui.dp(this, 48));
+        cell.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 6));
+        cell.setClickable(true);
+        cell.setFocusable(true);
+        cell.setContentDescription(label);
+        cell.setBackground(Ui.boundedRipple(this,
+                android.graphics.Color.TRANSPARENT, 0));
+        cell.setOnClickListener(click);
+        cell.addView(Ui.icon(this, icon, Ui.accent(this), 20));
+        TextView t = Ui.label(this, label, 10.5f,
+                Ui.text(this), false);
+        t.setSingleLine(true);
+        t.setPadding(0, Ui.dp(this, 3), 0, 0);
+        cell.addView(t);
+        return cell;
     }
 
     /** Sao lưu & khôi phục: một mục, hai hành động rõ ràng. */
@@ -3289,96 +3420,6 @@ public abstract class AccountActivity extends Activity {
         tv.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, 4),
                 Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, 2));
         return tv;
-    }
-
-    /**
-     * 2-column menu grid (1.9.16 one page): cells min 48dp,
-     * same text/icon scale as other screens. Chevron chips are
-     * dropped (the whole cell is the button); toggle switches
-     * become a small Bật/Tắt state and the whole cell toggles.
-     */
-    private void menuGrid(LinearLayout content) {
-        java.util.List<LinearLayout> cards = new java.util.ArrayList<>();
-        int pairRows = 0;
-        for (int i = 0; i < content.getChildCount(); i++) {
-            View child = content.getChildAt(i);
-            if (child instanceof LinearLayout
-                    && child.getBackground() != null
-                    && !"menuHeader".equals(child.getTag())) {
-                LinearLayout card = (LinearLayout) child;
-                cards.add(card);
-                int rows = 0;
-                for (int j = 0; j < card.getChildCount(); j++) {
-                    if (card.getChildAt(j) instanceof LinearLayout) rows++;
-                }
-                pairRows += (rows + 1) / 2;
-            }
-        }
-        // Cells wrap content (min 48dp set in menuCell; two-line
-        // labels grow, never clipped, never ellipsized).
-        for (LinearLayout card : cards) {
-            java.util.List<View> rows = new java.util.ArrayList<>();
-            for (int j = 0; j < card.getChildCount(); j++) {
-                View v = card.getChildAt(j);
-                if (v instanceof LinearLayout) rows.add(v);
-            }
-            card.removeAllViews();
-            card.setPadding(Ui.dp(this, 3), Ui.dp(this, 3),
-                    Ui.dp(this, 3), Ui.dp(this, 3));
-            for (int j = 0; j < rows.size(); j += 2) {
-                LinearLayout pair = new LinearLayout(this);
-                pair.setOrientation(LinearLayout.HORIZONTAL);
-                for (int k = j; k < Math.min(j + 2, rows.size()); k++) {
-                    LinearLayout row = (LinearLayout) rows.get(k);
-                    menuCell(row);
-                    LinearLayout.LayoutParams lp =
-                            new LinearLayout.LayoutParams(0,
-                                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                    lp.setMargins(Ui.dp(this, 2), Ui.dp(this, 2),
-                            Ui.dp(this, 2), Ui.dp(this, 2));
-                    pair.addView(row, lp);
-                }
-                if (rows.size() % 2 == 1 && j == rows.size() - 1) {
-                    // Keep the last odd cell half-width, not stretched.
-                    View spacer = new View(this);
-                    pair.addView(spacer, new LinearLayout.LayoutParams(
-                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                }
-                card.addView(pair);
-            }
-        }
-    }
-
-    /** One compact menu cell: drop chevron, toggle -> Bật/Tắt state. */
-    private void menuCell(LinearLayout row) {
-        row.setMinimumHeight(Ui.dp(this, 48));
-        row.setPadding(Ui.dp(this, 8), Ui.dp(this, 4),
-                Ui.dp(this, 8), Ui.dp(this, 4));
-        if (row.getChildCount() < 3) return;
-        View trailing = row.getChildAt(row.getChildCount() - 1);
-        if (trailing instanceof android.widget.Switch) {
-            final android.widget.Switch sw =
-                    (android.widget.Switch) trailing;
-            sw.setVisibility(View.GONE);
-            final TextView state = Ui.label(this,
-                    sw.isChecked() ? "Bật" : "Tắt", 11f,
-                    sw.isChecked() ? Ui.accent(this) : Ui.muted(this),
-                    true);
-            state.setSingleLine(true);
-            row.addView(state);
-            row.setClickable(true);
-            row.setFocusable(true);
-            row.setBackground(Ui.boundedRipple(this, Ui.surface(this), 13));
-            row.setOnClickListener(v -> {
-                sw.setChecked(!sw.isChecked());
-                state.setText(sw.isChecked() ? "Bật" : "Tắt");
-                state.setTextColor(sw.isChecked()
-                        ? Ui.accent(this) : Ui.muted(this));
-            });
-        } else {
-            // Chevron/value chip: the cell itself is the button.
-            trailing.setVisibility(View.GONE);
-        }
     }
 
     /** Menu group card inside the sheet (no side margins/elevation). */
@@ -3472,6 +3513,9 @@ public abstract class AccountActivity extends Activity {
         long t0 = System.currentTimeMillis();
         super.onResume();
         AppLock.check(this, null);
+        // Overdue schedules run late / warn as soon as any account
+        // screen opens, not only from the main screen (1.9.17).
+        new Thread(() -> Scheduler.checkMissed(this)).start();
         // No reload ever on return/switch: the warm WebView shows the
         // page exactly as left; we only unpause its timers/scanning.
         if (webView != null) {

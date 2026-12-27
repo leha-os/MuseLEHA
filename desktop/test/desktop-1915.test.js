@@ -26,16 +26,16 @@ const profiles = require('../app/profiles');
 const sandbox = require('../app/sandbox');
 const backup = require('../app/backup');
 
-test('version 1.9.16 in desktop package.jsons and locks', () => {
+test('version 1.9.18 in desktop package.jsons and locks', () => {
   for (const rel of ['package.json', 'app/package.json']) {
-    assert.strictEqual(JSON.parse(read(rel)).version, '1.9.16');
+    assert.strictEqual(JSON.parse(read(rel)).version, '1.9.18');
   }
   for (const rel of ['package-lock.json', 'app/package-lock.json']) {
     const lock = JSON.parse(read(rel));
-    assert.strictEqual(lock.version, '1.9.16');
-    assert.strictEqual(lock.packages[''].version, '1.9.16');
+    assert.strictEqual(lock.version, '1.9.18');
+    assert.strictEqual(lock.packages[''].version, '1.9.18');
   }
-  assert.ok(read('app/renderer.js').includes('<b>1.9.16</b>'));
+  assert.ok(read('app/renderer.js').includes('<b>1.9.18</b>'));
 });
 
 test('menu: monochrome, one accent, wrap no ellipsis', () => {

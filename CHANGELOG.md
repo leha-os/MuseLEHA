@@ -6,6 +6,47 @@ versioning for the Android app (`android/version.properties`).
 
 <!-- CHANGELOG:INSERT -->
 
+## [1.9.18] - 2026-12-27
+
+Android (versionCode 45, cài đè) + Desktop chung số phiên bản.
+Menu tổ chức lại chuẩn 1 trang 1 cột, tối đa 2 lớp, 10 mục
+4 nhóm: Thường dùng (Đội Muse, Lịch gửi việc, Tải xuống) /
+Tài khoản (Tất cả tài khoản, Cài đặt tài khoản này, Ngủ đông
+& dữ liệu) / Trang hiện tại (thanh 3 nút) / Hệ thống (Cài đặt
+chung, Sao lưu & khôi phục, Kết nối chung), Giới thiệu ở dòng
+cuối. Bỏ trùng: token ở đầu Menu là trạng thái token, Thêm tài
+khoản trong Tất cả tài khoản, Lịch và Cài đặt tài khoản đi
+thẳng màn đích, Cài đặt chung không lặp Sao lưu/Kết nối/Giới
+thiệu. Strip bỏ khối Blue đặc ô đang chọn: viền Blue quanh
+avatar + tên Semibold Blue + gạch Blue nhỏ dưới tên, ô trong
+suốt cùng kích thước. Chữ phụ mọi màn Android 9sp Inter
+Light xám nhạt (#8A93A6 sáng / #8B96AC tối), tiêu đề giữ
+nổi bật, Menu vẫn 1 trang. Token đôi một đậm một nhạt:
+số phụ trước đậm/nổi, số tuần sau nhạt (strip pill, đầu
+Menu, danh sách tài khoản, Desktop rail); một số giữ đậm,
+không cắt %. Gồm mọi sửa 1.9.17.
+
+## [1.9.17] - 2026-12-27
+
+Android (versionCode 44, cài đè) + Desktop chung số phiên bản,
+không đổi tính năng. Sửa thanh tài khoản theo ảnh chị Ha 15:19
+27/12: ô đang chọn cùng kích thước/chiều cao ô thường, chỉ nền
+Blue đặc bo góc; avatar viền trắng mỏng, bỏ vòng tròn trắng lớn;
+pill token trắng chữ Blue đo theo nội dung, "100%·100%" hiện trọn
+không cắt dấu %. Màn Đội Muse phối hợp gọn 1 trang: bỏ thanh Workflow xanh và
+cặp nút Tất cả/Trao đổi chung trùng, thành viên chip 1 hàng,
+khối trống quy trình thu nhỏ, Dùng mẫu có sẵn là nút phụ, chỉ
+một nút chính xanh Gửi cho đội, giới hạn 1 dòng nhỏ cuối.
+Đổi màu tài khoản: lưới swatch màu thật, màu đang chọn viền
+đậm + tích trắng, chạm chọn đóng sheet (kể cả Kiểu giao diện).
+Lịch gửi việc: sửa toggle panel không tính lại giờ (lịch không
+gửi), trạng thái Bật/Tắt/quá giờ/lỗi rõ, file hiện tên+dung
+lượng, gửi thất bại giữ lịch tự gửi lại 15 phút tối đa 3 lần
+rồi giữ để Gửi ngay, log từng lần gửi.
+Badge đỏ tin mới: nhận diện chấm xanh chưa đọc cạnh tên chat,
+aria/badge số, dedupe theo href, quét lại khi trang chưa sẵn.
+Mọi thứ còn lại giữ nguyên 1.9.16, không mất tính năng.
+
 ## [1.9.16] - 2026-12-27
 
 Android (versionCode 43, cài đè) + Desktop giữ nguyên tính năng,

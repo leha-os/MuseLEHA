@@ -95,7 +95,9 @@ public class LibraryActivity extends Activity {
         TextView intro = Ui.label(this,
                 "Cập nhật một lần, mọi Muse nhận cùng một bản đã duyệt "
                 + "khi giao việc Đội Muse. Phiên bản " + lib.optInt("version", 0) + ".",
-                13.5f, Ui.muted(this), false);
+                11f, Ui.subtextColor(this), false);
+        intro.setTypeface(Ui.fontLight(this));
+        intro.setEllipsize(null);
         intro.setPadding(Ui.dp(this, 12), Ui.dp(this, 2), Ui.dp(this, 12), 0);
         body.addView(intro);
 

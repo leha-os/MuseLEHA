@@ -227,8 +227,7 @@ public class MainActivity extends Activity {
         TextView t = Ui.label(this, title, Ui.PAGE_TITLE_SP, Ui.text(this), true);
         t.setSingleLine(true);
         texts.addView(t);
-        TextView sub = Ui.label(this, "MuseLEHA", Ui.SECTION_SP,
-                Ui.muted(this), false);
+        TextView sub = Ui.subtext(this, "MuseLEHA");
         sub.setSingleLine(true);
         texts.addView(sub);
         bar.addView(texts, new LinearLayout.LayoutParams(0,
@@ -249,8 +248,10 @@ public class MainActivity extends Activity {
         for (int i = 0; i < modes.length; i++) {
             if (modes[i].equals(Ui.themeMode(this))) checked = i;
         }
-        Ui.choiceSheet(this, R.drawable.ic_palette, "Kiểu giao diện",
-                names, null, checked, i -> {
+        int[] swatches = {0xFF8E9AAF, 0xFFF6F7FA, 0xFF0D111C,
+                0xFF111111, 0xFFB3541E, 0xFF1B2748};
+        Ui.colorSheet(this, "Kiểu giao diện",
+                swatches, names, checked, i -> {
                     Ui.setThemeMode(this, modes[i]);
                     recreate();
                 });
@@ -359,17 +360,6 @@ public class MainActivity extends Activity {
                 v -> wireguardDialog(lockRec)));
         content.addView(security);
 
-        content.addView(Ui.groupTitle(this, R.drawable.ic_folder, "Sao lưu & khôi phục"));
-        LinearLayout data = Ui.card(this);
-        data.addView(Ui.menuRow(this, R.drawable.ic_save, "Sao lưu",
-                null, v -> startBackupFlow()));
-        data.addView(Ui.divider(this));
-        data.addView(Ui.menuRow(this, R.drawable.ic_restore, "Khôi phục",
-                null, v -> startRestoreFlow()));
-
-        content.addView(data);
-
-
         content.addView(Ui.groupTitle(this, R.drawable.ic_archive,
                 "Sao lưu tự động (nâng cao)"));
         LinearLayout autoBackup = Ui.card(this);
@@ -458,24 +448,6 @@ public class MainActivity extends Activity {
                 }, true));
         content.addView(danger);
 
-        content.addView(Ui.groupTitle(this, R.drawable.ic_info, "Ứng dụng"));
-        LinearLayout app = Ui.card(this);
-        app.addView(Ui.row(this, R.drawable.ic_link, "Kết nối chung",
-                "Đăng nhập một chỗ · các Muse dùng chung",
-                Ui.valueChevron(this, null), v -> {
-                    try {
-                        startActivity(new Intent(this,
-                                VaultActivity.class));
-                    } catch (Exception e) {
-                        Ui.toast(this, "Chưa mở được Kết nối chung",
-                                Toast.LENGTH_SHORT).show();
-                    }
-                }));
-        app.addView(Ui.divider(this));
-        app.addView(Ui.row(this, R.drawable.ic_info, "Giới thiệu", null,
-                Ui.valueChevron(this, "1.9.16"), v -> showAbout(true)));
-        content.addView(app);
-
         scroll.addView(content);
         shellBody.addView(scroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -492,15 +464,13 @@ public class MainActivity extends Activity {
         String current = pr.wireguardEnc == null
                 || pr.wireguardEnc.isEmpty() ? ""
                 : SandboxSecrets.decrypt(pr.wireguardEnc);
-        TextView info = Ui.label(this,
-                (current.isEmpty()
+        TextView info = Ui.subtext(this, (current.isEmpty()
                         ? "Chưa có cấu hình WireGuard. "
                         : "Đã lưu cấu hình mã hoá"
                                 + (pr.wireguardName.isEmpty() ? ""
                                         : " (" + pr.wireguardName + ")")
                                 + ". ")
-                        + WireGuard.NOT_CONNECTED_LABEL,
-                Ui.SECONDARY_SP, Ui.muted(this), false);
+                        + WireGuard.NOT_CONNECTED_LABEL);
         info.setEllipsize(null);
         box.addView(info);
         if (!current.isEmpty()) {
@@ -509,7 +479,7 @@ public class MainActivity extends Activity {
                 TextView sum = Ui.label(this, parsed.config.summary()
                         + (WireGuard.isFullTunnel(parsed.config)
                                 ? " · toàn bộ lưu lượng" : ""),
-                        Ui.SECONDARY_SP, Ui.text(this), false);
+                        10f, Ui.text(this), false);
                 sum.setEllipsize(null);
                 box.addView(sum);
             }
@@ -656,7 +626,8 @@ public class MainActivity extends Activity {
                         + "mã hoá. Mật khẩu chỉ lưu dạng mã hoá trên "
                         + "máy này; khôi phục ở máy khác cần nhập "
                         + "đúng mật khẩu này.",
-                Ui.SECONDARY_SP, Ui.muted(this), false);
+                Ui.SECONDARY_SP, Ui.subtextColor(this), false);
+        info.setTypeface(Ui.fontLight(this));
         info.setEllipsize(null);
         box.addView(info);
         final EditText pw = new EditText(this);
@@ -840,7 +811,8 @@ public class MainActivity extends Activity {
         box.addView(name);
         TextView desc = Ui.label(this,
                 "Không gian làm việc đa tài khoản Muse trên Android và Windows.",
-                Ui.FIELD_LABEL_SP, Ui.muted(this), false);
+                11f, Ui.subtextColor(this), false);
+        desc.setTypeface(Ui.fontLight(this));
         desc.setGravity(Gravity.CENTER);
         desc.setEllipsize(null);
         desc.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP),
@@ -885,7 +857,7 @@ public class MainActivity extends Activity {
         infoLp.setMargins(0, Ui.dp(this, Ui.SPACING_DP * 3), 0, 0);
         info.setLayoutParams(infoLp);
         String[][] infoRows = {
-                {"Phiên bản", "1.9.16"},
+                {"Phiên bản", "1.9.18"},
                 {"Ngày phát hành", "27/12/2026"},
                 {"Phát triển bởi", "Le Ha"},
                 {"Copyright", "© 2026 Le Ha"},
@@ -898,8 +870,7 @@ public class MainActivity extends Activity {
             row.setMinimumHeight(Ui.dp(this, Ui.SPACING_DP * 8));
             row.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), 0,
                     Ui.dp(this, Ui.PAGE_MARGIN_DP), 0);
-            TextView k = Ui.label(this, infoRows[i][0], Ui.SECONDARY_SP,
-                    Ui.muted(this), false);
+            TextView k = Ui.subtext(this, infoRows[i][0]);
             row.addView(k, new LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             TextView val = Ui.label(this, infoRows[i][1], Ui.FIELD_LABEL_SP,

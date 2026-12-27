@@ -71,7 +71,7 @@ test('1.9.7 UI: About screen text and external buttons', () => {
     'Đội Muse phối hợp giao việc và kiểm chéo',
     'Tự duyệt, tự tải file và lịch gửi việc theo từng tài khoản',
   ]) assert.ok(renderer.includes(feature), feature);
-  for (const row of ['Phiên bản', '1.9.16', 'Ngày phát hành', '27/12/2026',
+  for (const row of ['Phiên bản', '1.9.18', 'Ngày phát hành', '27/12/2026',
     'Phát triển bởi', 'Le Ha', 'Copyright', '© 2026 Le Ha',
     'Apache License 2.0', 'GitHub', 'Kiểm tra cập nhật']) {
     assert.ok(renderer.includes(row), row);

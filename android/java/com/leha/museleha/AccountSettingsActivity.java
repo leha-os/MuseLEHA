@@ -127,8 +127,7 @@ public class AccountSettingsActivity extends Activity {
                 Ui.text(this), true);
         titleView.setSingleLine(true);
         titleTexts.addView(titleView);
-        TextView sub = Ui.label(this, "Cài đặt tài khoản · MuseLEHA",
-                Ui.SECTION_SP, Ui.muted(this), false);
+        TextView sub = Ui.subtext(this, "Cài đặt tài khoản · MuseLEHA");
         sub.setSingleLine(true);
         titleTexts.addView(sub);
         header.addView(titleTexts, new LinearLayout.LayoutParams(0,
@@ -803,10 +802,12 @@ public class AccountSettingsActivity extends Activity {
     }
 
     private void colorDialog(final Store.Account account) {
-        int[] icons = new int[Store.PALETTE_NAMES.length];
-        java.util.Arrays.fill(icons, R.drawable.ic_palette);
-        Ui.choiceSheet(this, R.drawable.ic_palette, "Đổi màu tài khoản",
-                Store.PALETTE_NAMES, icons, -1, which -> {
+        int sel = -1;
+        for (int i = 0; i < Store.PALETTE.length; i++) {
+            if (Store.PALETTE[i] == account.color) sel = i;
+        }
+        Ui.colorSheet(this, "Đổi màu tài khoản",
+                Store.PALETTE, Store.PALETTE_NAMES, sel, which -> {
                     account.color = Store.PALETTE[which];
                     save(account);
                     rebuild();
@@ -1147,11 +1148,18 @@ public class AccountSettingsActivity extends Activity {
                 ? new SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
                         .format(new Date(job.nextRun))
                 : job.timeLabel();
-        String attach = job.attachments.isEmpty() ? ""
-                : " · " + job.attachments.size() + " file";
-        TextView meta = Ui.label(this,
-                when + " · " + job.repeatLabel() + attach,
-                Ui.SECONDARY_SP, Ui.muted(this), false);
+        String attach = job.attachments.isEmpty() ? " · không file"
+                : " · " + job.attachments.get(0).name + " ("
+                        + Backup.humanSize(job.attachments.get(0).size) + ")"
+                        + (job.attachments.size() > 1
+                                ? " +" + (job.attachments.size() - 1) : "");
+        boolean handled = job.occurrenceKey(job.nextRun)
+                .equals(job.lastRunKey);
+        String status = ScheduleLogic.statusLabel(job.enabled, job.nextRun,
+                System.currentTimeMillis(), handled, job.lastError);
+        TextView meta = Ui.subtext(this, status + " · " + when + " · " + job.repeatLabel() + attach
+                        + (job.lastError == null || job.lastError.isEmpty()
+                                ? "" : " · " + job.lastError));
         meta.setSingleLine(true);
         texts.addView(meta);
         row.addView(texts, new LinearLayout.LayoutParams(0,
@@ -1170,9 +1178,16 @@ public class AccountSettingsActivity extends Activity {
             job.enabled = checked;
             if (checked) {
                 job.nextRun = Jobs.computeNextRun(job, System.currentTimeMillis());
+                job.retryCount = 0;
+                if (job.nextRun <= 0) {
+                    job.enabled = false;
+                    Ui.toast(this, "Ngày giờ đã qua, chạm lịch để chọn lại",
+                            Toast.LENGTH_LONG).show();
+                }
             }
             Jobs.upsert(this, job);
-            Scheduler.schedule(this, job);
+            if (job.enabled) Scheduler.schedule(this, job);
+            else Scheduler.cancel(this, job);
             rebuild();
         }));
         return row;
@@ -1248,8 +1263,7 @@ public class AccountSettingsActivity extends Activity {
             name.setSingleLine(true);
             name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
             texts.addView(name);
-            texts.addView(Ui.label(this, Backup.humanSize(at.size), Ui.SECONDARY_SP,
-                    Ui.muted(this), false));
+            texts.addView(Ui.subtext(this, Backup.humanSize(at.size)));
             row.addView(texts, new LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             View remove = Ui.iconButton(this, R.drawable.ic_x, "Bỏ file",
@@ -1469,7 +1483,7 @@ public class AccountSettingsActivity extends Activity {
         box.addView(urlInput);
 
         box.addView(Ui.fieldLabel(this, "File đính kèm"));
-        attachTotal = Ui.label(this, "", Ui.SECONDARY_SP, Ui.muted(this), false);
+        attachTotal = Ui.subtext(this, "");
         box.addView(attachTotal);
         attachBox = new LinearLayout(this);
         attachBox.setOrientation(LinearLayout.VERTICAL);

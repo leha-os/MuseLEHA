@@ -160,12 +160,7 @@ public class TeamActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         for (View action : topActions) bar.addView(action);
         root.addView(bar);
-        LinearLayout tabs = new LinearLayout(this);
-        tabs.setOrientation(LinearLayout.HORIZONTAL);
-        tabs.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP), Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP));
-        View wfTab = Ui.iconLabelButton(this, R.drawable.ic_users, "Workflow", true, false, v -> { screen = SCREEN_LIST; render(); });
-        tabs.addView(wfTab, new LinearLayout.LayoutParams(0, Ui.dp(this, Ui.TOUCH_MIN_DP), 1f));
-        root.addView(tabs);
+        // 1.9.17 (Ha 27/12): no big blue Workflow tab bar.
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         LinearLayout body = new LinearLayout(this);
@@ -273,20 +268,28 @@ public class TeamActivity extends Activity {
         body.addView(stepper());
         renderCommonFrame(body);
         if (workflows.isEmpty()) {
-            body.addView(Ui.emptyState(this, R.drawable.ic_users,
-                    "Chưa có quy trình phối hợp",
-                    "Tạo quy trình để các Muse tự phối hợp.",
-                    "Tạo quy trình đầu tiên", R.drawable.ic_plus,
-                    v -> startCreate()));
-            LinearLayout tpl = new LinearLayout(this);
-            tpl.setOrientation(LinearLayout.HORIZONTAL);
-            tpl.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), 0, Ui.dp(this, Ui.PAGE_MARGIN_DP), 0);
+            LinearLayout empty = Ui.card(this);
+            TextView et = Ui.label(this, "Chưa có quy trình phối hợp",
+                    13f, Ui.muted(this), false);
+            et.setGravity(Gravity.CENTER);
+            et.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 4));
+            empty.addView(et);
+            LinearLayout btns = new LinearLayout(this);
+            btns.setOrientation(LinearLayout.HORIZONTAL);
+            btns.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), 0,
+                    Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, 8));
+            btns.addView(Ui.iconLabelButton(this, R.drawable.ic_plus,
+                    "Tạo quy trình", false, false, v -> startCreate()),
+                    new LinearLayout.LayoutParams(0, Ui.dp(this, 40), 1f));
             View tplBtn = Ui.iconLabelButton(this, R.drawable.ic_zap,
-                    "Dùng mẫu có sẵn", true, false,
+                    "Dùng mẫu có sẵn", false, false,
                     v -> chooseTemplate());
-            tpl.addView(tplBtn, new LinearLayout.LayoutParams(0,
-                    Ui.dp(this, Ui.PRIMARY_BUTTON_HEIGHT_DP), 1f));
-            body.addView(tpl);
+            LinearLayout.LayoutParams tplLp = new LinearLayout.LayoutParams(
+                    0, Ui.dp(this, 40), 1f);
+            tplLp.setMargins(Ui.dp(this, 8), 0, 0, 0);
+            btns.addView(tplBtn, tplLp);
+            empty.addView(btns);
+            body.addView(empty);
         } else {
             body.addView(Ui.groupTitle(this, R.drawable.ic_list, "Quy trình"));
             for (TeamStore.Workflow wf : workflows) {
@@ -299,102 +302,57 @@ public class TeamActivity extends Activity {
             tpl2.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP),
                     Ui.dp(this, Ui.PAGE_MARGIN_DP), 0);
             tpl2.addView(Ui.iconLabelButton(this, R.drawable.ic_zap,
-                    "Workflow mẫu", false, false, v -> chooseTemplate()),
-                    new LinearLayout.LayoutParams(0, Ui.dp(this, Ui.PRIMARY_BUTTON_HEIGHT_DP), 1f));
+                    "Dùng mẫu có sẵn", false, false, v -> chooseTemplate()),
+                    new LinearLayout.LayoutParams(0, Ui.dp(this, 40), 1f));
             body.addView(tpl2);
         }
-        body.addView(Ui.groupTitle(this, R.drawable.ic_info, "Giới hạn cần biết"));
-        LinearLayout note = Ui.card(this);
-        TextView noteText = Ui.label(this,
-                "Chạy qua web Muse; bật Tự tải tệp để thu file. "
-                        + "Bạn duyệt bản final trước khi gửi ra ngoài.",
-                Ui.SECONDARY_SP, Ui.muted(this), false);
+        TextView noteText = Ui.subtext(this,
+                "Giới hạn: chạy qua web Muse · bật Tự tải tệp để thu file"
+                        + " · bạn duyệt final trước khi gửi ra ngoài.");
         noteText.setEllipsize(null);
-        noteText.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, 6),
-                Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, 12));
-        noteText.setLineSpacing(Ui.dp(this, Ui.SPACING_DP / 2), 1f);
-        note.addView(noteText);
-        body.addView(note);
+        noteText.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, 8),
+                Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, 4));
+        body.addView(noteText);
     }
 
-    /** Compact stepper: Làm → Kiểm chéo → Chốt final, one row in a card. */
+    /** One small muted line (1.9.17): Làm → Kiểm chéo → Chốt final. */
     private View stepper() {
-        LinearLayout card = Ui.groupedCard(this);
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER);
-        row.setMinimumHeight(Ui.dp(this, Ui.TOUCH_MIN_DP));
-        row.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP),
-                Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP * 2));
-        row.setContentDescription("Làm → Kiểm chéo → Chốt final");
-        String[] steps = {"Làm", "Kiểm chéo", "Chốt final"};
-        int[] icons = {R.drawable.ic_edit, R.drawable.ic_search,
-                R.drawable.ic_check_circle};
-        for (int i = 0; i < steps.length; i++) {
-            if (i > 0) {
-                TextView arrow = Ui.label(this, "→", Ui.FIELD_LABEL_SP,
-                        Ui.muted(this), true);
-                arrow.setPadding(Ui.dp(this, Ui.SPACING_DP * 2), 0,
-                        Ui.dp(this, Ui.SPACING_DP * 2), 0);
-                row.addView(arrow);
-            }
-            row.addView(Ui.icon(this, icons[i], Ui.accent(this),
-                    Ui.ICON_GLYPH_DP - 4));
-            TextView step = Ui.label(this, steps[i], Ui.FIELD_LABEL_SP,
-                    Ui.text(this), true);
-            step.setSingleLine(true);
-            step.setPadding(Ui.dp(this, Ui.SPACING_DP), 0, 0, 0);
-            row.addView(step);
-        }
-        card.addView(row);
-        return card;
+        TextView t = Ui.subtext(this, "Làm → Kiểm chéo → Chốt final");
+        t.setGravity(Gravity.CENTER);
+        t.setSingleLine(true);
+        t.setPadding(0, Ui.dp(this, 2), 0, Ui.dp(this, 2));
+        return t;
     }
 
-    /** Member chip: avatar + name + role (Chủ đội/Thành viên) + status
-     *  dot + "Đang mở"/"Chưa mở". Chips scroll sideways so the status,
-     *  chat and composer stay on one screen. */
+    /** Compact member chip (1.9.17): avatar + name + status dot,
+     *  one line, never clipped; role/status in content description. */
     private View memberChip(View avatar, String name, String role, boolean open) {
         LinearLayout chip = new LinearLayout(this);
         chip.setOrientation(LinearLayout.HORIZONTAL);
         chip.setGravity(Gravity.CENTER_VERTICAL);
-        chip.setMinimumHeight(Ui.dp(this, Ui.TOUCH_MIN_DP));
-        chip.setPadding(Ui.dp(this, Ui.SPACING_DP * 2), Ui.dp(this, Ui.SPACING_DP),
-                Ui.dp(this, 12), Ui.dp(this, Ui.SPACING_DP));
-        chip.setBackground(Ui.rounded(Ui.surface(this), Ui.dp(this, Ui.RADIUS_BUTTON)));
+        chip.setMinimumHeight(Ui.dp(this, 36));
+        chip.setPadding(Ui.dp(this, 6), Ui.dp(this, 4),
+                Ui.dp(this, 10), Ui.dp(this, 4));
+        chip.setBackground(Ui.rounded(Ui.surface(this), Ui.dp(this, 18)));
         chip.setElevation(Ui.dp(this, 1));
         chip.setContentDescription(name + " · " + role + " · "
                 + (open ? "Đang mở" : "Chưa mở"));
         chip.addView(avatar);
-        LinearLayout texts = new LinearLayout(this);
-        texts.setOrientation(LinearLayout.VERTICAL);
-        texts.setPadding(Ui.dp(this, Ui.SPACING_DP), 0, 0, 0);
-        TextView n = Ui.label(this, name, Ui.FIELD_LABEL_SP, Ui.text(this), true);
+        TextView n = Ui.label(this, name, 13f, Ui.text(this), true);
         n.setSingleLine(true);
-        texts.addView(n);
-        LinearLayout status = new LinearLayout(this);
-        status.setOrientation(LinearLayout.HORIZONTAL);
-        status.setGravity(Gravity.CENTER_VERTICAL);
+        n.setPadding(Ui.dp(this, 6), 0, Ui.dp(this, 6), 0);
+        chip.addView(n);
         View dot = new View(this);
         dot.setBackground(Ui.circle(open ? Ui.success(this) : Ui.muted(this)));
-        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(
-                Ui.dp(this, Ui.SPACING_DP * 2), Ui.dp(this, Ui.SPACING_DP * 2));
-        dotLp.setMargins(0, 0, Ui.dp(this, Ui.SPACING_DP), 0);
-        dot.setLayoutParams(dotLp);
-        status.addView(dot);
-        TextView st = Ui.label(this, role + " · " + (open ? "Đang mở" : "Chưa mở"),
-                Ui.SECTION_SP, Ui.muted(this), false);
-        st.setSingleLine(true);
-        status.addView(st);
-        texts.addView(status);
-        chip.addView(texts);
+        dot.setLayoutParams(new LinearLayout.LayoutParams(
+                Ui.dp(this, 8), Ui.dp(this, 8)));
+        chip.addView(dot);
         return chip;
     }
 
     /** One common frame: presence, threads, messages/product
      *  cards with approval, composer with auto-relay toggle. */
     private void renderCommonFrame(LinearLayout body) {
-        body.addView(Ui.groupTitle(this, R.drawable.ic_message,
-                "Khung trao đổi chung"));
         // Presence chips: Bạn (Chủ đội) + every used Muse (Thành viên).
         java.util.List<Integer> warm = Store.openOrder(this);
         LinearLayout chipRow = new LinearLayout(this);
@@ -402,12 +360,11 @@ public class TeamActivity extends Activity {
         chipRow.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP),
                 Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP));
         View you = memberChip(Ui.avatar(this, "B", Ui.accent(this),
-                Ui.ICON_BOX_DP - 4, Ui.FIELD_LABEL_SP), "Bạn", "Chủ đội", true);
+                24, 11f), "Bạn", "Chủ đội", true);
         chipRow.addView(you);
         for (Store.Account a : Store.loadAccounts(this)) {
             if (!a.used()) continue;
-            View chip = memberChip(Ui.avatarView(this, a, Ui.ICON_BOX_DP - 4,
-                    Ui.FIELD_LABEL_SP), a.displayName(), "Thành viên",
+            View chip = memberChip(Ui.avatarView(this, a, 24, 11f), a.displayName(), "Thành viên",
                     warm.contains(a.slot));
             LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -424,24 +381,9 @@ public class TeamActivity extends Activity {
 
         java.util.List<TeamChatStore.Message> messages =
                 TeamChatStore.load(this);
-        // Thread filter chips: Tất cả / Trao đổi chung / workflows.
-        LinearLayout chips = new LinearLayout(this);
-        chips.setOrientation(LinearLayout.HORIZONTAL);
-        chips.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP),
-                Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP * 2));
-        String[][] chipDefs = {{"all", "Tất cả"},
-                {"direct", "Trao đổi chung"}};
-        for (String[] def : chipDefs) {
-            final String key = def[0];
-            View b = Ui.iconLabelButton(this, R.drawable.ic_message,
-                    def[1], key.equals(teamThread), false,
-                    v -> { teamThread = key; render(); });
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    0, Ui.dp(this, Ui.TOUCH_MIN_DP), 1f);
-            if (!"all".equals(key)) lp.setMargins(Ui.dp(this, Ui.SPACING_DP * 2), 0, 0, 0);
-            chips.addView(b, lp);
-        }
-        body.addView(chips);
+        // 1.9.17: duplicate Tất cả/Trao đổi chung filter removed;
+        // the feed always shows everything.
+        teamThread = "all";
 
         LinearLayout feed = Ui.card(this);
         int shown = 0;
@@ -488,9 +430,7 @@ public class TeamActivity extends Activity {
             }
         }
         if (shown == 0) {
-            TextView empty = Ui.label(this,
-                    "Chưa có trao đổi nào. Nhắn ở ô dưới để giao việc cho cả đội.",
-                    Ui.SECONDARY_SP, Ui.muted(this), false);
+            TextView empty = Ui.subtext(this, "Chưa có trao đổi nào. Nhắn ở ô dưới để giao việc cho cả đội.");
             empty.setEllipsize(null);
             empty.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, 6),
                     Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, 12));
@@ -528,8 +468,8 @@ public class TeamActivity extends Activity {
         composer.addView(Ui.divider(this));
         composer.addView(Ui.row(this, R.drawable.ic_send,
                 "Tự chuyển tiếp",
-                teamAutoRelay ? "Gửi thẳng vào ô soạn tin của Muse nhận"
-                        : "Đăng vào khung chung, chờ duyệt mới gửi",
+                teamAutoRelay ? "Gửi thẳng vào ô soạn tin"
+                        : "Chờ duyệt mới gửi",
                 Ui.toggle(this, teamAutoRelay,
                         v -> { teamAutoRelay = v; render(); }), null));
         EditText input = new EditText(this);
@@ -632,15 +572,14 @@ public class TeamActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         head.addView(statusPill(wf));
         card.addView(head);
-        TextView roles = Ui.label(this, roleLine(wf), Ui.SECONDARY_SP, Ui.muted(this), false);
+        TextView roles = Ui.subtext(this, roleLine(wf));
         roles.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP), Ui.dp(this, Ui.PAGE_MARGIN_DP), 0);
         roles.setSingleLine(false);
         roles.setMaxLines(2);
         roles.setEllipsize(null);
         card.addView(roles);
-        TextView wake = Ui.label(this, wakeupLine(wf)
-                + " · tối đa " + wf.maxRounds + " vòng kiểm chéo",
-                Ui.SECONDARY_SP, Ui.muted(this), false);
+        TextView wake = Ui.subtext(this, wakeupLine(wf)
+                + " · tối đa " + wf.maxRounds + " vòng kiểm chéo");
         wake.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP / 2), Ui.dp(this, Ui.PAGE_MARGIN_DP), 0);
         wake.setSingleLine(false);
         wake.setMaxLines(2);
@@ -748,7 +687,9 @@ public class TeamActivity extends Activity {
             TextView gateText = Ui.label(this,
                     "Chốt final đã xong. Xem báo cáo rồi duyệt để gửi tới đích, "
                             + "hoặc không gửi ra ngoài.",
-                    Ui.FIELD_LABEL_SP, Ui.muted(this), false);
+                    Ui.FIELD_LABEL_SP, Ui.subtextColor(this), false);
+            gateText.setTypeface(Ui.fontLight(this));
+            gateText.setTextSize(11f);
             gateText.setEllipsize(null);
             gateText.setPadding(Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, 8),
                     Ui.dp(this, Ui.PAGE_MARGIN_DP), Ui.dp(this, Ui.SPACING_DP));
@@ -1040,7 +981,7 @@ public class TeamActivity extends Activity {
                 () -> startTemplate(t, router, false)));
         actions.add(Ui.cancelAction());
         ScrollView scroll = new ScrollView(this);
-        TextView tv = Ui.label(this, msg.toString(), Ui.SECONDARY_SP,
+        TextView tv = Ui.label(this, msg.toString(), 10f,
                 Ui.text(this), false);
         tv.setEllipsize(null);
         tv.setLineSpacing(Ui.dp(this, Ui.SPACING_DP / 2), 1f);
@@ -1149,10 +1090,8 @@ public class TeamActivity extends Activity {
                 "Checklist chất lượng"));
         LinearLayout checklistCard = Ui.card(this);
         LinearLayout checklistPad = padded(checklistCard);
-        TextView checklistHint = Ui.label(this,
-                "Mỗi dòng một tiêu chí. Muse Kiểm chéo chấm từng mục, "
-                        + "chưa đạt sẽ gửi lỗi về Muse Làm sửa.",
-                Ui.SECONDARY_SP, Ui.muted(this), false);
+        TextView checklistHint = Ui.subtext(this, "Mỗi dòng một tiêu chí. Muse Kiểm chéo chấm từng mục, "
+                        + "chưa đạt sẽ gửi lỗi về Muse Làm sửa.");
         checklistHint.setEllipsize(null);
         checklistHint.setLineSpacing(Ui.dp(this, Ui.SPACING_DP / 2), 1f);
         checklistPad.addView(checklistHint);

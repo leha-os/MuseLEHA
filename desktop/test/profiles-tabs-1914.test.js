@@ -229,10 +229,10 @@ test('wiring: main/renderer/preload carry profiles + tab cap', () => {
   assert.ok(main.includes('Mở trong thẻ mới'));
 });
 
-test('desktop version 1.9.16 + About date', () => {
+test('desktop version 1.9.18 + About date', () => {
   assert.strictEqual(
-    JSON.parse(read('desktop/package.json')).version, '1.9.16');
-  assert.ok(read('desktop/app/renderer.js').includes('<b>1.9.16</b>'));
+    JSON.parse(read('desktop/package.json')).version, '1.9.18');
+  assert.ok(read('desktop/app/renderer.js').includes('<b>1.9.18</b>'));
   assert.ok(read('desktop/app/renderer.js')
     .includes('<b>27/12/2026</b>'));
 });

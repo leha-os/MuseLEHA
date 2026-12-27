@@ -39,7 +39,8 @@ import java.util.function.Consumer;
  * compact like the Menu sheet, not Menu enlarged to them):
  * page margin 12dp, header 48dp, page title 16sp, section 10.5sp,
  * setting row min 44dp, icon box 30dp, row text 13.5sp,
- * secondary 10sp Light muted, input/primary button 44dp, field label 12sp,
+ * secondary/subtext 9sp Inter Light pale grey (Ha 27/12:
+ * "chữ phụ xám nhỏ thôi"), input/primary button 44dp, field label 12sp,
  * radio/touch min 44dp, card radius 16dp, button/input radius 12dp,
  * 4dp spacing unit. Light bg #F5F6FA / dark bg #0F1117 (existing palette,
  * see colour methods below). Every action is a vector icon + Vietnamese
@@ -65,7 +66,8 @@ public final class Ui {
     public static final int ICON_BOX_DP = 30;
     public static final int ICON_GLYPH_DP = 17;
     public static final float ROW_TEXT_SP = 13.5f;
-    public static final float SECONDARY_SP = 10f;
+    /** Subtext (chữ phụ): 9sp Inter Light, pale grey. */
+    public static final float SECONDARY_SP = 9f;
     public static final int INPUT_HEIGHT_DP = 44;
     public static final int PRIMARY_BUTTON_HEIGHT_DP = 44;
     public static final float FIELD_LABEL_SP = 12f;
@@ -90,6 +92,11 @@ public final class Ui {
     public static final int TEXT_DARK = 0xFFF0F4FA;
     public static final int MUTED_LIGHT = 0xFF6B7488;
     public static final int MUTED_DARK = 0xFFA3ADC0;
+    /** Subtext grey: paler than muted (light) / dimmer (dark),
+     *  so titles stand out. Light #8A93A6 on white, dark
+     *  #8B96AC on #181E2E. */
+    public static final int SUBTEXT_LIGHT = 0xFF8A93A6;
+    public static final int SUBTEXT_DARK = 0xFF8B96AC;
     public static final int DIVIDER_LIGHT = 0xFFE4E8F0;
     public static final int DIVIDER_DARK = 0xFF2A3246;
 
@@ -209,6 +216,13 @@ public final class Ui {
         if (is(ctx, "warm")) return 0xFF8A6F57;
         if (is(ctx, "midnight")) return 0xFF93A7D4;
         return night(ctx) ? MUTED_DARK : MUTED_LIGHT;
+    }
+    /** Pale grey for subtext only (icons/sections keep muted). */
+    public static int subtextColor(Context ctx) {
+        if (is(ctx, "mono")) return 0xFF8A8A8A;
+        if (is(ctx, "warm")) return 0xFFA68B6E;
+        if (is(ctx, "midnight")) return 0xFF7E90B8;
+        return night(ctx) ? SUBTEXT_DARK : SUBTEXT_LIGHT;
     }
     public static int danger(Context ctx) { return night(ctx) ? 0xFFFF8A80 : 0xFFC62828; }
     public static int success(Context ctx) { return night(ctx) ? 0xFF69D58C : 0xFF1E8E4F; }
@@ -772,11 +786,59 @@ public final class Ui {
         return tv;
     }
 
-    /** Secondary/supporting label: 12sp muted. */
-    public static TextView secondaryLabel(Context ctx, String text) {
-        TextView tv = label(ctx, text, SECONDARY_SP, muted(ctx), false);
+    /** Subtext label: 9sp Inter Light, pale grey, wraps. */
+    public static TextView subtext(Context ctx, CharSequence text) {
+        TextView tv = label(ctx, text == null ? "" : text.toString(),
+                SECONDARY_SP, subtextColor(ctx), false);
+        tv.setText(text);
+        tv.setTypeface(fontLight(ctx));
         tv.setEllipsize(null);
+        tv.setLineSpacing(0f, 1.08f);
         return tv;
+    }
+
+    /** Secondary/supporting label = subtext. */
+    public static TextView secondaryLabel(Context ctx, String text) {
+        return subtext(ctx, text);
+    }
+
+    /**
+     * Token pair text (Ha 27/12): additional (first) BOLD and
+     * prominent, weekly (second) Light pale grey, so the two
+     * numbers are told apart at a glance. Single meter stays
+     * bold. Pass null for a missing meter.
+     */
+    public static CharSequence tokenPair(Context ctx, String before,
+            String additional, String middle, String weekly,
+            String after) {
+        android.text.SpannableStringBuilder b =
+                new android.text.SpannableStringBuilder();
+        if (before != null) b.append(before);
+        if (additional != null) {
+            int s = b.length(); b.append(additional);
+            b.setSpan(new android.text.style.StyleSpan(
+                    android.graphics.Typeface.BOLD), s, b.length(),
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            b.setSpan(new android.text.style.ForegroundColorSpan(
+                    text(ctx)), s, b.length(),
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        if (additional != null && weekly != null && middle != null) {
+            b.append(middle);
+        }
+        if (weekly != null) {
+            int s = b.length(); b.append(weekly);
+            boolean dual = additional != null;
+            b.setSpan(new android.text.style.StyleSpan(dual
+                    ? android.graphics.Typeface.NORMAL
+                    : android.graphics.Typeface.BOLD), s, b.length(),
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            b.setSpan(new android.text.style.ForegroundColorSpan(
+                    dual ? subtextColor(ctx) : text(ctx)), s, b.length(),
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        if (after != null) b.append(after);
+        return b;
     }
 
     /** Back-compat section header (prefer groupTitle with an icon). */
@@ -865,18 +927,18 @@ public final class Ui {
      * One icon + label row: leading icon tile, title (+ optional sublabel),
      * trailing view right. Whole row clickable when listener given.
      */
-    public static LinearLayout row(Context ctx, int resId, String title, String sub,
+    public static LinearLayout row(Context ctx, int resId, String title, CharSequence sub,
                                    View trailing, View.OnClickListener click) {
         return row(ctx, resId, title, sub, trailing, click, false);
     }
 
-    public static LinearLayout row(Context ctx, int resId, String title, String sub,
+    public static LinearLayout row(Context ctx, int resId, String title, CharSequence sub,
                                    View trailing, View.OnClickListener click,
                                    boolean danger) {
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        boolean twoLine = sub != null && !sub.isEmpty();
+        boolean twoLine = sub != null && sub.length() > 0;
         row.setMinimumHeight(dp(ctx, twoLine
                 ? TWO_LINE_ROW_MIN_DP : SETTING_ROW_MIN_DP));
         row.setPadding(dp(ctx, PAGE_MARGIN_DP), dp(ctx, 6),
@@ -913,11 +975,9 @@ public final class Ui {
         t.setLineSpacing(0f, 1.08f);
         texts.addView(t);
         if (twoLine) {
-            TextView s = label(ctx, sub, SECONDARY_SP, muted(ctx), false);
+            TextView s = subtext(ctx, sub);
             s.setSingleLine(false);
             s.setMaxLines(2);
-            s.setEllipsize(null);
-            s.setLineSpacing(0f, 1.08f);
             s.setPadding(0, dp(ctx, SPACING_DP / 2), 0, 0);
             texts.addView(s);
         }
@@ -953,14 +1013,14 @@ public final class Ui {
     }
 
     /** Back-compat row without icon (prefer the icon overload). */
-    public static LinearLayout row(Context ctx, String title, String sub,
+    public static LinearLayout row(Context ctx, String title, CharSequence sub,
                                    View trailing, View.OnClickListener click) {
         return row(ctx, 0, title, sub, trailing, click);
     }
 
     /** Menu row: icon + label (+ sub), chevron unless a trailing is given. */
     public static LinearLayout menuRow(Context ctx, int resId, String title,
-                                       String sub, View.OnClickListener click) {
+                                       CharSequence sub, View.OnClickListener click) {
         return row(ctx, resId, title, sub, valueChevron(ctx, null), click);
     }
 
@@ -1056,7 +1116,7 @@ public final class Ui {
         t.setGravity(Gravity.CENTER);
         box.addView(t);
         if (sub != null && !sub.isEmpty()) {
-            TextView s = label(ctx, sub, SECONDARY_SP, muted(ctx), false);
+            TextView s = subtext(ctx, sub);
             s.setGravity(Gravity.CENTER);
             s.setPadding(0, dp(ctx, SPACING_DP), 0, 0);
             box.addView(s);
@@ -1163,7 +1223,8 @@ public final class Ui {
         root.addView(header);
 
         if (message != null && !message.isEmpty()) {
-            TextView m = label(ctx, message, FIELD_LABEL_SP, muted(ctx), false);
+            TextView m = subtext(ctx, message);
+            m.setTextSize(10f); // sheet description: a touch above 9sp subtext
             m.setEllipsize(null);
             m.setPadding(0, dp(ctx, SPACING_DP * 2), 0, 0);
             m.setLineSpacing(dp(ctx, 3), 1f);
@@ -1285,6 +1346,80 @@ public final class Ui {
         ScrollView scroll = new ScrollView(ctx);
         scroll.addView(card);
         holder[0] = sheet(ctx, titleIcon, title, null, scroll,
+                java.util.Collections.singletonList(
+                        new Action(R.drawable.ic_x, "Đóng", false, false, null)));
+        return holder[0];
+    }
+
+    /**
+     * Colour swatch grid (1.9.17, Ha 27/12): real colour discs with
+     * the exact hex, small name under each, selected = dark ring +
+     * white check. Tap picks immediately and closes. 5 columns so
+     * 15 colours fit one screen without scrolling.
+     */
+    public static AlertDialog colorSheet(Context ctx, String title,
+                                         int[] colors, String[] names,
+                                         int selectedIndex,
+                                         Consumer<Integer> onPick) {
+        LinearLayout grid = new LinearLayout(ctx);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        final AlertDialog[] holder = new AlertDialog[1];
+        int cols = 5;
+        for (int r = 0; r * cols < colors.length; r++) {
+            LinearLayout row = new LinearLayout(ctx);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            for (int c = 0; c < cols; c++) {
+                int i = r * cols + c;
+                LinearLayout cell = new LinearLayout(ctx);
+                cell.setOrientation(LinearLayout.VERTICAL);
+                cell.setGravity(Gravity.CENTER_HORIZONTAL);
+                cell.setPadding(0, dp(ctx, 6), 0, dp(ctx, 6));
+                if (i < colors.length) {
+                    final int index = i;
+                    boolean sel = i == selectedIndex;
+                    android.widget.FrameLayout disc =
+                            new android.widget.FrameLayout(ctx);
+                    GradientDrawable bg = new GradientDrawable();
+                    bg.setShape(GradientDrawable.OVAL);
+                    bg.setColor(colors[i]);
+                    bg.setStroke(dp(ctx, sel ? 3 : 1),
+                            sel ? text(ctx) : dividerColor(ctx));
+                    disc.setBackground(bg);
+                    disc.setLayoutParams(new LinearLayout.LayoutParams(
+                            dp(ctx, 48), dp(ctx, 48)));
+                    if (sel) {
+                        ImageView check = icon(ctx, R.drawable.ic_check,
+                                Color.WHITE, 22);
+                        check.setLayoutParams(
+                                new android.widget.FrameLayout.LayoutParams(
+                                        dp(ctx, 22), dp(ctx, 22),
+                                        Gravity.CENTER));
+                        disc.addView(check);
+                    }
+                    cell.addView(disc);
+                    TextView n = label(ctx,
+                            names != null && i < names.length
+                                    ? names[i] : "", 10f,
+                            sel ? text(ctx) : muted(ctx), sel);
+                    n.setGravity(Gravity.CENTER);
+                    n.setSingleLine(true);
+                    n.setPadding(0, dp(ctx, 4), 0, 0);
+                    cell.addView(n);
+                    cell.setClickable(true);
+                    cell.setFocusable(true);
+                    cell.setContentDescription(names != null
+                            && i < names.length ? names[i] : "Màu");
+                    cell.setOnClickListener(v -> {
+                        if (holder[0] != null) holder[0].dismiss();
+                        onPick.accept(index);
+                    });
+                }
+                row.addView(cell, new LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            }
+            grid.addView(row);
+        }
+        holder[0] = sheet(ctx, R.drawable.ic_palette, title, null, grid,
                 java.util.Collections.singletonList(
                         new Action(R.drawable.ic_x, "Đóng", false, false, null)));
         return holder[0];

@@ -26,6 +26,6 @@ test('1.9.6: compact one-page menu rows', () => {
 });
 
 test('1.9.6: desktop version bumped consistently', () => {
-  assert.strictEqual(JSON.parse(read('package.json')).version, '1.9.16');
-  assert.strictEqual(JSON.parse(read('app/package.json')).version, '1.9.16');
+  assert.strictEqual(JSON.parse(read('package.json')).version, '1.9.18');
+  assert.strictEqual(JSON.parse(read('app/package.json')).version, '1.9.18');
 });

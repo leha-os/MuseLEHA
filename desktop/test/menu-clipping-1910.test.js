@@ -22,15 +22,31 @@ test('Android row titles/subs wrap, never ellipsize', () => {
   const rowFn = ui.slice(ui.indexOf('public static LinearLayout row(Context ctx, int resId'));
   assert.ok(!rowFn.slice(0, 2600).includes('setSingleLine(true)'));
   assert.ok(rowFn.includes('t.setEllipsize(null)'));
-  assert.ok(rowFn.includes('s.setEllipsize(null)'));
+  // Sub is built by Ui.subtext (9sp Light pale grey), which
+  // itself clears ellipsize; row keeps it wrapping max 2 lines.
+  assert.ok(rowFn.includes('TextView s = subtext(ctx, sub)'));
+  assert.ok(ui.includes('public static TextView subtext'));
+  assert.ok(/SECONDARY_SP = 9f/.test(ui));
+  // Dual token: additional bold, weekly pale (strip + pair).
+  const acc = read('android/java/com/leha/museleha/AccountActivity.java');
+  assert.ok(acc.includes('0xBFFFFFFF'));
+  assert.ok(ui.includes('tokenPair'));
+  const css = read('desktop/app/styles.css');
+  assert.ok(css.includes('.acc-badges.dual .token-pill.weekly'));
 });
 
-test('Menu cells wrap height, no fixed 44dp cell', () => {
+test('Menu 1.9.18 one column, max 2 layers, no duplicates', () => {
   const acc = read('android/java/com/leha/museleha/AccountActivity.java');
-  const grid = acc.slice(acc.indexOf('private void menuGrid'));
-  assert.ok(!grid.slice(0, 2600).includes('Ui.dp(this, rowDp)'));
-  assert.ok(grid.includes('WRAP_CONTENT, 1f'));
-  assert.ok(!acc.includes('row.setMinimumHeight(0)'));
+  const menu = acc.slice(acc.indexOf('private void buildMenuSheet'),
+    acc.indexOf('private void backupRestoreSheet'));
+  assert.ok(!acc.includes('private void menuGrid'));
+  for (const g of ['Thường dùng', 'Tài khoản', 'Trang hiện tại',
+    'Hệ thống']) assert.ok(menu.includes(g), g);
+  for (const dup of ['Trạng thái token', '"Thêm tài khoản"',
+    'showPanel(1)']) assert.ok(!menu.includes(dup), dup);
+  assert.ok(menu.includes('openSettings(slot(), "jobs")'));
+  assert.ok(menu.includes('MuseLEHA 1.9.18 · Giới thiệu'));
+  assert.ok(!menu.includes('selectedBg'));
 });
 
 test('Desktop menu labels wrap, no ellipsis', () => {
@@ -40,6 +56,6 @@ test('Desktop menu labels wrap, no ellipsis', () => {
   assert.ok(/\.menu-row\{[^}]*white-space:normal/.test(css));
 });
 
-test('desktop version 1.9.16 (root/Android bump is separate)', () => {
-  assert.strictEqual(JSON.parse(read('desktop/package.json')).version, '1.9.16');
+test('desktop version 1.9.18 (root/Android bump is separate)', () => {
+  assert.strictEqual(JSON.parse(read('desktop/package.json')).version, '1.9.18');
 });

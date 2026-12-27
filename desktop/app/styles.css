@@ -1161,6 +1161,10 @@ body.panel-pinned #app{grid-template-columns:188px minmax(0,1fr) auto!important}
 .token-pill.additional.unknown{background:var(--token-unknown)}
 .token-pill.additional{background:linear-gradient(135deg,
   var(--token-additional),var(--token-additional-2))}
+/* Dual meter (Ha 27/12): additional bold/prominent, weekly
+   pale/light so the pair is told apart; single stays bold. */
+.acc-badges.dual .token-pill.additional{font-weight:900}
+.acc-badges.dual .token-pill.weekly{font-weight:400;opacity:.62}
 .side-btn{min-height:var(--touch-min);border-radius:var(--radius-control);
   font-size:var(--fs-13)}
 .add-btn{min-height:var(--control-h);border-radius:var(--radius-control);
