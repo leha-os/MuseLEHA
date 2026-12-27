@@ -38,7 +38,7 @@ test('zip + MLEHA1 encrypt/decrypt roundtrip, wrong password fails', async () =>
     (n) => n === 'meta.json' || n.startsWith('Partitions/'));
   assert.strictEqual(entries.length, 2);
   assert.strictEqual(fs.statSync(path.join(outDir, 'Partitions/museleha-acc01/Cookies')).size, 5000);
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 test('path traversal guard', async () => {
@@ -50,5 +50,5 @@ test('path traversal guard', async () => {
   const zipPath = path.join(dir, 'evil.zip');
   await backup.writeZip([{ name: '../evil.txt', data: Buffer.from('x') }], zipPath);
   await assert.rejects(() => backup.extractZip(zipPath, dir), /không an toàn/);
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
