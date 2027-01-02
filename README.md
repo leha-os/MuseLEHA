@@ -1,13 +1,13 @@
 # MuseLEHA
 
-[![CI](https://github.com/OWNER/REPO/actions/workflows/build.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/build.yml)
+[![CI](https://github.com/leha-os/MuseLEHA/actions/workflows/build.yml/badge.svg)](https://github.com/leha-os/MuseLEHA/actions/workflows/build.yml)
 ![Version](https://img.shields.io/badge/version-<!--VERSION-->1.9.18<!--/VERSION-->-blue)
 ![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026%2B)-3DDC84?logo=android&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-x64-0078D6?logo=windows&logoColor=white)
 ![License](https://img.shields.io/badge/license-Apache--2.0-green)
 
-> Replace `OWNER/REPO` in the CI badge above with the real GitHub
-> owner and repository name after the first push.
+
+
 
 **MuseLEHA** is a multi-account workspace for Muse. On Android it
 keeps up to **15 isolated Muse accounts** signed in at the same time;
@@ -15,7 +15,7 @@ the Windows desktop app in `desktop/` has **no account or app limit**.
 Every account has its own profile and session and switches in place -
 no reload, no lost draft. One account equals one Muse.
 
-> MuseLEHA is an independent project by Le Ha. It is not affiliated
+> MuseLEHA is an independent project. It is not affiliated
 > with or endorsed by Meta or Muse.
 
 Current release: **Desktop <!--VERSION-->1.9.18<!--/VERSION-->** (Windows) and
